@@ -7,9 +7,12 @@ import dev.kitepon.loginbilling.core.ReceiptOutcome.INVALID
 import dev.kitepon.loginbilling.core.ReceiptOutcome.OTHER_ACCOUNT
 import dev.kitepon.loginbilling.core.ReceiptOutcome.STORE_UNREACHABLE
 import dev.kitepon.loginbilling.core.ReceiptResult
+import dev.kitepon.loginbilling.core.LoginBillingException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class PlayBillingTest {
@@ -56,6 +59,37 @@ class PlayBillingTest {
         assertEquals(listOf(r("c"), r("d")), d.fresh(all))
         d.send(d.fresh(all))
         assertEquals(listOf(all, listOf(r("c"), r("d"))), sent)
+    }
+
+    @Test fun theListenerDeliversACompletedPurchaseWhenNobodyWaits() = runBlocking {
+        val sent = mutableListOf<List<Receipt>>()
+        val d = delivery(sent, listOf(ATTACHED))
+        onPurchasesUpdated(Update.OK, listOf(PurchaseInfo(listOf("pro"), "LATE", purchased = true)), waiter = null, delivery = d)
+        assertEquals(listOf(listOf(r("LATE"))), sent)
+    }
+
+    @Test fun theListenerDoesNotSendAPendingPurchase() = runBlocking {
+        val sent = mutableListOf<List<Receipt>>()
+        val waiter = CompletableDeferred<ReceiptResult?>()
+        onPurchasesUpdated(Update.OK, listOf(PurchaseInfo(listOf("pro"), "PENDING", purchased = false)), waiter, delivery(sent))
+        assertEquals(emptyList<List<Receipt>>(), sent)
+        assertNull(waiter.await())
+    }
+
+    @Test fun theListenerDeliversFirstThenCompletesTheWaiter() = runBlocking {
+        val sent = mutableListOf<List<Receipt>>()
+        val waiter = CompletableDeferred<ReceiptResult?>()
+        onPurchasesUpdated(Update.OK, listOf(PurchaseInfo(listOf("pro"), "NOW", true)), waiter, delivery(sent, listOf(ATTACHED)))
+        assertEquals(listOf(ATTACHED), waiter.await()!!.receiptResults)
+        assertEquals(1, sent.size)
+    }
+
+    @Test fun aFailedDeliveryWithNobodyWaitingIsQuietAndWithAWaiterIsReported() = runBlocking {
+        val failing = ReceiptDelivery { throw LoginBillingException("unreachable") }
+        onPurchasesUpdated(Update.OK, listOf(PurchaseInfo(listOf("pro"), "X", true)), null, failing)
+        val waiter = CompletableDeferred<ReceiptResult?>()
+        onPurchasesUpdated(Update.OK, listOf(PurchaseInfo(listOf("pro"), "X", true)), waiter, failing)
+        assertEquals("unreachable", runCatching { waiter.await() }.exceptionOrNull()?.message)
     }
 
     @Test fun aSignInThatCarriedReceiptsRecordsTheirVerdicts() {
