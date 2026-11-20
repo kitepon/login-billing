@@ -1,0 +1,92 @@
+package dev.kitepon.loginbilling.core
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.MalformedURLException
+import java.net.ProtocolException
+import java.net.URI
+
+const val RENEWED_PASS_HEADER = "Login-Billing-Pass"
+
+/** The message is the code. No token, pass, subject, e-mail, name or purchase token ever goes into an error. */
+class LoginBillingException(val code: String, val status: Int = 0) : Exception(code)
+
+internal val wireJson = Json { ignoreUnknownKeys = true; explicitNulls = false }
+
+/** Wire shapes of docs/wire-v1.md. */
+@Serializable
+data class Receipt(val store: String, val productId: String? = null, val transactionId: String? = null, val purchaseToken: String? = null) {
+    // The token must not reach a log through toString.
+    override fun toString() = "Receipt($store)"
+}
+
+@Serializable
+data class Entitlement(val productId: String, val kind: String, val store: String, val expiresAt: String? = null)
+
+@Serializable
+data class Credited(val purchaseId: String, val productId: String, val quantity: Int)
+
+data class SignInResult(val k: String, val purchaseMark: String, val entitlements: List<Entitlement>, val credited: List<Credited>)
+data class ReceiptResult(val entitlements: List<Entitlement>, val credited: List<Credited>)
+
+/** One POST JSON call per wire path under [baseUrl] (for example "https://app.example/auth/v1"). */
+class WireClient(baseUrl: String, private val timeoutMs: Int = 15_000) {
+    private val base = baseUrl.trimEnd('/')
+
+    class Reply<T>(val value: T, val renewedPass: String?)
+    class HttpResult(val status: Int, val body: String, val renewedPass: String?)
+
+    suspend fun <T> call(path: String, body: JsonElement, serializer: DeserializationStrategy<T>, pass: String? = null): Reply<T> {
+        val r = request("$base/$path", "POST", wireJson.encodeToString(JsonElement.serializer(), body), pass)
+        if (r.status !in 200..299) throw LoginBillingException(errorCode(r.body), r.status)
+        val value = try { wireJson.decodeFromString(serializer, r.body) } catch (_: IllegalArgumentException) { throw LoginBillingException("internal", r.status) }
+        return Reply(value, r.renewedPass)
+    }
+
+    /** Any URL (the product's own routes too). Never follows a redirect: the Bearer pass must not leave for another place. */
+    suspend fun request(url: String, method: String = "GET", body: String? = null, pass: String? = null, contentType: String = "application/json"): HttpResult =
+        withContext(Dispatchers.IO) {
+            var c: HttpURLConnection? = null
+            try {
+                c = (try { URI.create(url).toURL() } catch (_: IllegalArgumentException) { throw MalformedURLException() }).openConnection() as HttpURLConnection
+                c.requestMethod = method
+                c.instanceFollowRedirects = false
+                c.connectTimeout = timeoutMs
+                c.readTimeout = timeoutMs
+                c.setRequestProperty("Accept", "application/json")
+                if (pass != null) c.setRequestProperty("Authorization", "Bearer $pass")
+                if (body != null) {
+                    c.doOutput = true
+                    c.setRequestProperty("Content-Type", contentType)
+                    c.outputStream.use { it.write(body.toByteArray()) }
+                }
+                val status = c.responseCode
+                val text = (if (status >= 400) c.errorStream else c.inputStream)?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
+                HttpResult(status, text, c.getHeaderField(RENEWED_PASS_HEADER))
+            } catch (_: MalformedURLException) {
+                throw LoginBillingException("bad_request")
+            } catch (_: ProtocolException) {
+                throw LoginBillingException("bad_request")
+            } catch (_: IOException) {
+                // The IOException text can name the host; only the code is kept.
+                throw LoginBillingException("unreachable")
+            } finally {
+                c?.disconnect()
+            }
+        }
+
+    // Only a lower-case code word is passed on; any other body text is dropped.
+    private fun errorCode(body: String): String {
+        val code = try { wireJson.parseToJsonElement(body).let { (it as? JsonObject)?.get("error")?.jsonPrimitive?.contentOrNull } } catch (_: IllegalArgumentException) { null }
+        return if (code != null && Regex("[a-z_]{1,32}").matches(code)) code else "internal"
+    }
+}

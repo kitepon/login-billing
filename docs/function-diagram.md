@@ -1,6 +1,6 @@
 # Function diagram
 
-Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.2) and design-qr-pass.md. This file is the library's own diagram; code follows it.
+Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.3) and design-qr-pass.md. This file is the library's own diagram; code follows it.
 
 ## Parts
 | Part | Runs in | Owns | Never |
@@ -8,8 +8,8 @@ Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/librar
 | server (`js/src/server`) | the product's server process (Node >= 22 or workerd) | id-token check, K, store asking, pass issue/check/renew, QR handoff, refused pass ids, per-K memory | writes anything but handoff slots and refused ids; logs anything but error codes |
 | web (`js/src/web`) | browser, or a desktop JS client | start a handoff, show QR / short code / check number, wait for the pass, send authorized requests | reads the cookie pass (it is HttpOnly) |
 | apple (`apple/`) | iPhone / iPad / Mac app | Sign in with Apple, StoreKit 2 purchase with the mark, receipt, Keychain pass, QR scan or short code, approve, linked devices, stop | offers any other sign-in |
-| android core (`android/core`) | JVM (Android and Linux Kotlin clients) | wire client, pass store interface, handoff approve, linked devices model | uses Android APIs |
-| android (`android/android`) | Android app | Google sign-in (Credential Manager), Play Billing with the mark, Keystore-backed pass store, QR scanner | offers any other sign-in |
+| android core (`android/core`) | JVM (Android and Linux Kotlin clients) | wire client (HttpURLConnection), pass store and linked devices store interfaces, store device (sign-in, receipts, approve, stop), other device (start, wait, authorized request), QR / short code parsing | uses Android APIs; logs or puts a token, pass, subject, e-mail, name or purchase token into an error |
+| android (`android/android`) | Android app | Google sign-in (Credential Manager), Play Billing with the mark, Keystore-backed pass store, linked devices in app storage, QR scanner, facade | offers any other sign-in; acknowledges or consumes a purchase (the server does) |
 | product (not in the library) | - | what is sold, prices, screens and wording, content under K, readiness checks, its own routes, the storage adapter, the credit callback for consumables | - |
 
 ## Server modules
@@ -51,3 +51,21 @@ signIn audiences (Apple bundle ids, Google client ids); stores (Apple bundleId, 
 |---|---|
 | apple, android | signIn(), pass, entitlements, purchase(productId), refresh(), approveQr(payload or shortCode, confirm), linkedDevices(), stop(passId), signOut() |
 | web | createWebClient({ baseUrl, carrier: "cookie" (browser) or "bearer" (desktop, with the product's PassStore) }): startLogin(deviceLabel) -> { qrPayload, shortCode, checkNumber, expiresAt }, waitForPass(signal?), pass(), authorizedRequest(input, init), signOut(); qrSvg(payload) renders the QR (qrcode-generator, MIT); slotIdFromQr(payload) |
+
+## Android part (package `dev.kitepon.loginbilling`)
+Errors: `LoginBillingException(code, status)`; the message is the code. Codes are the wire codes plus local ones with status 0: `unreachable` (no HTTP answer), `bad_request` (input rejected before sending), `pass_invalid` (no pass stored / not signed in), `signin_cancelled`, `signin_failed`, `billing_unavailable`, `purchase_failed`, `scan_failed`.
+
+| File | Public API |
+|---|---|
+| core `Wire.kt` | `WireClient(baseUrl)`: `call(path, body, serializer, pass?)` -> `Reply<T>(value, renewedPass?)`; `request(url, method, body, pass?)` -> `HttpResult(status, body, renewedPass?)`; `LoginBillingException`; data classes `Receipt`, `Entitlement`, `Credited`, `SignInResult`, `ReceiptResult` |
+| core `Stores.kt` | `PassStore { get, set, delete }`, `LinkedDevicesStore { list, add, remove }`, `LinkedDevice(passId, label, linkedAt)`, `MemoryPassStore`, `MemoryLinkedDevicesStore`, `LinkedDevices.encode/decode` |
+| core `Qr.kt` | `Handoff.parse(input)` -> `SlotId(id)` or `ShortCode(code)` (else bad_request); `Handoff.normalizeShortCode` |
+| core `Devices.kt` | `StoreDevice(wire, passStore, linked)`: `signIn(provider, idToken, nonce, receipts, deviceLabel)`, `attachReceipts`, `approve(input, confirm)` -> issued pass id or null, `stop(passId)`, `signOut()`, `pass`, `entitlements`. `OtherDevice(wire, passStore)`: `startLogin(label)` -> `LoginStart`, `waitForPass()`, `authorizedRequest(url, method, body)`, `signOut()` |
+| android `GoogleSignIn.kt` | `GoogleSignIn.idToken(activity, serverClientId, nonce)` -> id token string only |
+| android `KeystorePassStore.kt` | `KeystorePassStore(context)` (AES/GCM key in AndroidKeyStore, ciphertext in SharedPreferences), `PrefsLinkedDevicesStore(context)` |
+| android `PlayBilling.kt` | `PlayBilling(context, device)`: `productDetails`, `purchase(activity, productDetails, k)`, `refresh()`, `receipts()`; `receiptsOf(PurchaseInfo list)` (the app never acknowledges or consumes) |
+| android `QrScanner.kt` | `QrScanner.scan(context)` -> raw payload or null (cancelled) |
+| android `AndroidLoginBilling.kt` | facade: `signIn`, `pass`, `entitlements`, `purchase`, `refresh`, `scanQr`, `approveQr`, `linkedDevices`, `stop`, `signOut` |
+
+Kept on the device: the pass (Keystore-backed), K (plain app storage; it is the purchase mark, not a secret), the linked devices list (plain app storage). Sign-out is local only after the server answered or said the pass is already dead (`pass_*`); a network failure keeps the pass so the call can be retried.
+
