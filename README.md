@@ -18,6 +18,12 @@ Pin one release and its checksum:
 - Swift: add the package at tag `vX.Y.Z` (exact version).
 - Android: the `.aar` / `.jar` assets of the release, verified by sha256.
 
+## Boundaries
+Canonical text: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/boundaries.md (Owner, 2026-11-20 10:12 JST).
+- This repository is Prim's only. Prim never edits, deploys or configures a product and never changes the contract or the design.
+- Products use a released version pinned by version and checksum, unchanged. They never fork, patch, copy or reach into the library's internals, and never re-implement the mechanism beside it.
+- Change requests are not taken from products here (no issues or PRs from product teams). A need, a bug or a disagreement goes to Mint as one message: Mint rules, Prim builds, a release follows.
+
 ## Rules for this repository
 - No product code, no secrets, no real store data. Recorded store answers in `vectors/` are synthetic shapes.
 - The library never logs an id token, a provider subject, an e-mail, a name, an address or an IP address. Errors carry codes only.
