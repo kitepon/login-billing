@@ -6,6 +6,12 @@ Mounted by the product under one prefix (for example `/auth/v1`). All methods ar
 - Native and desktop clients: `Authorization: Bearer <pass>` (scheme matched case-insensitively). A renewed pass comes back in the `Login-Billing-Pass` response header, and the client stores it. Clients send the pass only to the configured base origin, over https (localhost, 127.0.0.1 and [::1] excepted).
 - Browsers: cookie (default name `lb_pass`, HttpOnly, Secure, SameSite=Strict, Path configurable, default "/"), set on handoff/take, on renewal and on stop-all-others. Every cookie-authenticated request must carry an `Origin` header listed in the product's allowed origins, or it gets 403 origin_refused. Browsers send no Origin on same-origin GET/HEAD; such a request passes only with `Sec-Fetch-Site: same-origin` and when the request's own origin is an allowed origin. Whenever the server answers pass_* to a cookie-carried pass, it clears the cookie (Max-Age=0).
 
+## A product that keeps its own HTTP stack (contract 1.8)
+Every Bearer-carrying client part (apple, android and the JVM core for StoreDevice and OtherDevice, web in bearer mode) also offers two calls next to authorizedRequest:
+- passHeader(url): the Authorization value ("Bearer <pass>"), only for a URL of the configured base origin (which is https, localhost excepted). For any other URL, or with no pass, it gives nothing.
+- noteResponse(url, status, headers, errorCode?): for an answer from the base origin, it keeps a renewed pass from Login-Billing-Pass and drops the pass when the answer is a pass_* error. Answers from another origin change nothing. The optional sent value (the header that went out) makes the call change the pass only while it is still that pass, so a late answer cannot overwrite a newer pass.
+See docs/own-http-stack.md for an OkHttp interceptor, URLSession and fetch. The library ships no HTTP dependency for this.
+
 ## Pass kinds
 A pass is "store" (issued by signin; kept through renewal, receipt and stop-all-others) or "handoff" (issued by handoff/confirm). Only a store pass may call receipt, handoff/approve, handoff/confirm, refuse and stop-all-others; any other pass gets 403 not_store_device. Any pass may be checked and may sign itself out.
 
