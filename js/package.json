@@ -1,6 +1,6 @@
 {
   "name": "@kitepon/login-billing",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Shared login and billing library: server and web parts (WebCrypto + fetch only).",
@@ -15,11 +15,17 @@
     "./web": {
       "types": "./dist/web/index.d.ts",
       "default": "./dist/web/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
     }
   },
   "files": [
     "dist/server",
     "dist/web",
+    "dist/testing/index.js",
+    "dist/testing/index.d.ts",
     "!dist/**/*.test.*"
   ],
   "scripts": {

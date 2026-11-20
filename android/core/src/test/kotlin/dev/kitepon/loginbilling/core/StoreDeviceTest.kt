@@ -143,6 +143,15 @@ class StoreDeviceTest : ServerTest() {
         assertTrue(linked.list().isEmpty())
     }
 
+    @Test fun storeDeviceAuthorizedRequestKeepsARenewal() = runBlocking {
+        passes.set("PASS1")
+        server.enqueue(reply(200, "{}", "Login-Billing-Pass" to "PASS2"))
+        val r = device.authorizedRequest(server.url("/api/me").toString())
+        assertEquals(200, r.status)
+        assertEquals("Bearer PASS1", server.takeRequest().headers["Authorization"])
+        assertEquals("PASS2", passes.get())
+    }
+
     @Test fun signInWithoutOptionalFieldsOmitsThem() = runBlocking {
         server.enqueue(reply(200, signedIn))
         device.signIn(idToken = "T", nonce = "N")

@@ -34,6 +34,15 @@ abstract class PassSession internal constructor(protected val wire: WireClient, 
         return r.value
     }
 
+    /** Both devices (contract 1.7): a call to the product's own route with the Bearer pass; a renewed pass is kept. Answers of any status come back as they are. */
+    suspend fun authorizedRequest(url: String, method: String = "GET", body: String? = null, contentType: String = "application/json"): WireClient.HttpResult {
+        val current = passStore.get() ?: throw LoginBillingException("pass_invalid")
+        val r = wire.request(url, method, body, current, contentType)
+        if (r.status == 401 && errorCodeOf(r.body) in DEAD_PASS) passStore.delete()
+        r.renewedPass?.let(passStore::set)
+        return r
+    }
+
     /** The pass is dropped once the server refused it or said it was already dead; a network failure keeps it so sign-out can be retried. */
     open suspend fun signOut() {
         try {
@@ -234,12 +243,4 @@ class OtherDevice(wire: WireClient, passStore: PassStore, private val pollMs: Lo
 
     private fun forgetSlot() { slotId = null; takeSecret = null; expiresAt = null }
 
-    /** A call to the product's own route with the Bearer pass; a renewed pass is kept. Answers of any status come back as they are. */
-    suspend fun authorizedRequest(url: String, method: String = "GET", body: String? = null, contentType: String = "application/json"): WireClient.HttpResult {
-        val current = passStore.get() ?: throw LoginBillingException("pass_invalid")
-        val r = wire.request(url, method, body, current, contentType)
-        if (r.status == 401 && errorCodeOf(r.body) in DEAD_PASS) passStore.delete()
-        r.renewedPass?.let(passStore::set)
-        return r
-    }
 }

@@ -90,6 +90,23 @@ final class WireClient: Sendable {
     func stopAllOthers() async throws -> StopAllAnswer { try await post("stop-all-others", Empty()) }
     func signout() async throws { let _: OkAnswer = try await post("signout", Empty()) }
 
+    /// A request to the product's own route on the base origin, with the pass attached. Any status comes back as it is;
+    /// a renewed pass is kept, and a pass the server calls dead is dropped. Another origin: bad_request, nothing sent.
+    func authorized(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        guard let url = request.url, url.scheme?.lowercased() == baseURL.scheme?.lowercased(),
+              url.host?.lowercased() == baseURL.host?.lowercased(), url.port == baseURL.port else { throw LoginBillingError(code: "bad_request") }
+        guard let pass = passes.current() else { throw LoginBillingError(code: "pass_invalid", status: 401) }
+        var r = request
+        r.setValue("Bearer " + pass, forHTTPHeaderField: "Authorization")
+        let data: Data, response: URLResponse
+        do { (data, response) = try await session.data(for: r) } catch { throw LoginBillingError(code: "network") }
+        guard let http = response as? HTTPURLResponse else { throw LoginBillingError(code: "bad_response") }
+        if let renewed = http.value(forHTTPHeaderField: Self.renewedPassHeader), !renewed.isEmpty { passes.renew(renewed, ifCurrent: pass) }
+        if http.statusCode == 401, let code = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error,
+           ["pass_invalid", "pass_expired", "pass_refused"].contains(code) { passes.drop(ifCurrent: pass) }
+        return (data, http)
+    }
+
     private func post<B: Encodable, R: Decodable>(_ path: String, _ body: B, authed: Bool = true) async throws -> R {
         var request = URLRequest(url: baseURL.appending(path: path))
         var sent: String?

@@ -88,6 +88,10 @@ class AndroidLoginBilling(
 
     suspend fun stopAllOthers() = device.stopAllOthers()
 
+    /** A request to the product's own routes (base origin only) with the pass; a renewed pass is kept (contract 1.7). */
+    suspend fun authorizedRequest(url: String, method: String = "GET", body: String? = null, contentType: String = "application/json") =
+        device.authorizedRequest(url, method, body, contentType)
+
     /** Removes pass, k, purchase mark and the linked-device list. If the call did not reach the server everything stays, so it can be retried. */
     suspend fun signOut() = device.signOut()
 }

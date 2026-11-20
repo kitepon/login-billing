@@ -1,11 +1,12 @@
 # Function diagram
 
-Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.5; library 0.2.0) and design-qr-pass.md. This file is the library's own diagram; code follows it.
+Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.7; library 0.3.0) and design-qr-pass.md. This file is the library's own diagram; code follows it.
 
 ## Parts
 | Part | Runs in | Owns | Never |
 |---|---|---|---|
 | server (`js/src/server`) | the product's server process (Node >= 22 or workerd) | id-token check, K, store asking, pass issue/check/renew, QR handoff, refused pass ids, per-K memory | writes anything but nonces, handoff slots, refused ids and notBefore records; logs anything (no output at all) |
+| testing (`js/src/testing`, npm `@kitepon/login-billing/testing`) | a product's tests only | fake Apple/Google sign-in keys and token maker, fake App Store Server API and Google Play Developer API answers behind one fetch; the library's own tests use it | is loaded by the server or web entry; talks to the network |
 | web (`js/src/web`) | browser, or a desktop JS client | start a handoff, show QR / short code / check number, wait for the pass, send authorized requests | reads the cookie pass (it is HttpOnly) |
 | apple (`apple/`) | iPhone / iPad / Mac app | Sign in with Apple, StoreKit 2 purchase with the mark, receipt, Keychain pass, QR scan or short code, approve, linked devices, stop | offers any other sign-in; logs or puts into an error anything but a wire code |
 | android core (`android/core`) | JVM (Android and Linux Kotlin clients) | wire client (HttpURLConnection), pass store and linked devices store interfaces, store device (sign-in, receipts, approve, stop), other device (start, wait, authorized request), QR / short code parsing | uses Android APIs; logs or puts a token, pass, subject, e-mail, name or purchase token into an error |
@@ -46,12 +47,12 @@ Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/librar
 | onNone | callback(K) | - | - |
 
 ## Configuration
-signIn audiences (Apple bundle ids, Google client ids); stores (Apple bundleId, appAppleId, issuerId, keyId, private key; Google packageName, service account); products [{productId, store, kind}]; kKey; passKeys {current, previous?} with key ids; exemptK[] and exempt productIds (default: every subscription and one_time product); billing "store" or "off"; durations (pass 14 d, renew 24 h, store answer 10 min, handoff 5 min); storage; credit callback (consumables only); cookie {name, path "/" by default}, allowed origins; fetch (injectable for tests).
+signIn audiences (Apple bundle ids, Google client ids); stores (Apple bundleId, issuerId, keyId, private key; Google packageName, service account); products [{productId, store, kind}]; kKey; passKeys {current, previous?} with key ids; exemptK[] and exempt productIds (default: every subscription and one_time product); billing "store" or "off"; durations (pass 14 d, renew 24 h, store answer 10 min, handoff 5 min); storage; credit callback (consumables only); cookie {name, path "/" by default}, allowed origins; fetch (injectable for tests).
 
 ## Client functions (contract section 3)
 | Part | Functions |
 |---|---|
-| apple, android | start(), signIn(), pass, entitlements, purchase(productId), refresh(), approveQr(payload or shortCode, confirm), linkedDevices(), stop(passId), stopAllOthers(), signOut() |
+| apple, android | start(), signIn(), pass, entitlements, purchase(productId), refresh(), approveQr(payload or shortCode, confirm), linkedDevices(), stop(passId), stopAllOthers(), signOut(), authorizedRequest() (the product's own routes, base origin only, keeps a renewed pass; contract 1.7) |
 | web | createWebClient({ baseUrl (https, localhost excepted), carrier: "cookie" (browser) or "bearer" (desktop, with the product's PassStore) }): startLogin(deviceLabel) -> { qrPayload, shortCode, checkNumber, expiresAt }, waitForPass(signal?), pass(), authorizedRequest(input, init) (base origin only), signOut(); qrSvg(payload) renders the QR (qrcode-generator, MIT); slotIdFromQr(payload) |
 
 ## Apple part (Swift package `LoginBilling`, iOS 17 / macOS 14, 0.2.0)
@@ -59,7 +60,7 @@ Errors: `LoginBillingError(code, status)`; its text is the code. Device-side cod
 
 | File | Public API / role |
 |---|---|
-| LoginBillingClient.swift | `actor LoginBillingClient(baseURL:store:configuration:) throws` (https base only, http for localhost, 127.0.0.1, [::1]):<br>- `start()`: starts the Transaction.updates listener once, then refresh; call at launch and on foreground.<br>- `signIn(anchor:deviceLabel:)`: server nonce, then Sign in with Apple; the first 20 receipts go with the sign-in, the rest by receipt.<br>- `purchase(_:)`: needs a pass and purchaseMark (else not_signed_in); appAccountToken = purchaseMark.<br>- `refresh()`.<br>- `approveQr(_:confirm:)`: records the device right after confirm.<br>- `linkedDevices() throws`, `stop(passId:)`, `stopAllOthers()`.<br>- `signOut()`: removes pass, k, purchaseMark and the linked list; keeps them when the server was not reached.<br>- `pass`, `k`, `purchaseMark`, `entitlements`, `credited`. |
+| LoginBillingClient.swift | `actor LoginBillingClient(baseURL:store:configuration:) throws` (https base only, http for localhost, 127.0.0.1, [::1]):<br>- `start()`: starts the Transaction.updates listener once, then refresh; call at launch and on foreground.<br>- `signIn(anchor:deviceLabel:)`: server nonce, then Sign in with Apple; the first 20 receipts go with the sign-in, the rest by receipt.<br>- `purchase(_:)`: needs a pass and purchaseMark (else not_signed_in); appAccountToken = purchaseMark.<br>- `refresh()`.<br>- `approveQr(_:confirm:)`: records the device right after confirm.<br>- `linkedDevices() throws`, `stop(passId:)`, `stopAllOthers()`.<br>- `signOut()`: removes pass, k, purchaseMark and the linked list; keeps them when the server was not reached.<br>- `authorizedRequest(_ request: URLRequest) -> (Data, HTTPURLResponse)`: the product's own routes on the base origin only, with the pass; keeps a renewed pass and drops a dead one; any status is returned.<br>- `pass`, `k`, `purchaseMark`, `entitlements`, `credited`. |
 | WireClient.swift (internal) | POST signin/nonce, signin, receipt, handoff/approve, handoff/confirm, refuse, stop-all-others, signout to the base only. Redirects are refused. A renewed pass is written only if the stored pass is still the one the request carried, so a late renewal never overwrites a newer pass or revives a signed-out one. |
 | Purchases.swift (internal) | currentEntitlements + unfinished + Transaction.updates. Transactions are finished only on "attached"; other_account / invalid are skipped for this run; store_unreachable is sent again. Chunks of 20. StoreKit errors are wrapped. |
 | AppleSignIn.swift | ASAuthorizationAppleIDRequest, no scopes, nonce = sha256hex(server nonce); cancellation resumes with signin_cancelled |
@@ -81,12 +82,25 @@ Errors: `LoginBillingException(code, status)`; the message is the code. Codes ar
 | core `Wire.kt` | `WireClient(baseUrl, timeoutMs)`: https base only (http for localhost, 127.0.0.1, [::1]); `call(path, body, serializer, pass?)`; `request(url, method, body, pass?, contentType)`, which with a pass refuses another origin. Bodies are capped at 64 KB and redirects are never followed. `Receipt`, `Entitlement`, `Credited`, `ReceiptOutcome { ATTACHED, OTHER_ACCOUNT, INVALID, STORE_UNREACHABLE }`, `SignInResult(k, purchaseMark, entitlements, credited, receiptResults)`, `ReceiptResult(entitlements, credited, receiptResults)`, `MAX_RECEIPTS_PER_CALL = 20` |
 | core `Stores.kt` | `PassStore { get, set, delete }`, `LinkedDevicesStore { list, add, remove, clear }`, `AccountStore { get, set, delete }` holding `Account(k, purchaseMark)`, `LibraryFiles(dir)` (atomic file writes), `FileAccountStore`, `FileLinkedDevicesStore`, `Memory*` versions |
 | core `Qr.kt` | `Handoff.parse(input)` -> `SlotId` or `ShortCode` (I, L -> 1, O -> 0; U and others refused), `normalizeShortCode`, `isQr(raw)` (lbq1: only) |
-| core `Devices.kt` | `StoreDevice(wire, passStore, linked, clock, account)`: `signInNonce()`, `signIn(provider, idToken, nonce, receipts, deviceLabel)`, `signInWithAuthCode(...)`, `attachReceipts(receipts)` (chunks of 20), `approve(input, confirm)` (records the device first), `stop(passId)`, `stopAllOthers()`, `signOut()` (clears pass, account, linked list), `purchaseMark`, `requirePurchaseMark()`, `pass`, `entitlements`. A pass_* answer deletes the stored pass. `OtherDevice(wire, passStore, pollMs, clock)`: `startLogin(label)`, `waitForPass()` (transient errors keep polling until expiresAt), `authorizedRequest(url, method, body)` (base origin only), `signOut()` |
+| core `Devices.kt` | `StoreDevice(wire, passStore, linked, clock, account)`: `signInNonce()`, `signIn(provider, idToken, nonce, receipts, deviceLabel)`, `signInWithAuthCode(...)`, `attachReceipts(receipts)` (chunks of 20), `approve(input, confirm)` (records the device first), `stop(passId)`, `stopAllOthers()`, `signOut()` (clears pass, account, linked list), `authorizedRequest(url, method, body, contentType)` (both devices: base origin only, keeps a renewal), `purchaseMark`, `requirePurchaseMark()`, `pass`, `entitlements`. A pass_* answer deletes the stored pass. `OtherDevice(wire, passStore, pollMs, clock)`: `startLogin(label)`, `waitForPass()` (transient errors keep polling until expiresAt), `authorizedRequest(url, method, body)` (base origin only), `signOut()` |
 | android `GoogleSignIn.kt` | `GoogleSignIn.idToken(activity, serverClientId, nonce)` -> id token string only |
 | android `GoogleAuthCode.kt` | id-only route (switch, off by default): `authorize(activity, webClientId)` -> `Step.Code` or `Step.Resolution`, `codeFrom(activity, data)` |
 | android `KeystorePassStore.kt` | `KeystorePassStore(context, alias)`: AES-GCM key in AndroidKeyStore, created once (synchronized); sealed pass in noBackupFilesDir/login_billing; it is deleted only on a missing key or a failed authentication tag |
 | android `PlayBilling.kt` | `PlayBilling(context, device, scope)`: `productDetails`, `purchase(activity, productDetails, offerToken?)` (needs a pass; mark = purchaseMark), `receipts()`, `refresh()`. The purchases listener sends every PURCHASED purchase, also with no purchase in progress. It never acknowledges or consumes. other_account / invalid are not re-sent in this run |
 | android `QrScanner.kt` | `QrScanner.scan(context)` -> an lbq1: payload or null (cancelled); other codes re-open the scanner |
-| android `AndroidLoginBilling.kt` | facade `AndroidLoginBilling(context, serverClientId, baseUrl, passStore, linked, account)`: `start()` (launch and foreground), `signIn(activity, deviceLabel, withPurchases)`, `authorizeIdOnly`, `signInIdOnly`, `productDetails`, `purchase(activity, productDetails, offerToken?)`, `refresh()`, `scanQr()`, `approveQr(payload, confirm)`, `linkedDevices()`, `stop(passId)`, `stopAllOthers()`, `signOut()`, `pass`, `entitlements`. Sign-in goes on without receipts when Play Billing is unavailable |
+| android `AndroidLoginBilling.kt` | facade `AndroidLoginBilling(context, serverClientId, baseUrl, passStore, linked, account)`: `start()` (launch and foreground), `signIn(activity, deviceLabel, withPurchases)`, `authorizeIdOnly`, `signInIdOnly`, `productDetails`, `purchase(activity, productDetails, offerToken?)`, `refresh()`, `scanQr()`, `approveQr(payload, confirm)`, `linkedDevices()`, `stop(passId)`, `stopAllOthers()`, `signOut()`, `authorizedRequest(url, method, body, contentType)`, `pass`, `entitlements`. Sign-in goes on without receipts when Play Billing is unavailable |
 
 Kept on the device (Android): the Keystore-sealed pass, plus `account.json` (k, purchaseMark) and `linked.json` under noBackupFilesDir/login_billing, so they are out of Auto Backup and device transfer. Signing in with another K clears the linked list.
+
+## Testing entry (`@kitepon/login-billing/testing`, 0.3.0)
+`createTestKit({ now? })` -> TestKit:
+- `fetch`: pass it as the server part's config.fetch. It serves the JWKS of both providers, the App Store Server API (transactions, subscriptions) and the Google OAuth token and Play Developer API (subscriptionsv2, products, acknowledge, consume). Unknown hosts answer 404.
+- `calls`: the calls made, for assertions.
+- State to set per test:
+  - `apple.transactions` (by transactionId), `apple.status` and `apple.renewal` (by originalTransactionId);
+  - `google.subscriptions` and `google.products` (by purchase token);
+  - `down` (both stores answer 503).
+- `appleStore(bundleId)`, `googleStore(packageName)`: store configs with fake keys.
+- `appleIdToken({ aud, sub, nonce })`: the nonce claim is sha256hex(nonce). `googleIdToken({ aud, sub, nonce })`: the nonce claim is the value. `signIdToken(claims, kid?)`: any claims.
+- `reset()`.
+Never loaded by the server or web entry (a test asserts it). The library's own server tests use this kit.

@@ -1,11 +1,12 @@
 # login-billing
 
-Shared login and billing library for kitepon products. It implements Mint's public contract (version 1.5) and the "receipt-on-device login with QR passes" mechanism:
+Shared login and billing library for kitepon products. It implements Mint's public contract (version 1.7) and the "receipt-on-device login with QR passes" mechanism:
 Apple/Google sign-in only, App Store / Google Play only, and nothing about login or billing is written on the server except short-lived handoff slots and refused pass ids.
 
 | Part | Path | Form |
 |---|---|---|
 | server | `js/src/server` | TypeScript ESM, WebCrypto + fetch only (Node >= 22, workerd) |
+| testing | `js/src/testing` | test-only entry of the same package: fake sign-in keys and store answers |
 | web | `js/src/web` | browser / desktop entry of the same npm package |
 | apple | `Package.swift`, `apple/` | Swift package (iOS 17, macOS 14) |
 | android | `android/core`, `android/android` | Kotlin JVM core + Android library |
@@ -27,6 +28,9 @@ Canonical text: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/boundar
 ## Rules for this repository
 - No product code, no secrets, no real store data. Recorded store answers in `vectors/` are synthetic shapes.
 - The library never logs an id token, a provider subject, an e-mail, a name, an address or an IP address. Errors carry codes only.
+
+## Testing a product
+`import { createTestKit } from "@kitepon/login-billing/testing"`. Pass `kit.fetch` and `kit.appleStore(...)` / `kit.googleStore(...)` to `createLoginBilling`, put fake purchases into `kit.apple` / `kit.google`, and make id tokens with `kit.appleIdToken` / `kit.googleIdToken`. Your tests then run the same server paths as production, offline. Use it in tests only.
 
 ## Product duties (read before embedding)
 - Rate-limit the two anonymous paths, signin/nonce and handoff/start, per client: both write to your storage.
