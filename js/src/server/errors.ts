@@ -3,6 +3,7 @@ export const STATUS = {
   bad_request: 400,
   receipt_invalid: 400,
   signin_invalid: 401,
+  signin_email_refused: 401,
   pass_invalid: 401,
   pass_expired: 401,
   pass_refused: 401,

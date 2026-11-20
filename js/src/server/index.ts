@@ -7,3 +7,4 @@ export { deriveKWith, isK, type Provider } from "./k.js";
 export type { PassKeys, Ref, Store, Kind } from "./pass.js";
 export type { AppleStoreConfig } from "./stores/apple.js";
 export type { GoogleStoreConfig } from "./stores/google.js";
+export type { GoogleCodeConfig } from "./googlecode.js";

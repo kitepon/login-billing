@@ -11,6 +11,7 @@ androidx-credentials = { module = "androidx.credentials:credentials", version = 
 androidx-credentials-play-services-auth = { module = "androidx.credentials:credentials-play-services-auth", version = "1.6.0" }
 googleid = { module = "com.google.android.libraries.identity.googleid:googleid", version = "1.2.1" }
 billing-ktx = { module = "com.android.billingclient:billing-ktx", version = "9.1.0" }
+play-services-auth = { module = "com.google.android.gms:play-services-auth", version = "22.0.0" }
 code-scanner = { module = "com.google.android.gms:play-services-code-scanner", version = "16.1.0" }
 junit = { module = "junit:junit", version = "4.13.2" }
 

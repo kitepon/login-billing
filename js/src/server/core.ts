@@ -2,6 +2,7 @@ import { Answers } from "./answers.js";
 import { constantTimeEqual, fromB64u, hex, keyBytes, randomBytes, sha256, b64u, utf8 } from "./crypto.js";
 import { fail, LoginBillingError } from "./errors.js";
 import { IdTokens } from "./idtoken.js";
+import { subjectFromGoogleCode, type GoogleCodeConfig } from "./googlecode.js";
 import { deriveKWith, type Provider } from "./k.js";
 import { newPassId, PassCodec, passIdBelongsTo, type Kind, type PassBody, type PassKeys, type Ref, type Store } from "./pass.js";
 import type { Storage } from "./storage.js";
@@ -16,7 +17,7 @@ export type Credited = { purchaseId: string; productId: string; quantity: number
 
 export type LoginBillingConfig = {
   /** Accepted id-token audiences: Apple bundle ids, Google client ids. */
-  signIn: { apple?: string[]; google?: string[] };
+  signIn: { apple?: string[]; google?: string[]; /** Google id-only route (serverAuthCode exchange). Off when absent. */ googleCode?: GoogleCodeConfig };
   stores?: { apple?: AppleStoreConfig; google?: GoogleStoreConfig };
   products: Product[];
   kKey: Uint8Array | string;
@@ -212,11 +213,19 @@ export function createLoginBilling(config: LoginBillingConfig) {
     return { refs: merged, credited };
   }
 
-  async function signIn(input: { provider: Provider; idToken: string; nonce?: string; receipts?: Receipt[]; deviceLabel?: string }) {
+  async function subjectOf(input: { provider: Provider; idToken?: string; authCode?: string; nonce?: string }): Promise<string> {
+    if (input?.provider === "google" && input.authCode !== undefined) {
+      if (!config.signIn.googleCode) return fail("signin_invalid");
+      return subjectFromGoogleCode(config.signIn.googleCode, input.authCode, tokens, fetchFn);
+    }
     const audiences = input && (input.provider === "apple" || input.provider === "google") ? config.signIn[input.provider] : undefined;
-    if (!audiences?.length) return fail("signin_invalid");
-    // Only the subject leaves the id-token check; it is used for K and then goes out of scope.
-    const k = await deriveK(input.provider, await tokens.subject(input.provider, input.idToken, audiences, typeof input.nonce === "string" ? input.nonce : undefined));
+    if (!audiences?.length || typeof input.idToken !== "string") return fail("signin_invalid");
+    return tokens.subject(input.provider, input.idToken, audiences, typeof input.nonce === "string" ? input.nonce : undefined);
+  }
+
+  async function signIn(input: { provider: Provider; idToken?: string; authCode?: string; nonce?: string; receipts?: Receipt[]; deviceLabel?: string }) {
+    // Only the subject leaves the sign-in check; it is used for K and then goes out of scope.
+    const k = await deriveK(input.provider, await subjectOf(input));
     const { refs, credited } = await readReceipts(k, input.receipts, []);
     const pass = await issue({ k, refs, pid: await newPassId(kKey, k), label: cleanLabel(input.deviceLabel) });
     const entitlements = await entitlementsOf(k, refs);
