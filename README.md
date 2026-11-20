@@ -36,6 +36,7 @@ Canonical text: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/boundar
 authorizedRequest is the simple path. A product that keeps its own HTTP stack uses passHeader(url) and noteResponse(...) instead: docs/own-http-stack.md has an OkHttp interceptor, URLSession and fetch. The JVM core's authorizedRequest cannot send PATCH, a HttpURLConnection limit; send PATCH through your own stack.
 
 ## Product duties (read before embedding)
+- A GET or HEAD route never changes state. The cookie check lets a same-origin GET/HEAD without an Origin header through (contract 1.9 section 4); anything that changes state must be POST (or another non-GET method), which browsers send with Origin.
 - Rate-limit the two anonymous paths, signin/nonce and handoff/start, per client: both write to your storage.
 - On workerd (or any runtime without shared memory), supply a Storage backed by a Durable Object. MemoryStorage is for single-process servers and tests only.
 - deviceLabel must not contain a person's name. Use the model ("iPhone", "Chrome on Windows"), not the device name the user typed.
