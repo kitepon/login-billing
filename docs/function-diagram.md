@@ -1,6 +1,6 @@
 # Function diagram
 
-Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.8; library 0.4.0) and design-qr-pass.md. This file is the library's own diagram; code follows it.
+Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.9; library 0.4.1) and design-qr-pass.md. This file is the library's own diagram; code follows it.
 
 ## Parts
 | Part | Runs in | Owns | Never |
@@ -26,7 +26,7 @@ Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/librar
 | answers.ts | per-ref store answer cache (10 min), last answer when the store is unreachable, per-K memory (known, onNone) | - |
 | storage.ts | Storage interface { get, put(key, value, ttlMs), delete }, MemoryStorage(now, maxEntries) throwing StorageFull | - |
 | core.ts | createLoginBilling(config): signInNonce, signIn, attachReceipt, check, handoffStart, handoffApprove, handoffConfirm, handoffTake, refuse, stopAllOthers, signOut, deriveK, known, onNone; per-receipt judgement; store-pass rule | all above |
-| handler.ts | createHandler(lb, { prefix, cookie, origins }): handle(request) -> Response or undefined (wire v1 under the prefix); authenticate(request) for the product's own routes; errorResponse(code, request?); cookie carrier, Origin check, cookie cleared on pass_* | core |
+| handler.ts | createHandler(lb, { prefix, cookie, origins }): handle(request) -> Response or undefined (wire v1 under the prefix); authenticate(request) for the product's own routes; errorResponse(code, request?); cookie carrier, Origin check (contract 1.9 section 4: Origin in the allow list; without Origin, GET/HEAD with Sec-Fetch-Site absent, same-origin or none, or a top-level navigation; never reads request.url scheme or host), cookie cleared on pass_* | core |
 
 ## Server functions (contract section 2)
 | Function | Input | Output | Fails with |

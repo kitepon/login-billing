@@ -439,10 +439,22 @@ test("handler: wire paths, cookie carrier with Origin check, renewal header, sig
   const cookie = setCookie.split(";")[0]!;
   const own = new Request("https://api.example/app/items", { headers: { cookie, origin: "https://app.example" } });
   assert.equal((await h.authenticate(own)).k, K);
-  await assert.rejects(h.authenticate(new Request("https://api.example/app/items", { headers: { cookie } })), code("origin_refused"));
-  await assert.rejects(h.authenticate(new Request("https://api.example/app/items", { headers: { cookie, "sec-fetch-site": "same-origin" } })), code("origin_refused"), "same-origin, but api.example is not an allowed origin");
-  assert.equal((await h.authenticate(new Request("https://app.example/app/items", { headers: { cookie, "sec-fetch-site": "same-origin" } }))).k, K, "same-origin GET without Origin");
-  await assert.rejects(h.authenticate(new Request("https://app.example/app/items", { headers: { cookie, "sec-fetch-site": "cross-site" } })), code("origin_refused"));
+  // Contract 1.9 section 4. request.url is what a TLS-terminating proxy hands on (http://), never the configured https:// origin.
+  const behindProxy = (headers: Record<string, string>, method = "GET") => h.authenticate(new Request("http://192.168.1.2:18872/app/items", { method, headers: { cookie, ...headers } }));
+  assert.equal((await behindProxy({ "sec-fetch-site": "same-origin" })).k, K, "same-origin GET behind a proxy");
+  assert.equal((await behindProxy({ "sec-fetch-site": "same-origin" }, "HEAD")).k, K, "same-origin HEAD behind a proxy");
+  assert.equal((await behindProxy({})).k, K, "a browser without Fetch Metadata");
+  assert.equal((await behindProxy({ "sec-fetch-site": "none" })).k, K, "typed address or bookmark");
+  assert.equal((await behindProxy({ "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" })).k, K, "top-level navigation from a link");
+  assert.equal((await behindProxy({ origin: "https://app.example" }, "POST")).k, K, "POST with an allowed Origin behind a proxy");
+  await assert.rejects(behindProxy({ "sec-fetch-site": "same-origin" }, "POST"), code("origin_refused"), "no-Origin POST");
+  await assert.rejects(behindProxy({}, "DELETE"), code("origin_refused"), "no-Origin DELETE");
+  await assert.rejects(behindProxy({ "sec-fetch-site": "same-site", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" }), code("origin_refused"), "sibling subdomain fetch");
+  await assert.rejects(behindProxy({ "sec-fetch-site": "cross-site", "sec-fetch-mode": "no-cors", "sec-fetch-dest": "image" }), code("origin_refused"), "cross-site subresource GET");
+  await assert.rejects(behindProxy({ "sec-fetch-site": "same-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" }), code("origin_refused"), "a framed navigation is not top-level");
+  await assert.rejects(behindProxy({ origin: "https://evil.example" }), code("origin_refused"), "Origin not in the list, even on GET");
+  await assert.rejects(behindProxy({ origin: "null" }), code("origin_refused"), "opaque Origin");
+  await assert.rejects(h.authenticate(new Request("https://app.example/app/items", { headers: { cookie, origin: "https://evil.example", "sec-fetch-site": "same-origin" } })), code("origin_refused"), "a present Origin decides, not Sec-Fetch-Site");
   clock += 25 * 3600_000;
   const renewed = await h.authenticate(new Request("https://api.example/app/items", { headers: bearer }));
   assert.ok(renewed.headers.get("login-billing-pass"));

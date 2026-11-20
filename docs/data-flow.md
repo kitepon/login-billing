@@ -48,7 +48,7 @@ Each flow names the function, the wire path (docs/wire-v1.md) and everything wri
    "ready" -> the pass (bearer, stored in the product's PassStore) or a Set-Cookie (browser). Written: slot and code deleted on pickup.
 
 ## 3. Every request (design 4.3)
-1. Device -> the product's route (or a library path) with the pass: Bearer, or the cookie plus the Origin check. Clients send the pass only to the base origin over https (localhost excepted).
+1. Device -> the product's route (or a library path) with the pass: Bearer, or the cookie plus the Origin check (wire-v1: Origin headers, Sec-Fetch-* headers and the method only; the URL the server sees is never trusted, since a proxy rewrites it). Clients send the pass only to the base origin over https (localhost excepted).
 2. server.check opens the pass (current key, then previous):
    - refused:<pid> present: pass_refused;
    - the login start is before notbefore:<K>: pass_refused;

@@ -25,10 +25,17 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
   const cookie = (value: string, maxAge: number) =>
     cookieName + "=" + value + "; Path=" + cookiePath + "; Max-Age=" + maxAge + "; HttpOnly" + (secure ? "; Secure" : "") + "; SameSite=Strict";
 
-  /** Origin must be an allowed origin. Browsers omit Origin on same-origin GET/HEAD; then Sec-Fetch-Site must say same-origin. */
+  /** Contract 1.9 section 4. Never reads request.url: behind a TLS-terminating proxy it is http://, not the public origin. */
   function originAllowed(request: Request) {
-    const origin = request.headers.get("origin");
-    if (origin ? origins.has(origin) : request.headers.get("sec-fetch-site") === "same-origin" && origins.has(new URL(request.url).origin)) return;
+    const h = request.headers;
+    const origin = h.get("origin");
+    if (origin !== null) {
+      if (origins.has(origin)) return;
+    } else if (request.method === "GET" || request.method === "HEAD") {
+      const site = h.get("sec-fetch-site");
+      if (site === null || site === "same-origin" || site === "none") return;
+      if (h.get("sec-fetch-mode") === "navigate" && h.get("sec-fetch-dest") === "document") return;
+    }
     throw new LoginBillingError("origin_refused");
   }
 
