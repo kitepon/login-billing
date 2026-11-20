@@ -12,10 +12,19 @@
 		AAAAAAAAAAAAAAAAAAAAAAAC /* Support.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAAAB /* Support.swift */; };
 		AAAAAAAAAAAAAAAAAAAAAAAE /* LoginBilling.storekit in Resources */ = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAAAD /* LoginBilling.storekit */; };
 		AAAAAAAAAAAAAAAAAAAAAA24 /* LoginBilling in Frameworks */ = {isa = PBXBuildFile; productRef = AAAAAAAAAAAAAAAAAAAAAA23 /* LoginBilling */; };
+		AAAAAAAAAAAAAAAAAAAAAA31 /* Prime.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAA33 /* Prime.swift */; };
+		AAAAAAAAAAAAAAAAAAAAAA32 /* LoginBilling.storekit in Resources */ = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAAAD /* LoginBilling.storekit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
 		AAAAAAAAAAAAAAAAAAAAAA26 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AAAAAAAAAAAAAAAAAAAAAAA1 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AAAAAAAAAAAAAAAAAAAAAA11;
+			remoteInfo = Host;
+		};
+		AAAAAAAAAAAAAAAAAAAAAA35 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = AAAAAAAAAAAAAAAAAAAAAAA1 /* Project object */;
 			proxyType = 1;
@@ -31,6 +40,8 @@
 		AAAAAAAAAAAAAAAAAAAAAAAD /* LoginBilling.storekit */ = {isa = PBXFileReference; lastKnownFileType = text; path = LoginBilling.storekit; sourceTree = "<group>"; };
 		AAAAAAAAAAAAAAAAAAAAAAAF /* Host.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Host.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AAAAAAAAAAAAAAAAAAAAAA10 /* StoreKitTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = StoreKitTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		AAAAAAAAAAAAAAAAAAAAAA33 /* Prime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Prime.swift; sourceTree = "<group>"; };
+		AAAAAAAAAAAAAAAAAAAAAA34 /* StoreKitPrime.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = StoreKitPrime.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -52,6 +63,7 @@
 		); path = App; sourceTree = "<group>"; };
 		AAAAAAAAAAAAAAAAAAAAAAA5 /* Tests */ = {isa = PBXGroup; children = (
 			AAAAAAAAAAAAAAAAAAAAAAA9 /* StoreKitTests.swift */,
+			AAAAAAAAAAAAAAAAAAAAAA33 /* Prime.swift */,
 			AAAAAAAAAAAAAAAAAAAAAAAD /* LoginBilling.storekit */,
 		); path = Tests; sourceTree = "<group>"; };
 		AAAAAAAAAAAAAAAAAAAAAAA6 /* Shared */ = {isa = PBXGroup; children = (
@@ -60,6 +72,7 @@
 		AAAAAAAAAAAAAAAAAAAAAAA3 /* Products */ = {isa = PBXGroup; children = (
 			AAAAAAAAAAAAAAAAAAAAAAAF /* Host.app */,
 			AAAAAAAAAAAAAAAAAAAAAA10 /* StoreKitTests.xctest */,
+			AAAAAAAAAAAAAAAAAAAAAA34 /* StoreKitPrime.xctest */,
 		); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
@@ -87,6 +100,17 @@
 			productReference = AAAAAAAAAAAAAAAAAAAAAA10 /* StoreKitTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		AAAAAAAAAAAAAAAAAAAAAA36 /* StoreKitPrime */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AAAAAAAAAAAAAAAAAAAAAA39;
+			buildPhases = (AAAAAAAAAAAAAAAAAAAAAA37 /* Sources */, AAAAAAAAAAAAAAAAAAAAAA38 /* Resources */);
+			buildRules = ();
+			dependencies = (AAAAAAAAAAAAAAAAAAAAAA3C /* PBXTargetDependency */);
+			name = StoreKitPrime;
+			productName = StoreKitPrime;
+			productReference = AAAAAAAAAAAAAAAAAAAAAA34 /* StoreKitPrime.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -103,7 +127,7 @@
 			productRefGroup = AAAAAAAAAAAAAAAAAAAAAAA3 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (AAAAAAAAAAAAAAAAAAAAAA11 /* Host */, AAAAAAAAAAAAAAAAAAAAAA12 /* StoreKitTests */);
+			targets = (AAAAAAAAAAAAAAAAAAAAAA11 /* Host */, AAAAAAAAAAAAAAAAAAAAAA12 /* StoreKitTests */, AAAAAAAAAAAAAAAAAAAAAA36 /* StoreKitPrime */);
 		};
 /* End PBXProject section */
 
@@ -111,6 +135,9 @@
 		AAAAAAAAAAAAAAAAAAAAAA15 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		AAAAAAAAAAAAAAAAAAAAAA18 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (
 			AAAAAAAAAAAAAAAAAAAAAAAE /* LoginBilling.storekit in Resources */,
+		); runOnlyForDeploymentPostprocessing = 0; };
+		AAAAAAAAAAAAAAAAAAAAAA38 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (
+			AAAAAAAAAAAAAAAAAAAAAA32 /* LoginBilling.storekit in Resources */,
 		); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
@@ -122,10 +149,14 @@
 			AAAAAAAAAAAAAAAAAAAAAAAA /* StoreKitTests.swift in Sources */,
 			AAAAAAAAAAAAAAAAAAAAAAAC /* Support.swift in Sources */,
 		); runOnlyForDeploymentPostprocessing = 0; };
+		AAAAAAAAAAAAAAAAAAAAAA37 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
+			AAAAAAAAAAAAAAAAAAAAAA31 /* Prime.swift in Sources */,
+		); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
 		AAAAAAAAAAAAAAAAAAAAAA25 /* PBXTargetDependency */ = {isa = PBXTargetDependency; target = AAAAAAAAAAAAAAAAAAAAAA11 /* Host */; targetProxy = AAAAAAAAAAAAAAAAAAAAAA26 /* PBXContainerItemProxy */; };
+		AAAAAAAAAAAAAAAAAAAAAA3C /* PBXTargetDependency */ = {isa = PBXTargetDependency; target = AAAAAAAAAAAAAAAAAAAAAA11 /* Host */; targetProxy = AAAAAAAAAAAAAAAAAAAAAA35 /* PBXContainerItemProxy */; };
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -176,12 +207,31 @@
 			TARGETED_DEVICE_FAMILY = 1;
 			TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Host.app/Host";
 		}; name = Release; };
+		AAAAAAAAAAAAAAAAAAAAAA3A /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
+			BUNDLE_LOADER = "$(TEST_HOST)";
+			ENABLE_TESTING_SEARCH_PATHS = YES;
+			GENERATE_INFOPLIST_FILE = YES;
+			PRODUCT_BUNDLE_IDENTIFIER = dev.kitepon.loginbilling.hostprime;
+			PRODUCT_NAME = StoreKitPrime;
+			TARGETED_DEVICE_FAMILY = 1;
+			TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Host.app/Host";
+		}; name = Debug; };
+		AAAAAAAAAAAAAAAAAAAAAA3B /* Release */ = {isa = XCBuildConfiguration; buildSettings = {
+			BUNDLE_LOADER = "$(TEST_HOST)";
+			ENABLE_TESTING_SEARCH_PATHS = YES;
+			GENERATE_INFOPLIST_FILE = YES;
+			PRODUCT_BUNDLE_IDENTIFIER = dev.kitepon.loginbilling.hostprime;
+			PRODUCT_NAME = StoreKitPrime;
+			TARGETED_DEVICE_FAMILY = 1;
+			TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Host.app/Host";
+		}; name = Release; };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
 		AAAAAAAAAAAAAAAAAAAAAA19 = {isa = XCConfigurationList; buildConfigurations = (AAAAAAAAAAAAAAAAAAAAAA1A /* Debug */, AAAAAAAAAAAAAAAAAAAAAA1B /* Release */); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		AAAAAAAAAAAAAAAAAAAAAA1C = {isa = XCConfigurationList; buildConfigurations = (AAAAAAAAAAAAAAAAAAAAAA1D /* Debug */, AAAAAAAAAAAAAAAAAAAAAA1E /* Release */); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		AAAAAAAAAAAAAAAAAAAAAA1F = {isa = XCConfigurationList; buildConfigurations = (AAAAAAAAAAAAAAAAAAAAAA20 /* Debug */, AAAAAAAAAAAAAAAAAAAAAA21 /* Release */); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		AAAAAAAAAAAAAAAAAAAAAA39 = {isa = XCConfigurationList; buildConfigurations = (AAAAAAAAAAAAAAAAAAAAAA3A /* Debug */, AAAAAAAAAAAAAAAAAAAAAA3B /* Release */); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
