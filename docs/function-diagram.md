@@ -50,4 +50,4 @@ signIn audiences (Apple bundle ids, Google client ids); stores (Apple bundleId, 
 | Part | Functions |
 |---|---|
 | apple, android | signIn(), pass, entitlements, purchase(productId), refresh(), approveQr(payload or shortCode, confirm), linkedDevices(), stop(passId), signOut() |
-| web | startLogin(), waitForPass(), authorizedRequest(), signOut() |
+| web | createWebClient({ baseUrl, carrier: "cookie" (browser) or "bearer" (desktop, with the product's PassStore) }): startLogin(deviceLabel) -> { qrPayload, shortCode, checkNumber, expiresAt }, waitForPass(signal?), pass(), authorizedRequest(input, init), signOut(); qrSvg(payload) renders the QR (qrcode-generator, MIT); slotIdFromQr(payload) |
