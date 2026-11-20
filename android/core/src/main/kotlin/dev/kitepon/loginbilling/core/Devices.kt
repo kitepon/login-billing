@@ -43,6 +43,21 @@ abstract class PassSession internal constructor(protected val wire: WireClient, 
         return r
     }
 
+    /** For a product's own HTTP stack (contract 1.8): the Authorization value, only for a URL of the base origin. */
+    fun passHeader(url: String): String? = if (wire.isBaseOrigin(url)) passStore.get()?.let { "Bearer $it" } else null
+
+    /**
+     * After the product's own call: keeps a renewed pass from Login-Billing-Pass, drops the pass on a pass_* [errorCode].
+     * Only for the base origin; with [sent] (the Authorization value that went out) only while that pass is still current.
+     */
+    fun noteResponse(url: String, status: Int, header: (String) -> String?, errorCode: String? = null, sent: String? = null) {
+        if (!wire.isBaseOrigin(url)) return
+        val current = passStore.get() ?: return
+        if (sent != null && sent.removePrefix("Bearer ") != current) return
+        if (errorCode in DEAD_PASS) { passStore.delete(); return }
+        if (status in 200..399) header(RENEWED_PASS_HEADER)?.takeIf { it.isNotEmpty() }?.let(passStore::set)
+    }
+
     /** The pass is dropped once the server refused it or said it was already dead; a network failure keeps it so sign-out can be retried. */
     open suspend fun signOut() {
         try {

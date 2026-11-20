@@ -1,6 +1,6 @@
 # login-billing
 
-Shared login and billing library for kitepon products. It implements Mint's public contract (version 1.7) and the "receipt-on-device login with QR passes" mechanism:
+Shared login and billing library for kitepon products. It implements Mint's public contract (version 1.8) and the "receipt-on-device login with QR passes" mechanism:
 Apple/Google sign-in only, App Store / Google Play only, and nothing about login or billing is written on the server except short-lived handoff slots and refused pass ids.
 
 | Part | Path | Form |
@@ -31,6 +31,9 @@ Canonical text: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/boundar
 
 ## Testing a product
 `import { createTestKit } from "@kitepon/login-billing/testing"`. Pass `kit.fetch` and `kit.appleStore(...)` / `kit.googleStore(...)` to `createLoginBilling`, put fake purchases into `kit.apple` / `kit.google`, and make id tokens with `kit.appleIdToken` / `kit.googleIdToken`. Your tests then run the same server paths as production, offline. Use it in tests only.
+
+## Your own HTTP client
+authorizedRequest is the simple path. A product that keeps its own HTTP stack uses passHeader(url) and noteResponse(...) instead: docs/own-http-stack.md has an OkHttp interceptor, URLSession and fetch. The JVM core's authorizedRequest cannot send PATCH, a HttpURLConnection limit; send PATCH through your own stack.
 
 ## Product duties (read before embedding)
 - Rate-limit the two anonymous paths, signin/nonce and handoff/start, per client: both write to your storage.

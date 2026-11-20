@@ -77,6 +77,23 @@ public actor LoginBillingClient {
         if todo.count > first.count { try? await send(Array(todo.dropFirst(Self.chunkSize))) }
     }
 
+    /// For the product's own URLSession (contract 1.8): the Authorization value, only for a URL of the base origin.
+    public func passHeader(for url: URL) -> String? {
+        guard wire.isBase(url), let pass = slot.current() else { return nil }
+        return "Bearer " + pass
+    }
+
+    /// After the product's own call: keeps a renewed pass, drops the pass on a pass_* errorCode. Only for the base origin;
+    /// with sent (the Authorization value that went out) only while that pass is still current.
+    public func noteResponse(_ response: HTTPURLResponse, errorCode: String? = nil, sent: String? = nil) {
+        guard let url = response.url, wire.isBase(url), let current = slot.current() else { return }
+        let pass = sent.map { $0.hasPrefix("Bearer ") ? String($0.dropFirst(7)) : $0 } ?? current
+        if let errorCode, ["pass_invalid", "pass_expired", "pass_refused"].contains(errorCode) { slot.drop(ifCurrent: pass); return }
+        if (200..<400).contains(response.statusCode), let renewed = response.value(forHTTPHeaderField: WireClient.renewedPassHeader), !renewed.isEmpty {
+            slot.renew(renewed, ifCurrent: pass)
+        }
+    }
+
     /// A request to the product's own routes (base origin only) with the pass attached; a renewed pass in the answer is kept.
     /// Any HTTP status comes back as it is. Another origin: bad_request, nothing sent.
     public func authorizedRequest(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {

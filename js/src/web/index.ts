@@ -141,6 +141,23 @@ export function createWebClient(options: WebClientOptions) {
       return response;
     },
 
+    /** For a product's own HTTP stack (contract 1.8): the Authorization value, only for the base origin and only in bearer mode. */
+    async passHeader(url: string | URL): Promise<string | undefined> {
+      if (carrier !== "bearer" || new URL(url, base + "/").origin !== baseOrigin) return undefined;
+      const pass = await store!.get();
+      return pass ? "Bearer " + pass : undefined;
+    },
+
+    /** After the product's own call: keeps a renewed pass, drops the pass on a pass_* code; base origin only; with sent, only while that pass is current. */
+    async noteResponse(url: string | URL, status: number, headers: Headers, errorCode?: string, sent?: string): Promise<void> {
+      if (carrier !== "bearer" || new URL(url, base + "/").origin !== baseOrigin) return;
+      const current = await store!.get();
+      if (!current || (sent !== undefined && sent.replace(/^Bearer /, "") !== current)) return;
+      if (errorCode && /^pass_(invalid|expired|refused)$/.test(errorCode)) { await store!.delete(); return; }
+      const renewed = headers.get(RENEWED_PASS_HEADER);
+      if (renewed && status >= 200 && status < 400) await store!.set(renewed);
+    },
+
     /** Refuses this device's own pass on the server and forgets it here. When the call did not reach the server, the pass is kept so sign-out can be retried. */
     async signOut(): Promise<void> {
       try {
