@@ -1,0 +1,27 @@
+{
+  "keyId": "k1",
+  "passKeyBase64url": "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk",
+  "ivBase64url": "AQEBAQEBAQEBAQEB",
+  "body": {
+    "k": "bb62b1b8-e171-4686-8657-2eba828db29e",
+    "refs": [
+      {
+        "store": "apple",
+        "kind": "subscription",
+        "id": "2000000123456789",
+        "productId": "dev.example.monthly"
+      }
+    ],
+    "pid": "AAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "label": "Test Mac",
+    "iat": 1795000000,
+    "ren": 1795000000
+  },
+  "pass": "v1.k1.AQEBAQEBAQEBAQEBwlLqRynFqhInfD38h7etdo3y9efR9kX2wYs_oRvsardRGT5kHryPsl9dc8iJyOoD5RUSZcarJkmD54brSHMnrKkC55y_LsaUBTX1cd172FyPaC-BMXv8acGQG9QJ1-M9weMe6UlDAueaSkf6aWlU45eepVzSwTumpXn-qgv4ypQjnYap9hP6wkmh-6_PsD-sO5VM_TeBnHQCIbJr-JakhBXvrboTxNjEM5oiH0155IqCDbdD9G6Ma2G56UKPUQCpeVwTHXJi4o-Ux_k_8ajVkFEvUwuXZ854dqhnyeuG-hxu-nTTcGrvuXKxk8KP_m6ov0OBNGWLNtmETUEdwKGClw",
+  "note": "pass = \"v1.\" + keyId + \".\" + base64url(iv + AES-256-GCM(JSON(body)) + tag), AAD \"lb-pass-v1.\" + keyId. Opaque to clients; only for server implementations.",
+  "passId": {
+    "k": "bb62b1b8-e171-4686-8657-2eba828db29e",
+    "randomBase64url": "AwMDAwMDAwMDAwMD",
+    "pid": "AwMDAwMDAwMDAwMDrS6VkAoq2Us"
+  }
+}

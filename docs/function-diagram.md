@@ -38,6 +38,7 @@ Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/librar
 | handoffConfirm | pass, slotId | issuedPassId | pass_*, no_entitlement, slot_gone |
 | handoffTake | slotId, takeSecret | pending, or pass | slot_gone |
 | refuse | pass, passId | ok | pass_* |
+| signOut | pass | ok (own pass id refused) | pass_* |
 | deriveK | provider, subject | K | - |
 | known | K | active, none, unknown | - |
 | onNone | callback(K) | - | - |

@@ -1,0 +1,110 @@
+import { rs256Signer, signJwt, type JwtSigner } from "../crypto.js";
+import { fail } from "../errors.js";
+import type { Ref } from "../pass.js";
+import { StoreUnreachable, type Answer, type StoreClient } from "./types.js";
+
+export type GoogleStoreConfig = {
+  packageName: string;
+  /** Service account JSON fields (least privilege: Android Publisher, financial data not required). */
+  serviceAccount: { client_email: string; private_key: string; token_uri?: string };
+};
+
+const SCOPE = "https://www.googleapis.com/auth/androidpublisher";
+const API = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications/";
+
+export type PlaySubscription = {
+  subscriptionState?: string;
+  acknowledgementState?: string;
+  lineItems?: { productId?: string; expiryTime?: string }[];
+  externalAccountIdentifiers?: { obfuscatedExternalAccountId?: string };
+};
+export type PlayProduct = {
+  purchaseState?: number;
+  consumptionState?: number;
+  acknowledgementState?: number;
+  obfuscatedExternalAccountId?: string;
+  orderId?: string;
+  quantity?: number;
+};
+
+const ALIVE = new Set(["SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_IN_GRACE_PERIOD"]);
+
+export class GoogleStore implements StoreClient {
+  private signer?: Promise<JwtSigner>;
+  private token?: { value: string; until: number };
+
+  constructor(private readonly config: GoogleStoreConfig, private readonly fetchFn: typeof fetch, private readonly now: () => number) {}
+
+  private async bearer(): Promise<string> {
+    if (this.token && this.token.until > this.now()) return this.token.value;
+    const sa = this.config.serviceAccount;
+    this.signer ??= rs256Signer(sa.private_key);
+    const uri = sa.token_uri ?? "https://oauth2.googleapis.com/token";
+    const iat = Math.floor(this.now() / 1000);
+    const assertion = await signJwt({ alg: "RS256", typ: "JWT" }, { iss: sa.client_email, scope: SCOPE, aud: uri, iat, exp: iat + 3600 }, await this.signer);
+    let res: Response;
+    try {
+      res = await this.fetchFn(uri, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "grant_type=" + encodeURIComponent("urn:ietf:params:oauth:grant-type:jwt-bearer") + "&assertion=" + assertion, signal: AbortSignal.timeout(15_000) });
+    } catch { throw new StoreUnreachable(); }
+    const body = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number };
+    if (!res.ok || typeof body.access_token !== "string") throw new StoreUnreachable();
+    this.token = { value: body.access_token, until: this.now() + Math.max(60, (body.expires_in ?? 3600) - 60) * 1000 };
+    return body.access_token;
+  }
+
+  /** Purchase tokens go into URLs; nothing about the call is logged. undefined = Google does not know it (400/404/410). */
+  private async call(method: "GET" | "POST", path: string): Promise<Record<string, unknown> | undefined> {
+    let res: Response;
+    try {
+      res = await this.fetchFn(API + encodeURIComponent(this.config.packageName) + "/" + path, {
+        method,
+        headers: { authorization: "Bearer " + (await this.bearer()), ...(method === "POST" ? { "content-type": "application/json" } : {}) },
+        ...(method === "POST" ? { body: "{}" } : {}),
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch { throw new StoreUnreachable(); }
+    if (res.status === 400 || res.status === 404 || res.status === 410) return undefined;
+    if (!res.ok) throw new StoreUnreachable();
+    return (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  }
+
+  async subscription(token: string): Promise<PlaySubscription | undefined> {
+    return (await this.call("GET", "purchases/subscriptionsv2/tokens/" + encodeURIComponent(token))) as PlaySubscription | undefined;
+  }
+
+  async product(productId: string, token: string): Promise<PlayProduct | undefined> {
+    return (await this.call("GET", "purchases/products/" + encodeURIComponent(productId) + "/tokens/" + encodeURIComponent(token))) as PlayProduct | undefined;
+  }
+
+  async acknowledge(kind: "subscription" | "one_time", productId: string, token: string): Promise<void> {
+    const path = (kind === "subscription" ? "purchases/subscriptions/" : "purchases/products/") + encodeURIComponent(productId) + "/tokens/" + encodeURIComponent(token) + ":acknowledge";
+    if (!(await this.call("POST", path))) fail("receipt_invalid");
+  }
+
+  async consume(productId: string, token: string): Promise<void> {
+    if (!(await this.call("POST", "purchases/products/" + encodeURIComponent(productId) + "/tokens/" + encodeURIComponent(token) + ":consume"))) fail("receipt_invalid");
+  }
+
+  static subscriptionAnswer(productId: string, sub: PlaySubscription | undefined, now: number): Answer {
+    if (!sub) return { alive: false, productId };
+    const line = sub.lineItems?.find((l) => l.productId === productId);
+    const expiry = Date.parse(line?.expiryTime ?? "");
+    const expiresAt = Number.isNaN(expiry) ? undefined : new Date(expiry).toISOString();
+    const state = sub.subscriptionState ?? "";
+    // CANCELED keeps access until the paid period ends.
+    const alive = !!line && (ALIVE.has(state) || (state === "SUBSCRIPTION_STATE_CANCELED" && !Number.isNaN(expiry) && expiry > now));
+    const m = sub.externalAccountIdentifiers?.obfuscatedExternalAccountId;
+    return { alive, productId, ...(expiresAt ? { expiresAt } : {}), ...(m ? { mark: m.toLowerCase() } : {}) };
+  }
+
+  static productAnswer(productId: string, p: PlayProduct | undefined): Answer {
+    if (!p) return { alive: false, productId };
+    const m = p.obfuscatedExternalAccountId;
+    return { alive: p.purchaseState === 0, productId, ...(m ? { mark: m.toLowerCase() } : {}) };
+  }
+
+  async ask(ref: Ref): Promise<Answer> {
+    if (ref.kind === "subscription") return GoogleStore.subscriptionAnswer(ref.productId, await this.subscription(ref.id), this.now());
+    return GoogleStore.productAnswer(ref.productId, await this.product(ref.productId, ref.id));
+  }
+}

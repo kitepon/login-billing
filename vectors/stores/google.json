@@ -1,0 +1,223 @@
+{
+  "note": "Synthetic answers in the shape of the Google Play Developer API (purchases.subscriptionsv2.get, purchases.products.get).",
+  "now": "2026-11-20T00:00:00.000Z",
+  "subscriptions": [
+    {
+      "answer": {
+        "subscriptionState": "SUBSCRIPTION_STATE_ACTIVE",
+        "lineItems": [
+          {
+            "productId": "monthly",
+            "expiryTime": "2026-11-21T00:00:00.000Z"
+          }
+        ],
+        "acknowledgementState": "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+        "externalAccountIdentifiers": {
+          "obfuscatedExternalAccountId": "6446561c-79f7-4c65-9ff3-b5ea2dd69a6c"
+        }
+      },
+      "productId": "monthly",
+      "expect": {
+        "alive": true,
+        "expiresAt": "2026-11-21T00:00:00.000Z",
+        "mark": "6446561c-79f7-4c65-9ff3-b5ea2dd69a6c"
+      }
+    },
+    {
+      "answer": {
+        "subscriptionState": "SUBSCRIPTION_STATE_IN_GRACE_PERIOD",
+        "lineItems": [
+          {
+            "productId": "monthly",
+            "expiryTime": "2026-11-21T00:00:00.000Z"
+          }
+        ],
+        "acknowledgementState": "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+        "externalAccountIdentifiers": {
+          "obfuscatedExternalAccountId": "6446561c-79f7-4c65-9ff3-b5ea2dd69a6c"
+        }
+      },
+      "productId": "monthly",
+      "expect": {
+        "alive": true,
+        "expiresAt": "2026-11-21T00:00:00.000Z",
+        "mark": "6446561c-79f7-4c65-9ff3-b5ea2dd69a6c"
+      }
+    },
+    {
+      "answer": {
+        "subscriptionState": "SUBSCRIPTION_STATE_CANCELED",
+        "lineItems": [
+          {
+            "productId": "monthly",
+            "expiryTime": "2026-11-21T00:00:00.000Z"
+          }
+        ],
+        "acknowledgementState": "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+        "externalAccountIdentifiers": {
+          "obfuscatedExternalAccountId": "6446561c-79f7-4c65-9ff3-b5ea2dd69a6c"
+        }
+      },
+      "productId": "monthly",
+      "expect": {
+        "alive": true,
+        "expiresAt": "2026-11-21T00:00:00.000Z",
+        "mark": "6446561c-79f7-4c65-9ff3-b5ea2dd69a6c"
+      }
+    },
+    {
+      "answer": {
+        "subscriptionState": "SUBSCRIPTION_STATE_CANCELED",
+        "lineItems": [
+          {
+            "productId": "monthly",
+            "expiryTime": "2026-11-19T23:59:59.000Z"
+          }
+        ],
+        "acknowledgementState": "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+        "externalAccountIdentifiers": {
+          "obfuscatedExternalAccountId": "6446561c-79f7-4c65-9ff3-b5ea2dd69a6c"
+        }
+      },
+      "productId": "monthly",
+      "expect": {
+        "alive": false,
+        "expiresAt": "2026-11-19T23:59:59.000Z",
+        "mark": "6446561c-79f7-4c65-9ff3-b5ea2dd69a6c"
+      }
+    },
+    {
+      "answer": {
+        "subscriptionState": "SUBSCRIPTION_STATE_ON_HOLD",
+        "lineItems": [
+          {
+            "productId": "monthly",
+            "expiryTime": "2026-11-21T00:00:00.000Z"
+          }
+        ],
+        "acknowledgementState": "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+        "externalAccountIdentifiers": {
+          "obfuscatedExternalAccountId": "6446561c-79f7-4c65-9ff3-b5ea2dd69a6c"
+        }
+      },
+      "productId": "monthly",
+      "expect": {
+        "alive": false,
+        "expiresAt": "2026-11-21T00:00:00.000Z",
+        "mark": "6446561c-79f7-4c65-9ff3-b5ea2dd69a6c"
+      }
+    },
+    {
+      "answer": {
+        "subscriptionState": "SUBSCRIPTION_STATE_PAUSED",
+        "lineItems": [
+          {
+            "productId": "monthly",
+            "expiryTime": "2026-11-21T00:00:00.000Z"
+          }
+        ],
+        "acknowledgementState": "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+        "externalAccountIdentifiers": {
+          "obfuscatedExternalAccountId": "6446561c-79f7-4c65-9ff3-b5ea2dd69a6c"
+        }
+      },
+      "productId": "monthly",
+      "expect": {
+        "alive": false,
+        "expiresAt": "2026-11-21T00:00:00.000Z",
+        "mark": "6446561c-79f7-4c65-9ff3-b5ea2dd69a6c"
+      }
+    },
+    {
+      "answer": {
+        "subscriptionState": "SUBSCRIPTION_STATE_EXPIRED",
+        "lineItems": [
+          {
+            "productId": "monthly",
+            "expiryTime": "2026-11-19T23:59:59.000Z"
+          }
+        ],
+        "acknowledgementState": "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+        "externalAccountIdentifiers": {
+          "obfuscatedExternalAccountId": "6446561c-79f7-4c65-9ff3-b5ea2dd69a6c"
+        }
+      },
+      "productId": "monthly",
+      "expect": {
+        "alive": false,
+        "expiresAt": "2026-11-19T23:59:59.000Z",
+        "mark": "6446561c-79f7-4c65-9ff3-b5ea2dd69a6c"
+      }
+    },
+    {
+      "answer": {
+        "subscriptionState": "SUBSCRIPTION_STATE_PENDING",
+        "lineItems": [
+          {
+            "productId": "monthly",
+            "expiryTime": "2026-11-21T00:00:00.000Z"
+          }
+        ],
+        "acknowledgementState": "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
+        "externalAccountIdentifiers": {
+          "obfuscatedExternalAccountId": "6446561c-79f7-4c65-9ff3-b5ea2dd69a6c"
+        }
+      },
+      "productId": "monthly",
+      "expect": {
+        "alive": false,
+        "expiresAt": "2026-11-21T00:00:00.000Z",
+        "mark": "6446561c-79f7-4c65-9ff3-b5ea2dd69a6c"
+      }
+    },
+    {
+      "answer": {
+        "subscriptionState": "SUBSCRIPTION_STATE_ACTIVE",
+        "lineItems": [
+          {
+            "productId": "monthly",
+            "expiryTime": "2026-11-21T00:00:00.000Z"
+          }
+        ]
+      },
+      "productId": "yearly",
+      "expect": {
+        "alive": false
+      }
+    }
+  ],
+  "products": [
+    {
+      "answer": {
+        "purchaseState": 0,
+        "consumptionState": 0,
+        "acknowledgementState": 1,
+        "obfuscatedExternalAccountId": "6446561c-79f7-4c65-9ff3-b5ea2dd69a6c"
+      },
+      "expect": {
+        "alive": true,
+        "mark": "6446561c-79f7-4c65-9ff3-b5ea2dd69a6c"
+      }
+    },
+    {
+      "answer": {
+        "purchaseState": 1,
+        "consumptionState": 0,
+        "acknowledgementState": 1
+      },
+      "expect": {
+        "alive": false
+      }
+    },
+    {
+      "answer": {
+        "purchaseState": 2,
+        "consumptionState": 0,
+        "acknowledgementState": 0
+      },
+      "expect": {
+        "alive": false
+      }
+    }
+  ]
+}

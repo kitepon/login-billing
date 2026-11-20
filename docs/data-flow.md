@@ -29,6 +29,13 @@ Each flow names the function, the wire path (docs/wire-v1.md) and everything wri
 ## 5. Stopping one device (design 4.5)
 Store device -> POST refuse { passId } with its own pass. Allowed only when the refused pass has the same K; the store device knows the pid from its local list. Written: refused:<pid> until that pass's longest possible end (14 days).
 
+Pass ids carry their own proof: pid = b64url(12 random bytes + first 8 bytes of HMAC-SHA256(kKey, "pid:" + K + ":" + random)). refuse recomputes the tag with the caller's K, so "same K" needs no record.
+Sign-out (every client part): POST signout with the pass. Written: refused:<own pid> for 14 days; the browser cookie is cleared.
+
+## Attempt limits
+- Wrong takeSecret on handoff/take: counted in the slot; the 5th wrong try deletes the slot (slot_gone).
+- Wrong shortCode on handoff/approve: counted in memory per approving pass id; 5 per 5 minutes, then rate_limited.
+
 ## 6. Non-device callers (design 9)
 check updates per-K memory { active | none } and calls onNone(K) when a device request shows no live entitlement. known(K) -> active, none or unknown (nothing remembered). Memory only, best effort.
 

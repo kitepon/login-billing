@@ -1,0 +1,19 @@
+import type { Ref } from "../pass.js";
+
+/** What a store said about one contract. Built only from the store's own TLS answer. */
+export type Answer = {
+  alive: boolean;
+  productId: string;
+  expiresAt?: string;
+  /** appAccountToken / obfuscatedExternalAccountId, lowercased; absent when the purchase carries no mark. */
+  mark?: string;
+};
+
+export interface StoreClient {
+  ask(ref: Ref): Promise<Answer>;
+}
+
+/** Store could not be reached or answered with an error that is not "unknown purchase". */
+export class StoreUnreachable extends Error {
+  constructor() { super("store_unreachable"); }
+}

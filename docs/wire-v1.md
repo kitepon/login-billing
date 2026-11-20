@@ -4,7 +4,7 @@ Mounted by the product under one prefix (for example `/auth/v1`). All methods ar
 
 ## Carrying the pass
 - Native and desktop clients: `Authorization: Bearer <pass>`. A renewed pass comes back in the `Login-Billing-Pass` response header; the client stores it.
-- Browsers: cookie (default name `lb_pass`, HttpOnly, Secure, SameSite=Strict, Path configurable, default "/"), set on handoff/take and on renewal. Every cookie-authenticated request must carry an `Origin` header listed in the product's allowed origins, or it gets 403 origin_refused.
+- Browsers: cookie (default name `lb_pass`, HttpOnly, Secure, SameSite=Strict, Path configurable, default "/"), set on handoff/take and on renewal. Every cookie-authenticated request must carry an `Origin` header listed in the product's allowed origins, or it gets 403 origin_refused. Browsers send no Origin on same-origin GET/HEAD; such a request passes only with `Sec-Fetch-Site: same-origin` and when the request's own origin is an allowed origin.
 
 ## Paths
 | Path | Pass | Body | Answer |
@@ -15,7 +15,8 @@ Mounted by the product under one prefix (for example `/auth/v1`). All methods ar
 | handoff/approve | required | { slotId } or { shortCode } | { slotId, deviceLabel, checkNumber } |
 | handoff/confirm | required | { slotId } | { issuedPassId } |
 | handoff/take | - | { slotId, takeSecret, carrier?: "bearer" or "cookie" } | { status: "pending" } or { status: "ready", pass? } (no pass in the body when carrier is cookie) |
-| refuse | required | { passId } | { ok: true } |
+| refuse | required | { passId } | { ok: true }; a pass id of another K: 400 bad_request |
+| signout | required | {} | { ok: true }; the caller's own pass id is refused and the cookie cleared (Max-Age=0) |
 
 Receipt: { store: "apple", transactionId } or { store: "google", productId, purchaseToken }.
 Entitlement: { productId, kind: "subscription" or "one_time", store: "apple" or "google" or "exempt", expiresAt? (ISO 8601) }.
