@@ -7,6 +7,7 @@ const PROVIDERS: Record<Provider, { issuers: string[]; keysUrl: string }> = {
   google: { issuers: ["https://accounts.google.com", "accounts.google.com"], keysUrl: "https://www.googleapis.com/oauth2/v3/certs" },
 };
 const KEYS_TTL_MS = 3600_000;
+const PERSON_CLAIMS = ["email", "email_verified", "name", "given_name", "family_name", "picture", "locale", "hd"];
 const SKEW_S = 60;
 
 type Jwk = JsonWebKey & { kid?: string };
@@ -31,7 +32,7 @@ export class IdTokens {
    * Verifies an Apple or Google id token and returns the subject only. Every other claim (e-mail, name, picture)
    * stays inside this function and is dropped; nothing here is logged.
    */
-  async subject(provider: Provider, token: string, audiences: string[], nonce?: string): Promise<string> {
+  async subject(provider: Provider, token: string, audiences: string[], nonce?: string, options: { noPersonClaims?: boolean } = {}): Promise<string> {
     if (!Object.hasOwn(PROVIDERS, provider) || typeof token !== "string" || token.length > 8192) return fail("signin_invalid");
     const parts = token.split(".");
     if (parts.length !== 3) return fail("signin_invalid");
@@ -55,6 +56,8 @@ export class IdTokens {
     if (!aud.some((a) => audiences.includes(a as string))) return fail("signin_invalid");
     if (typeof claims.exp !== "number" || claims.exp + SKEW_S < now) return fail("signin_invalid");
     if (typeof claims.sub !== "string" || !claims.sub) return fail("signin_invalid");
+    // The id-only route promises that no e-mail or name reached the server: refuse a token that carries one.
+    if (options.noPersonClaims && PERSON_CLAIMS.some((c) => c in claims)) return fail("signin_email_refused");
     // The app hands Apple either the raw nonce or its SHA-256 hex; Google gets the raw value.
     if (nonce !== undefined && claims.nonce !== nonce && claims.nonce !== hex(await sha256(utf8(nonce)))) return fail("signin_invalid");
     return claims.sub;

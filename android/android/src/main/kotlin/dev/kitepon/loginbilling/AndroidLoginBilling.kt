@@ -52,6 +52,18 @@ class AndroidLoginBilling(
         return result
     }
 
+    /** Id-only route, step 1: [webClientId] is the dedicated web client of that route (the server's googleCode.clientId). */
+    suspend fun authorizeIdOnly(activity: Activity, webClientId: String): GoogleAuthCode.Step = GoogleAuthCode.authorize(activity, webClientId)
+
+    /** Id-only route, step 2: the code from [authorizeIdOnly] or [GoogleAuthCode.codeFrom]. Same K as [signIn] for the same Google account. */
+    suspend fun signInIdOnly(serverAuthCode: String, deviceLabel: String = Build.MODEL, withPurchases: Boolean = true): SignInResult {
+        val receipts = if (withPurchases) billing.receipts() else emptyList()
+        // An auth code is single use: on receipt_other_account the caller starts again with withPurchases = false.
+        val result = device.signInWithAuthCode(serverAuthCode, receipts, deviceLabel)
+        prefs.edit().putString("k", result.k).apply()
+        return result
+    }
+
     suspend fun productDetails(productIds: List<String>, subscription: Boolean) = billing.productDetails(productIds, subscription)
 
     /** Needs a sign-in first (K is the mark). Null: cancelled or still pending. */

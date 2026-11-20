@@ -41,6 +41,16 @@ class StoreDeviceTest : ServerTest() {
         assertEquals(r.entitlements, device.entitlements)
     }
 
+    @Test fun idOnlySignInSendsTheAuthCodeOnly() = runBlocking {
+        server.enqueue(reply(200, signedIn))
+        val r = device.signInWithAuthCode("AUTH-CODE", deviceLabel = "Pixel")
+        val b = server.takeRequest().json()
+        assertEquals(setOf("provider", "authCode", "deviceLabel"), b.keys)
+        assertEquals("AUTH-CODE", b["authCode"]!!.jsonPrimitive.content)
+        assertEquals("PASS1", passes.get())
+        assertEquals("11111111-1111-4111-8111-111111111111", r.k)
+    }
+
     @Test fun signInWithoutOptionalFieldsOmitsThem() = runBlocking {
         server.enqueue(reply(200, signedIn))
         device.signIn(idToken = "T", nonce = null)

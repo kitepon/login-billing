@@ -77,6 +77,20 @@ class StoreDevice(
         return SignInResult(r.k, r.purchaseMark, r.entitlements, r.credited)
     }
 
+    /** Google id-only route (switch, off by default): a serverAuthCode for scope "openid" only; the server exchanges it. */
+    suspend fun signInWithAuthCode(authCode: String, receipts: List<Receipt> = emptyList(), deviceLabel: String? = null): SignInResult {
+        val body = buildJsonObject {
+            put("provider", "google")
+            put("authCode", authCode)
+            if (receipts.isNotEmpty()) put("receipts", receiptsJson(receipts))
+            deviceLabel?.let { put("deviceLabel", it) }
+        }
+        val r = wire.call("signin", body, SignInReply.serializer()).value
+        passStore.set(r.pass)
+        entitlements = r.entitlements
+        return SignInResult(r.k, r.purchaseMark, r.entitlements, r.credited)
+    }
+
     /** The answer carries a new pass (it now lists the new purchases); it replaces the stored one. */
     suspend fun attachReceipts(receipts: List<Receipt>): ReceiptResult {
         val body = buildJsonObject { put("receipts", receiptsJson(receipts)) }

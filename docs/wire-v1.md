@@ -9,7 +9,7 @@ Mounted by the product under one prefix (for example `/auth/v1`). All methods ar
 ## Paths
 | Path | Pass | Body | Answer |
 |---|---|---|---|
-| signin | - | { provider: "apple" or "google", idToken, nonce?, receipts?: Receipt[], deviceLabel? } | { pass, k, purchaseMark, entitlements, credited } |
+| signin | - | { provider: "apple" or "google", idToken, nonce?, receipts?: Receipt[], deviceLabel? }, or the Google id-only route (off unless the server configures googleCode): { provider: "google", authCode, receipts?, deviceLabel? } | { pass, k, purchaseMark, entitlements, credited } |
 | receipt | required | { receipts: Receipt[] } | { pass, entitlements, credited } |
 | handoff/start | - | { deviceLabel } | { slotId, qrPayload, shortCode, takeSecret, checkNumber, expiresAt } |
 | handoff/approve | required | { slotId } or { shortCode } | { slotId, deviceLabel, checkNumber } |
@@ -33,6 +33,7 @@ Answer body: { error: <code> }. No other text.
 | bad_request | 400 |
 | receipt_invalid | 400 |
 | signin_invalid | 401 |
+| signin_email_refused | 401 (id-only route: the grant or the id token showed an e-mail or a name) |
 | pass_invalid | 401 |
 | pass_expired | 401 |
 | pass_refused | 401 |

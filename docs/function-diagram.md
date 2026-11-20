@@ -19,6 +19,7 @@ Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/librar
 | k.ts | deriveK(provider, subject) -> K (lowercase UUID), purchaseMark = K | crypto |
 | pass.ts | sealPass, openPass (current key, then previous), expiry and renewal rules | crypto |
 | idtoken.ts | verifyIdToken(provider, token, audiences, nonce) -> sub only | crypto, fetch (JWKS) |
+| googlecode.ts | subjectFromGoogleCode(config, code): token-endpoint exchange, refusal on e-mail scope/claims, revoke of access/refresh tokens (id-only route, off unless signIn.googleCode is set) | idtoken, fetch |
 | stores/apple.ts | App Store Server API JWT; subscription statuses; transaction info; state mapping; mark | crypto, fetch |
 | stores/google.ts | service-account OAuth token; subscriptionsv2.get; products.get; acknowledge; consume; state mapping; mark | crypto, fetch |
 | answers.ts | per-ref store answer cache (10 min), last answer when the store is unreachable, per-K memory (known, onNone) | - |
@@ -62,6 +63,7 @@ Errors: `LoginBillingException(code, status)`; the message is the code. Codes ar
 | core `Qr.kt` | `Handoff.parse(input)` -> `SlotId(id)` or `ShortCode(code)` (else bad_request); `Handoff.normalizeShortCode` |
 | core `Devices.kt` | `StoreDevice(wire, passStore, linked)`: `signIn(provider, idToken, nonce, receipts, deviceLabel)`, `attachReceipts`, `approve(input, confirm)` -> issued pass id or null, `stop(passId)`, `signOut()`, `pass`, `entitlements`. `OtherDevice(wire, passStore)`: `startLogin(label)` -> `LoginStart`, `waitForPass()`, `authorizedRequest(url, method, body)`, `signOut()` |
 | android `GoogleSignIn.kt` | `GoogleSignIn.idToken(activity, serverClientId, nonce)` -> id token string only |
+| android `GoogleAuthCode.kt` | id-only route (switch, off by default): `GoogleAuthCode.authorize(activity, webClientId)` -> `Step.Code` or `Step.Resolution(pendingIntent)`, `codeFrom(activity, data)`; scope "openid" only, previously granted scopes opted out. Facade: `authorizeIdOnly`, `signInIdOnly(code)`; core `StoreDevice.signInWithAuthCode` |
 | android `KeystorePassStore.kt` | `KeystorePassStore(context)` (AES/GCM key in AndroidKeyStore, ciphertext in SharedPreferences), `PrefsLinkedDevicesStore(context)` |
 | android `PlayBilling.kt` | `PlayBilling(context, device)`: `productDetails`, `purchase(activity, productDetails, k)`, `refresh()`, `receipts()`; `receiptsOf(PurchaseInfo list)` (the app never acknowledges or consumes) |
 | android `QrScanner.kt` | `QrScanner.scan(context)` -> raw payload or null (cancelled) |

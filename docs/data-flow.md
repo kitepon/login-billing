@@ -9,6 +9,11 @@ Each flow names the function, the wire path (docs/wire-v1.md) and everything wri
 4. -> { pass (refs = live subscription/one-time refs), k, purchaseMark = K, entitlements, credited }. Written: nothing.
 5. App buys with the mark (appAccountToken / obfuscatedAccountId = K), then POST receipt with its pass -> new pass. Written: nothing.
 
+## 1b. Google id-only sign-in (switch, off by default; Owner 2026-11-20 10:00 JST, tried with real tokens in t15)
+1. Android -> Google: AuthorizationClient, scope "openid" only, requestOfflineAccess(dedicated web client), previously granted scopes opted out. One Google sheet when not yet granted. Gets a serverAuthCode.
+2. App -> POST signin { provider: "google", authCode, receipts?, deviceLabel }.
+3. server: POST oauth2.googleapis.com/token (code + the web client's id and secret). The grant's scope lists email or profile, or the id token carries email/name/picture: signin_email_refused. Otherwise the sub is taken from the id token (JWKS-checked, aud = that web client) -> deriveK("google", sub), the same K as the Credential Manager route. The access and refresh tokens are revoked at oauth2.googleapis.com/revoke and never kept. Then as flow 1 step 3.
+
 ## 2. Other device logged in by QR or short code (design 4.2)
 1. Other device -> POST handoff/start { deviceLabel } -> { slotId, qrPayload, shortCode, takeSecret, checkNumber, expiresAt }. Written: slot:<slotId> = { label, checkNumber, takeHash, tries 0, state "open" } and code:<shortCode> = slotId, both expire after 5 min.
 2. Store device scans the QR (or types the short code) -> POST handoff/approve { slotId | shortCode } with its pass. The server checks the pass and asks the store (flow 4). No live entitlement and not exempt: no_entitlement. Wrong short code: the counter is raised per approving pass id, and a slot dies after 5 wrong tries. -> { slotId, deviceLabel, checkNumber }. Written: slot state "seen by <pid>".

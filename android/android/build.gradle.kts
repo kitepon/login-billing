@@ -15,6 +15,7 @@ dependencies {
     implementation(libs.androidx.credentials)
     implementation(libs.androidx.credentials.play.services.auth)
     implementation(libs.googleid)
+    implementation(libs.play.services.auth)
     api(libs.billing.ktx)
     implementation(libs.code.scanner)
     testImplementation(libs.junit)
