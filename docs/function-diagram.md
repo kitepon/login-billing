@@ -66,7 +66,7 @@ Errors: `LoginBillingError(code, status)`; its text is the code. Device-side cod
 | AppleSignIn.swift | ASAuthorizationAppleIDRequest, no scopes, nonce = sha256hex(server nonce); cancellation resumes with signin_cancelled |
 | PassStore.swift | `PassStore`, `KeychainPassStore(service:accessGroup:)` (AfterFirstUnlockThisDeviceOnly), `InMemoryPassStore`, `LinkedDevice`; a read error throws and never overwrites the list |
 | QRScannerView.swift (iOS) | `QRScannerView(onPayload:)`: VisionKit, QR only, ignores codes without lbq1: |
-| StoreKitHost/ (tests only) | host app + StoreKit tests (monthly, unlock, consumable coins). SKTestSession needs an app process; runs on the iOS 27.0 simulator. |
+| StoreKitHost/ (tests only) | host app + StoreKit tests (monthly, unlock, consumable coins). SKTestSession needs an app process; runs on the iOS 27.0 simulator. The StoreKitPrime bundle runs first (scheme order, its own launch of the host) and only creates an SKTestSession: storekitd decides at a process's first connection whether it is a StoreKit Testing client, by whether a configuration is already saved, so without it the first process after an install buys from the sandbox store and hangs at a sign-in alert. |
 
 ## Android part (package `dev.kitepon.loginbilling`, 0.2.0)
 Errors: `LoginBillingException(code, status)`; the message is the code. Codes are the wire codes plus local ones with status 0:
