@@ -1,6 +1,6 @@
 # login-billing
 
-Shared login and billing library for kitepon products. It implements Mint's public contract (version 1.2) and the "receipt-on-device login with QR passes" mechanism:
+Shared login and billing library for kitepon products. It implements Mint's public contract (version 1.5) and the "receipt-on-device login with QR passes" mechanism:
 Apple/Google sign-in only, App Store / Google Play only, and nothing about login or billing is written on the server except short-lived handoff slots and refused pass ids.
 
 | Part | Path | Form |
@@ -27,6 +27,13 @@ Canonical text: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/boundar
 ## Rules for this repository
 - No product code, no secrets, no real store data. Recorded store answers in `vectors/` are synthetic shapes.
 - The library never logs an id token, a provider subject, an e-mail, a name, an address or an IP address. Errors carry codes only.
+
+## Product duties (read before embedding)
+- Rate-limit the two anonymous paths, signin/nonce and handoff/start, per client: both write to your storage.
+- On workerd (or any runtime without shared memory), supply a Storage backed by a Durable Object. MemoryStorage is for single-process servers and tests only.
+- deviceLabel must not contain a person's name. Use the model ("iPhone", "Chrome on Windows"), not the device name the user typed.
+- Phone parts: call start() at launch and on foreground, so late purchases reach the server.
+- Android: the library keeps its data out of backups (noBackupFilesDir and the Keystore). Do not add it back through your own backup rules.
 
 ## Development
 - JS: `cd js && npm ci && npm test` (build + node --test; `npm run test:workerd` runs the handler under workerd).

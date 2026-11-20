@@ -1,52 +1,94 @@
-# Data flow
+# Data flow (library 0.2.0, contract 1.5)
 
-Each flow names the function, the wire path (docs/wire-v1.md) and everything written. "Written" means the product's Storage; nothing else is ever written by the library.
+Each flow names the function, the wire path (docs/wire-v1.md) and everything written. "Written" means the product's Storage. The library writes nothing else on the server: only nonce:, slot:, code:, refused: and notbefore: keys, each with an expiry.
 
 ## 1. Store device signs in (design 4.1)
-1. App -> Apple or Google: native sign-in, no scopes (Apple), nonce. Gets the id token.
-2. App -> POST signin { provider, idToken, nonce, receipts?, deviceLabel }.
-3. server.signIn: verifyIdToken -> sub (every other claim is dropped in memory) -> deriveK. For each receipt: ask the store (flow 4). If the store's mark exists and differs from K: receipt_other_account. Google subscription/one-time not yet acknowledged: acknowledge. Consumable: credit(k, item) is awaited, then the purchase is consumed (Google) or answered (Apple).
-4. -> { pass (refs = live subscription/one-time refs), k, purchaseMark = K, entitlements, credited }. Written: nothing.
-5. App buys with the mark (appAccountToken / obfuscatedAccountId = K), then POST receipt with its pass -> new pass. Written: nothing.
+1. App -> POST signin/nonce -> { nonce, expiresAt }. Written: nonce:<nonce> for 5 minutes.
+2. App -> Apple or Google, native sign-in:
+   - Apple: no scopes; the request nonce is sha256hex(nonce).
+   - Google: Credential Manager with nonce = the nonce itself.
+   The app gets the id token.
+3. App -> POST signin { provider, idToken, nonce, receipts?, deviceLabel }.
+4. server.signIn:
+   - The nonce must exist; it is deleted at once (single use).
+   - The id token is checked: signature (JWKS), iss, aud, exp. The nonce claim must be sha256hex(nonce) for Apple and the nonce itself for Google.
+   - Only sub leaves the check (every other claim is dropped in memory) -> deriveK.
+   - Each receipt is judged on its own (flow 4); a receipt never fails the call:
+     - attached: the store confirmed it, and its mark is K or absent.
+     - other_account: the mark is another K.
+     - invalid: unknown product, revoked, or billing off.
+     - store_unreachable: the store failed, or credit() failed.
+   - A Google subscription or one-time purchase not yet acknowledged is acknowledged after the mark check.
+   - A consumable: credit(k, item) is awaited, then consumed at Google.
+5. -> { pass (kind "store", refs = attached subscriptions/one-time purchases), k, purchaseMark = K, entitlements, credited, receiptResults }. Written: nonce deleted.
+6. App buys with purchaseMark (appAccountToken / obfuscatedAccountId), then POST receipt with its store pass -> new pass + receiptResults. The app finishes only attached transactions. It keeps other_account and invalid ones and does not send them again in this run. It sends store_unreachable ones again later. At most 20 receipts per call, so clients send in chunks.
+7. start() (product calls it at launch and on foreground): the phone parts listen for completed purchases (Transaction.updates / the Play purchases listener, also with no purchase in progress) and run refresh(), so a purchase that completes late or outside the app reaches the server. purchase() refuses to start without a pass.
 
 ## 1b. Google id-only sign-in (switch, off by default; Owner 2026-11-20 10:00 JST, tried with real tokens in t15)
-1. Android -> Google: AuthorizationClient, scope "openid" only, requestOfflineAccess(dedicated web client), previously granted scopes opted out. One Google sheet when not yet granted. Gets a serverAuthCode.
-2. App -> POST signin { provider: "google", authCode, receipts?, deviceLabel }.
-3. server: POST oauth2.googleapis.com/token (code + the web client's id and secret). The grant's scope lists email or profile, or the id token carries email/name/picture: signin_email_refused. Otherwise the sub is taken from the id token (JWKS-checked, aud = that web client) -> deriveK("google", sub), the same K as the Credential Manager route. The access and refresh tokens are revoked at oauth2.googleapis.com/revoke and never kept. Then as flow 1 step 3.
+1. Android -> Google: AuthorizationClient, scope "openid" only, requestOfflineAccess(dedicated web client), previously granted scopes opted out. Gets a serverAuthCode.
+2. App -> POST signin { provider: "google", authCode, receipts?, deviceLabel } (no nonce: the code is single use at Google).
+3. server: POST oauth2.googleapis.com/token with the code and the web client's id and secret.
+   - If the grant's scope lists email or profile, or the id token carries email/name/picture: signin_email_refused.
+   - Otherwise sub comes from the id token (JWKS-checked, aud = that web client) -> deriveK("google", sub), the same K as the Credential Manager route.
+   - The access and refresh tokens are revoked and never kept.
+   Then as flow 1 step 4 (receipts).
 
 ## 2. Other device logged in by QR or short code (design 4.2)
-1. Other device -> POST handoff/start { deviceLabel } -> { slotId, qrPayload, shortCode, takeSecret, checkNumber, expiresAt }. Written: slot:<slotId> = { label, checkNumber, takeHash, tries 0, state "open" } and code:<shortCode> = slotId, both expire after 5 min.
-2. Store device scans the QR (or types the short code) -> POST handoff/approve { slotId | shortCode } with its pass. The server checks the pass and asks the store (flow 4). No live entitlement and not exempt: no_entitlement. Wrong short code: the counter is raised per approving pass id, and a slot dies after 5 wrong tries. -> { slotId, deviceLabel, checkNumber }. Written: slot state "seen by <pid>".
-3. The store device shows "Log in <label>? Number NN". The user confirms -> POST handoff/confirm { slotId }. Written: slot state "ready" with the new pass { same K, same refs, new pid, label }.
-4. Store device records { pid, label, date } locally (Keychain / app storage), never on the server.
-5. Other device polls POST handoff/take { slotId, takeSecret, carrier }. "ready" -> the pass (bearer), or a Set-Cookie (browser). Written: slot and code deleted on pickup.
+1. Other device -> POST handoff/start { deviceLabel } -> { slotId, qrPayload, shortCode, takeSecret, checkNumber, expiresAt }. Written: slot:<slotId> = { label, checkNumber, takeHash, tries 0, state "open" } and code:<shortCode> = slotId, both for 5 minutes.
+2. Store device scans the QR (scanners ignore codes without lbq1:) or types the short code -> POST handoff/approve { slotId | shortCode } with its pass.
+   - The pass must be a store pass (not_store_device) with a live entitlement or an exempt K (no_entitlement).
+   - A wrong short code raises a per-pass counter (attempt limits below).
+   - -> { slotId, deviceLabel, checkNumber }. Written: slot state "seen by <pid>".
+3. The store device shows "Log in <label>? Number NN". The user confirms -> POST handoff/confirm { slotId }. Written: slot state "ready" with a new handoff pass { same K, same refs, new pid, label }.
+4. The store device records { pid, label, date } locally before anything else can fail (Keychain / app storage), never on the server.
+5. The other device polls POST handoff/take { slotId, takeSecret, carrier } every 2 s until expiresAt:
+   - transient errors (network, 5xx, 429) keep polling;
+   - slot_gone or origin_refused stop;
+   - an abort stops at once.
+   "ready" -> the pass (bearer, stored in the product's PassStore) or a Set-Cookie (browser). Written: slot and code deleted on pickup.
 
 ## 3. Every request (design 4.3)
-1. Device -> product route (or a library path) with the pass: Bearer, or the cookie plus Origin check.
-2. server.check: open the pass (current key, then previous) -> refused:<pid> present: pass_refused; now - renewed > 14 d: pass_expired; ask the store for each ref (flow 4); the per-K memory is updated (flow 6).
-3. renewed > 24 h ago -> renewedPass (14 days from now) in the Login-Billing-Pass header, or a Set-Cookie. Written: nothing.
+1. Device -> the product's route (or a library path) with the pass: Bearer, or the cookie plus the Origin check. Clients send the pass only to the base origin over https (localhost excepted).
+2. server.check opens the pass (current key, then previous):
+   - refused:<pid> present: pass_refused;
+   - the login start is before notbefore:<K>: pass_refused;
+   - now - renewed > 14 d: pass_expired.
+   It then asks the store for each ref (flow 4); refs the store reports dead or carrying another mark are dropped. The per-K memory is updated (flow 6).
+3. If renewed > 24 h ago or the refs changed -> renewedPass (14 days from now; the login start and the kind are kept) in the Login-Billing-Pass header, or a Set-Cookie. A pass_* answer to a cookie-carried pass clears the cookie. Written: nothing.
 
 ## 4. Asking the store (design 4.4)
-- Apple: transaction info by transactionId (learns originalTransactionId, productId, appAccountToken, revocation); subscriptions: all subscription statuses by originalTransactionId; alive = status 1 or 4, not revoked. One-time: alive = not revoked. Production first, sandbox on 404 (sandbox only when the config allows it).
-- Google: subscriptionsv2.get; alive = ACTIVE, IN_GRACE_PERIOD, or CANCELED with expiry in the future. products.get; alive = purchaseState 0 (purchased). Mark = obfuscatedExternalAccountId.
-- The answer is kept in memory 10 minutes per ref. Store unreachable: the last answer in memory, otherwise "unknown" = served and asked again next time.
+- Apple:
+  - Transaction info by transactionId: learns originalTransactionId, productId, appAccountToken, revocation.
+  - Subscriptions: all subscription statuses by originalTransactionId; alive = status 1 or 4, not revoked.
+  - One-time purchases: alive = not revoked.
+  - Production first, then sandbox on 404 (sandbox stays accepted by default: App Store review buys in the sandbox).
+- Google:
+  - subscriptionsv2.get: alive = ACTIVE, IN_GRACE_PERIOD, or CANCELED with expiry in the future.
+  - products.get: alive = purchaseState 0.
+  - Mark = obfuscatedExternalAccountId.
+- Answers are kept in memory 10 minutes per ref. Store unreachable: the last answer in memory, otherwise "unknown" (served and asked again next time). A store answer that cannot be parsed counts as unreachable. No store text reaches the product.
+- The pass holds at most 10 refs (the oldest are dropped) and stays under 3500 bytes sealed.
 
-## 5. Stopping one device (design 4.5)
-Store device -> POST refuse { passId } with its own pass. Allowed only when the refused pass has the same K; the store device knows the pid from its local list. Written: refused:<pid> until that pass's longest possible end (14 days).
+## 5. Stopping devices (design 4.5)
+- Stop one: store device -> POST refuse { passId } with its store pass. Allowed only for a pass id of the same K. Pass ids carry their own proof: pid = b64url(12 random bytes + first 8 bytes of HMAC-SHA256(kKey, "pid:" + K + ":" + random)). Written: refused:<pid> for 14 days.
+- Stop all others (lost or stolen phone): sign in on another store device, then POST stop-all-others. Written: notbefore:<K> = now in ms (the larger of old and new) for 14 days. Every pass of K whose login start is before it is refused. The caller's pass comes back re-issued with login start = notBefore, so it survives. Its linked-devices list is cleared.
+- Sign out (every client part): POST signout with the pass. Written: refused:<own pid> for 14 days; the browser cookie is cleared. On the device, every bit of library data of that account is removed (pass, k, purchaseMark, linked devices). A client keeps the pass when the call did not reach the server, so it can retry.
 
-Pass ids carry their own proof: pid = b64url(12 random bytes + first 8 bytes of HMAC-SHA256(kKey, "pid:" + K + ":" + random)). refuse recomputes the tag with the caller's K, so "same K" needs no record.
-Stop all others (contract 1.4; lost or stolen phone): POST stop-all-others with the store device's pass. Written: notbefore:<K> = now (seconds, the larger of old and new) for 14 days. check refuses every pass of K whose login start (iat, unchanged by renewal) is before notBefore. The caller gets its own pass back re-issued with iat = notBefore, so it survives. Its linked-devices list is cleared on the device.
-Sign-out (every client part): POST signout with the pass. Written: refused:<own pid> for 14 days; the browser cookie is cleared.
+## 6. Non-device callers (design 9)
+check updates the per-K memory { active | none } and calls onNone(K) when a device request shows no live entitlement. known(K) -> active, none or unknown (nothing remembered). Memory only, best effort.
 
-## 8. Apple client local storage
-The apple part writes only Keychain items (service configurable, AfterFirstUnlockThisDeviceOnly): the pass, K, and per K the linked-device list { pid, label, date } (flow 2 step 4). StoreKit transactions are finished only after the server answered OK to their receipt; an unfinished one is sent again by refresh(). Nothing is logged.
+## 7. Billing "off" and exempt K
+- billing "off": no store is asked; every signed-in K gets the exempt entitlements; receipts answer invalid.
+- exemptK: the same entitlements, with no refs needed.
+
+## 8. Device-side storage
+- apple: Keychain items only (service configurable, AfterFirstUnlockThisDeviceOnly): the pass, k, purchaseMark, and per K the linked-device list { pid, label, date }. A read error is reported, never treated as an empty list.
+- android: the pass sealed with an AndroidKeyStore AES-GCM key. k, purchaseMark and the linked devices sit in files under noBackupFilesDir, so the library's data is kept out of backups.
+- web: the browser cookie (HttpOnly), or the desktop product's PassStore.
+Nothing is logged anywhere: no token, pass, pass id, K, subject, e-mail, name or purchase token.
 
 ## Attempt limits
 - Wrong takeSecret on handoff/take: counted in the slot; the 5th wrong try deletes the slot (slot_gone).
 - Wrong shortCode on handoff/approve: counted in memory per approving pass id; 5 per 5 minutes, then rate_limited.
-
-## 6. Non-device callers (design 9)
-check updates per-K memory { active | none } and calls onNone(K) when a device request shows no live entitlement. known(K) -> active, none or unknown (nothing remembered). Memory only, best effort.
-
-## 7. Billing "off" and exempt K
-billing "off": no store is asked; every signed-in K gets the exempt entitlements. exemptK: the same entitlements, with no refs needed.
+- JWKS: refetched at most once a minute per provider; an unknown key id inside that minute is signin_invalid.
+- MemoryStorage holds at most maxEntries (100000 by default); when it is full, writes answer rate_limited. The product rate-limits signin/nonce and handoff/start.
