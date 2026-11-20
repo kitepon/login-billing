@@ -40,7 +40,14 @@ class AndroidLoginBilling(
     suspend fun signIn(activity: Activity, deviceLabel: String = Build.MODEL, withPurchases: Boolean = true): SignInResult {
         val nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(16).also { SecureRandom().nextBytes(it) })
         val idToken = GoogleSignIn.idToken(activity, serverClientId, nonce)
-        val result = device.signIn("google", idToken, nonce, if (withPurchases) billing.receipts() else emptyList(), deviceLabel)
+        val receipts = if (withPurchases) billing.receipts() else emptyList()
+        val result = try {
+            device.signIn("google", idToken, nonce, receipts, deviceLabel)
+        } catch (e: LoginBillingException) {
+            // A purchase on this Play account that belongs to another login must not block this login; sign in without it.
+            if (e.code != "receipt_other_account" || receipts.isEmpty()) throw e
+            device.signIn("google", idToken, nonce, emptyList(), deviceLabel)
+        }
         prefs.edit().putString("k", result.k).apply()
         return result
     }
