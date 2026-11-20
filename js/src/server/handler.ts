@@ -1,5 +1,6 @@
 import { LoginBillingError, STATUS, type ErrorCode } from "./errors.js";
 import type { Checked, LoginBilling } from "./core.js";
+import { StorageFull } from "./storage.js";
 
 export type HandlerOptions = {
   /** Where the product mounts the wire paths, e.g. "/auth/v1". */
@@ -31,9 +32,11 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
     throw new LoginBillingError("origin_refused");
   }
 
+  const hasCookie = (request: Request) => (request.headers.get("cookie") ?? "").split(";").some((p) => p.trim().startsWith(cookieName + "="));
+
   function carried(request: Request): Carried {
     const auth = request.headers.get("authorization");
-    if (auth?.startsWith("Bearer ")) return { token: auth.slice(7).trim(), carrier: "bearer" };
+    if (auth && /^bearer /i.test(auth)) return { token: auth.slice(7).trim(), carrier: "bearer" };
     const raw = request.headers.get("cookie") ?? "";
     for (const part of raw.split(";")) {
       const [name, ...rest] = part.trim().split("=");
@@ -57,7 +60,13 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
     return new Response(JSON.stringify(body), { status, headers });
   }
 
-  const errorResponse = (code: ErrorCode) => json(STATUS[code], { error: code });
+  /** The error answer. Given the request, a pass_* answer to a cookie-carried pass also clears the cookie. */
+  function errorResponse(code: ErrorCode, request?: Request) {
+    const headers = new Headers();
+    const bearer = !!request?.headers.get("authorization")?.match(/^bearer /i);
+    if (request && code.startsWith("pass_") && !bearer && hasCookie(request)) headers.append("set-cookie", cookie("", 0));
+    return json(STATUS[code], { error: code }, headers);
+  }
 
   async function readBody(request: Request): Promise<Record<string, unknown>> {
     const text = await request.text();
@@ -71,6 +80,8 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
 
   async function route(path: string, request: Request): Promise<Response | undefined> {
     switch (path) {
+      case "signin/nonce":
+        return json(200, await lb.signInNonce());
       case "signin": {
         const b = await readBody(request);
         return json(200, await lb.signIn(b as never));
@@ -80,7 +91,7 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
         const b = await readBody(request);
         const r = await lb.attachReceipt(c.token, b.receipts as never);
         const headers = new Headers();
-        if (c.carrier === "cookie") { passHeaders(headers, "cookie", r.pass); return json(200, { entitlements: r.entitlements, credited: r.credited }, headers); }
+        if (c.carrier === "cookie") { passHeaders(headers, "cookie", r.pass); return json(200, { entitlements: r.entitlements, credited: r.credited, receiptResults: r.receiptResults }, headers); }
         return json(200, r);
       }
       case "handoff/start":
@@ -142,7 +153,8 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
       try {
         return await route(path.slice(prefix.length + 1), request);
       } catch (error) {
-        if (error instanceof LoginBillingError) return errorResponse(error.code);
+        if (error instanceof LoginBillingError) return errorResponse(error.code, request);
+        if (error instanceof StorageFull) return errorResponse("rate_limited");
         // Never echo or log the error itself: it could carry request data.
         return errorResponse("internal");
       }

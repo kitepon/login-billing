@@ -1,5 +1,16 @@
-// Smoke worker: the server part bundled for workerd. MemoryStorage is fine here because the smoke test runs one isolate.
+// Smoke worker: the server part bundled for workerd.
+// MemoryStorage is for this single-isolate smoke ONLY. A product on workerd must supply a Storage backed by a Durable Object:
+// slots, nonces, refused ids and notBefore records must be shared by every isolate.
 import { createLoginBilling, createHandler, MemoryStorage } from "../dist/server/index.js";
+
+const b64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const enc = new TextEncoder();
+let identity;
+async function demoIdentity() {
+  // A key made inside the isolate stands in for Apple's, so RS256 verification runs under workerd too.
+  identity ??= crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]).then(async (pair) => ({ pair, jwk: { ...(await crypto.subtle.exportKey("jwk", pair.publicKey)), kid: "smoke" } }));
+  return identity;
+}
 
 const lb = createLoginBilling({
   signIn: { apple: ["dev.example.app"] },
@@ -8,6 +19,7 @@ const lb = createLoginBilling({
   passKeys: { current: { id: "k1", key: new Uint8Array(32).fill(9) } },
   billing: "off",
   storage: new MemoryStorage(),
+  fetch: async (url, init) => String(url).startsWith("https://appleid.apple.com/auth/keys") ? Response.json({ keys: [(await demoIdentity()).jwk] }) : fetch(url, init),
 });
 const handler = createHandler(lb, { prefix: "/auth/v1", origins: ["https://app.example"] });
 
@@ -15,6 +27,13 @@ export default {
   async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === "/k") return Response.json({ k: await lb.deriveK("apple", url.searchParams.get("s") ?? "") });
+    if (url.pathname === "/demo-token") {
+      const { pair } = await demoIdentity();
+      const nonce = url.searchParams.get("nonce");
+      const hashed = [...new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(nonce)))].map((x) => x.toString(16).padStart(2, "0")).join("");
+      const input = b64(enc.encode(JSON.stringify({ alg: "RS256", kid: "smoke" }))) + "." + b64(enc.encode(JSON.stringify({ iss: "https://appleid.apple.com", aud: "dev.example.app", sub: "smoke-subject", exp: Math.floor(Date.now() / 1000) + 600, nonce: hashed })));
+      return Response.json({ idToken: input + "." + b64(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, enc.encode(input))) });
+    }
     return (await handler.handle(request)) ?? new Response("not found", { status: 404 });
   },
 };

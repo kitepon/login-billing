@@ -1,7 +1,6 @@
-import { es256Signer, jwsPayload, signJwt, type JwtSigner } from "../crypto.js";
-import { fail } from "../errors.js";
+import { es256Signer, jwsPayload as rawPayload, signJwt, type JwtSigner } from "../crypto.js";
 import type { Ref } from "../pass.js";
-import { StoreUnreachable, type Answer, type StoreClient } from "./types.js";
+import { ReceiptInvalid, StoreUnreachable, type Answer, type StoreClient } from "./types.js";
 
 export type AppleStoreConfig = {
   bundleId: string;
@@ -26,6 +25,11 @@ export type AppleTransaction = {
   revocationDate?: number;
   appAccountToken?: string;
 };
+
+/** A store answer that cannot be parsed counts as unreachable; its text never reaches an error. */
+function jwsPayload(jws: string): Record<string, unknown> {
+  try { return rawPayload(jws); } catch { throw new StoreUnreachable(); }
+}
 
 const iso = (ms?: number) => (typeof ms === "number" ? new Date(ms).toISOString() : undefined);
 
@@ -57,15 +61,15 @@ export class AppleStore implements StoreClient {
 
   /** Transaction info by any transaction id. Production first, then sandbox. */
   async transaction(transactionId: string): Promise<{ tx: AppleTransaction; sandbox: boolean }> {
-    if (!/^[0-9]{1,32}$/.test(transactionId)) return fail("receipt_invalid");
+    if (!/^[0-9]{1,32}$/.test(transactionId)) throw new ReceiptInvalid();
     const path = "/inApps/v1/transactions/" + transactionId;
     let sandbox = false;
     let body = await this.get("production", path);
     if (!body && this.config.allowSandbox !== false) { body = await this.get("sandbox", path); sandbox = true; }
     const signed = body?.signedTransactionInfo;
-    if (typeof signed !== "string") return fail("receipt_invalid");
+    if (typeof signed !== "string") throw new ReceiptInvalid();
     const tx = jwsPayload(signed) as AppleTransaction;
-    if (tx.bundleId !== this.config.bundleId) return fail("receipt_invalid");
+    if (tx.bundleId !== this.config.bundleId) throw new ReceiptInvalid();
     return { tx, sandbox };
   }
 

@@ -1,5 +1,4 @@
 import { rs256Signer, signJwt, type JwtSigner } from "../crypto.js";
-import { fail } from "../errors.js";
 import type { Ref } from "../pass.js";
 import { StoreUnreachable, type Answer, type StoreClient } from "./types.js";
 
@@ -78,11 +77,12 @@ export class GoogleStore implements StoreClient {
 
   async acknowledge(kind: "subscription" | "one_time", productId: string, token: string): Promise<void> {
     const path = (kind === "subscription" ? "purchases/subscriptions/" : "purchases/products/") + encodeURIComponent(productId) + "/tokens/" + encodeURIComponent(token) + ":acknowledge";
-    if (!(await this.call("POST", path))) fail("receipt_invalid");
+    // A failed acknowledge is retried when the client sends the receipt again (store_unreachable).
+    if (!(await this.call("POST", path))) throw new StoreUnreachable();
   }
 
   async consume(productId: string, token: string): Promise<void> {
-    if (!(await this.call("POST", "purchases/products/" + encodeURIComponent(productId) + "/tokens/" + encodeURIComponent(token) + ":consume"))) fail("receipt_invalid");
+    if (!(await this.call("POST", "purchases/products/" + encodeURIComponent(productId) + "/tokens/" + encodeURIComponent(token) + ":consume"))) throw new StoreUnreachable();
   }
 
   static subscriptionAnswer(productId: string, sub: PlaySubscription | undefined, now: number): Answer {

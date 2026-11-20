@@ -1,4 +1,5 @@
 import type { Ref } from "./pass.js";
+import { LoginBillingError } from "./errors.js";
 import { StoreUnreachable, type Answer, type StoreClient } from "./stores/types.js";
 
 export const refKey = (r: Ref) => r.store + ":" + r.kind + ":" + r.productId + ":" + r.id;
@@ -24,7 +25,8 @@ export class Answers {
       this.remember(ref, answer);
       return answer;
     } catch (error) {
-      if (!(error instanceof StoreUnreachable)) throw error;
+      // Anything else is a bug or a malformed answer: never let its text reach the product.
+      if (!(error instanceof StoreUnreachable)) throw new LoginBillingError("internal");
       return saved?.answer ?? "unknown";
     }
   }

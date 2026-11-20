@@ -84,8 +84,20 @@ function make(extra: Partial<LoginBillingConfig> = {}) {
   });
 }
 
+const sha = async (s: string) => Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))).toString("hex");
 const appleToken = (claims: Record<string, unknown> = {}) => idToken(rsa.pair.privateKey, { iss: "https://appleid.apple.com", aud: BUNDLE, sub: SUB, exp: nowS() + 600, iat: nowS(), email: EMAIL, ...claims });
 const googleToken = (claims: Record<string, unknown> = {}) => idToken(rsa.pair.privateKey, { iss: "https://accounts.google.com", aud: GCLIENT, sub: SUB, exp: nowS() + 600, email: EMAIL, name: NAME, picture: "https://example.com/p.png", ...claims });
+type LB = ReturnType<typeof make>;
+/** Sign in as the phone would: server nonce, Apple gets its SHA-256, Google the value. */
+async function signApple(lb: LB, rest: Record<string, unknown> = {}, claims: Record<string, unknown> = {}) {
+  const { nonce } = await lb.signInNonce();
+  return lb.signIn({ provider: "apple", idToken: await appleToken({ nonce: await sha(nonce), ...claims }), nonce, ...rest });
+}
+async function signGoogle(lb: LB, rest: Record<string, unknown> = {}, claims: Record<string, unknown> = {}) {
+  const { nonce } = await lb.signInNonce();
+  return lb.signIn({ provider: "google", idToken: await googleToken({ nonce, ...claims }), nonce, ...rest });
+}
+const results = (r: { receiptResults: { result: string }[] }) => r.receiptResults.map((x) => x.result);
 const code = (c: string) => (e: unknown) => e instanceof LoginBillingError && e.code === c;
 
 beforeEach(() => {
@@ -112,7 +124,7 @@ beforeEach(() => {
 
 test("sign-in reads the subject only and derives K; no receipt = no entitlement", async () => {
   const lb = make();
-  const r = await lb.signIn({ provider: "apple", idToken: await appleToken(), deviceLabel: "iPhone" });
+  const r = await signApple(lb, {deviceLabel: "iPhone" });
   assert.equal(r.k, K);
   assert.equal(r.purchaseMark, K);
   assert.deepEqual(r.entitlements, []);
@@ -120,24 +132,38 @@ test("sign-in reads the subject only and derives K; no receipt = no entitlement"
   assert.equal(lb.known(K), "none");
 });
 
-test("id token checks: audience, issuer, expiry, nonce (raw or sha256), signature", async () => {
+test("id token checks: audience, issuer, expiry, signature; nonce issued by the server, single use, hashed for Apple only", async () => {
   const lb = make();
-  await assert.rejects(lb.signIn({ provider: "apple", idToken: await appleToken({ aud: "other" }) }), code("signin_invalid"));
-  await assert.rejects(lb.signIn({ provider: "apple", idToken: await appleToken({ iss: "https://evil" }) }), code("signin_invalid"));
-  await assert.rejects(lb.signIn({ provider: "apple", idToken: await appleToken({ exp: nowS() - 120 }) }), code("signin_invalid"));
-  await assert.rejects(lb.signIn({ provider: "google", idToken: await googleToken({ nonce: "n1" }), nonce: "n2" }), code("signin_invalid"));
-  assert.equal((await lb.signIn({ provider: "google", idToken: await googleToken({ nonce: "n1" }), nonce: "n1" })).k, GK);
-  const hashed = "8a0d1d77ff6e3c88a40fd25aea2e6a7a4c96f1b1fd3d5b0f5d67e0b2c4e2c2a1";
-  await assert.rejects(lb.signIn({ provider: "apple", idToken: await appleToken({ nonce: hashed }), nonce: "x" }), code("signin_invalid"));
+  const n = async () => (await lb.signInNonce()).nonce;
+  const nonce1 = await n();
+  await assert.rejects(lb.signIn({ provider: "apple", idToken: await appleToken({ aud: "other", nonce: await sha(nonce1) }), nonce: nonce1 }), code("signin_invalid"));
+  const nonce2 = await n();
+  await assert.rejects(lb.signIn({ provider: "apple", idToken: await appleToken({ iss: "https://evil", nonce: await sha(nonce2) }), nonce: nonce2 }), code("signin_invalid"));
+  const nonce3 = await n();
+  await assert.rejects(lb.signIn({ provider: "apple", idToken: await appleToken({ exp: nowS() - 120, nonce: await sha(nonce3) }), nonce: nonce3 }), code("signin_invalid"));
+  await assert.rejects(lb.signIn({ provider: "apple", idToken: await appleToken() }), code("signin_invalid"), "nonce required");
+  await assert.rejects(lb.signIn({ provider: "apple", idToken: await appleToken({ nonce: await sha("AAAAAAAAAAAAAAAAAAAAAA") }), nonce: "AAAAAAAAAAAAAAAAAAAAAA" }), code("signin_invalid"), "a nonce this server never issued");
+  const raw = await n();
+  await assert.rejects(lb.signIn({ provider: "apple", idToken: await appleToken({ nonce: raw }), nonce: raw }), code("signin_invalid"), "Apple must carry the hash");
+  const hashedForGoogle = await n();
+  await assert.rejects(lb.signIn({ provider: "google", idToken: await googleToken({ nonce: await sha(hashedForGoogle) }), nonce: hashedForGoogle }), code("signin_invalid"), "Google must carry the value");
+  const once = await n();
+  const token = await appleToken({ nonce: await sha(once) });
+  assert.equal((await lb.signIn({ provider: "apple", idToken: token, nonce: once })).k, K);
+  await assert.rejects(lb.signIn({ provider: "apple", idToken: token, nonce: once }), code("signin_invalid"), "replay of the same token and nonce");
+  const old = await n();
+  clock += 6 * 60_000;
+  await assert.rejects(lb.signIn({ provider: "apple", idToken: await appleToken({ nonce: await sha(old) }), nonce: old }), code("signin_invalid"), "expired nonce");
+  assert.equal((await signGoogle(lb)).k, GK);
   const good = await appleToken();
-  await assert.rejects(lb.signIn({ provider: "apple", idToken: good.slice(0, -4) + "AAAA" }), code("signin_invalid"));
-  await assert.rejects(lb.signIn({ provider: "facebook" as never, idToken: good }), code("signin_invalid"));
-  await assert.rejects(lb.signIn({ provider: "constructor" as never, idToken: good }), code("signin_invalid"));
+  await assert.rejects(lb.signIn({ provider: "apple", idToken: good.slice(0, -4) + "AAAA", nonce: await n() }), code("signin_invalid"));
+  await assert.rejects(lb.signIn({ provider: "facebook" as never, idToken: good, nonce: await n() }), code("signin_invalid"));
+  await assert.rejects(lb.signIn({ provider: "constructor" as never, idToken: good, nonce: await n() }), code("signin_invalid"));
 });
 
 test("Apple subscription receipt: mark matches (case-insensitive), entitlement listed, status 4 = grace", async () => {
   const lb = make();
-  const r = await lb.signIn({ provider: "apple", idToken: await appleToken(), receipts: [{ store: "apple", transactionId: "1001" }] });
+  const r = await signApple(lb, {receipts: [{ store: "apple", transactionId: "1001" }] });
   assert.deepEqual(r.entitlements.map((e) => [e.productId, e.kind, e.store]), [["monthly", "subscription", "apple"]]);
   assert.equal(lb.known(K), "active");
   world.status["1001"] = 4;
@@ -149,54 +175,53 @@ test("Apple subscription receipt: mark matches (case-insensitive), entitlement l
   assert.deepEqual((await lb.check(r.pass)).entitlements, []);
 });
 
-test("receipt of another account is refused; sandbox is found after production", async () => {
+test("receipts are judged one by one and never fail the call", async () => {
   const lb = make();
-  await assert.rejects(lb.signIn({ provider: "apple", idToken: await appleToken(), receipts: [{ store: "apple", transactionId: "1004" }] }), code("receipt_other_account"));
-  const r = await lb.signIn({ provider: "apple", idToken: await appleToken(), receipts: [{ store: "apple", transactionId: "2001" }] });
-  assert.equal(r.entitlements.length, 1);
-  await assert.rejects(lb.signIn({ provider: "apple", idToken: await appleToken(), receipts: [{ store: "apple", transactionId: "9999" }] }), code("receipt_invalid"));
+  const r = await signApple(lb, { receipts: [{ store: "apple", transactionId: "1004" }, { store: "apple", transactionId: "1001" }, { store: "apple", transactionId: "9999" }, { store: "google", productId: "nope", purchaseToken: "x" }] });
+  assert.deepEqual(results(r), ["other_account", "attached", "invalid", "invalid"]);
+  assert.equal(r.entitlements.length, 1, "the foreign receipt does not block the own one");
+  const sb = await signApple(lb, { receipts: [{ store: "apple", transactionId: "2001" }] });
+  assert.deepEqual(results(sb), ["attached"], "sandbox found after production");
+  world.down = true;
+  const down = await signApple(make(), { receipts: [{ store: "apple", transactionId: "1001" }] });
+  assert.deepEqual(results(down), ["store_unreachable"], "a store outage does not block sign-in");
+  await assert.rejects(signApple(lb, { receipts: Array.from({ length: 21 }, () => ({ store: "apple", transactionId: "1001" })) }), code("bad_request"));
 });
 
 test("Apple one-time: alive until revoked; unmarked purchase accepted", async () => {
   const lb = make();
-  const r = await lb.signIn({ provider: "apple", idToken: await appleToken(), receipts: [{ store: "apple", transactionId: "1002" }] });
+  const r = await signApple(lb, {receipts: [{ store: "apple", transactionId: "1002" }] });
   assert.deepEqual(r.entitlements.map((e) => e.kind), ["one_time"]);
   world.apple["1002"]!.revocationDate = clock;
   clock += 11 * 60_000;
   assert.deepEqual((await lb.check(r.pass)).entitlements, []);
 });
 
-test("consumables: credit is awaited and idempotent by purchaseId; refused without the callback", async () => {
+test("consumables: credit is awaited and idempotent by purchaseId; invalid without the callback; a failing credit is store_unreachable and not consumed", async () => {
   const lb = make();
-  const r = await lb.signIn({ provider: "apple", idToken: await appleToken(), receipts: [{ store: "apple", transactionId: "1003" }] });
+  const r = await signApple(lb, { receipts: [{ store: "apple", transactionId: "1003" }] });
   assert.deepEqual(r.credited, [{ purchaseId: "apple:1003", productId: "coins", quantity: 3 }]);
-  const g = await lb.signIn({ provider: "google", idToken: await googleToken(), receipts: [{ store: "google", productId: "coins", purchaseToken: "gtok-coins" }] });
+  const g = await signGoogle(lb, { receipts: [{ store: "google", productId: "coins", purchaseToken: "gtok-coins" }] });
   assert.deepEqual(g.credited, [{ purchaseId: "google:GPA.1", productId: "coins", quantity: 2 }]);
   assert.equal(world.gprod["gtok-coins"]!.consumptionState, 1);
   assert.deepEqual(credits.map(([k, i]) => [k, i.purchaseId]), [[K, "apple:1003"], [GK, "google:GPA.1"]]);
-  const order: string[] = [];
-  const lb2 = make({ credit: async () => { order.push("credit"); } });
-  world.gprod["gtok-coins"]!.consumptionState = 0;
-  await lb2.signIn({ provider: "google", idToken: await googleToken(), receipts: [{ store: "google", productId: "coins", purchaseToken: "gtok-coins" }] });
-  const consumeAt = calls.findIndex((c) => c.endsWith(":consume"));
-  assert.ok(consumeAt > 0 && order.length === 1);
   const lb3 = make({ credit: undefined });
-  await assert.rejects(lb3.signIn({ provider: "apple", idToken: await appleToken(), receipts: [{ store: "apple", transactionId: "1003" }] }), code("receipt_invalid"));
+  assert.deepEqual(results(await signApple(lb3, { receipts: [{ store: "apple", transactionId: "1003" }] })), ["invalid"]);
   const lb4 = make({ credit: async () => { throw new Error("db down"); } });
   world.gprod["gtok-coins"]!.consumptionState = 0;
-  await assert.rejects(lb4.signIn({ provider: "google", idToken: await googleToken(), receipts: [{ store: "google", productId: "coins", purchaseToken: "gtok-coins" }] }));
+  assert.deepEqual(results(await signGoogle(lb4, { receipts: [{ store: "google", productId: "coins", purchaseToken: "gtok-coins" }] })), ["store_unreachable"]);
   assert.equal(world.gprod["gtok-coins"]!.consumptionState, 0, "not consumed when crediting failed");
 });
 
-test("Google subscription and one-time: acknowledged after the mark check; other account refused", async () => {
+test("Google subscription and one-time: acknowledged after the mark check; another account's purchase is other_account and not acknowledged", async () => {
   const lb = make();
-  const r = await lb.signIn({ provider: "google", idToken: await googleToken(), receipts: [{ store: "google", productId: "monthly", purchaseToken: "gtok-sub" }, { store: "google", productId: "unlock", purchaseToken: "gtok-unlock" }] });
+  const r = await signGoogle(lb, { receipts: [{ store: "google", productId: "monthly", purchaseToken: "gtok-sub" }, { store: "google", productId: "unlock", purchaseToken: "gtok-unlock" }] });
   assert.deepEqual(r.entitlements.map((e) => e.productId).sort(), ["monthly", "unlock"]);
   assert.equal(world.gsub["gtok-sub"]!.acknowledgementState, "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED");
   assert.equal(world.gprod["gtok-unlock"]!.acknowledgementState, 1);
   world.gsub["gtok-sub"]!.externalAccountIdentifiers = { obfuscatedExternalAccountId: K };
   world.gsub["gtok-sub"]!.acknowledgementState = "ACKNOWLEDGEMENT_STATE_PENDING";
-  await assert.rejects(lb.signIn({ provider: "google", idToken: await googleToken(), receipts: [{ store: "google", productId: "monthly", purchaseToken: "gtok-sub" }] }), code("receipt_other_account"));
+  assert.deepEqual(results(await signGoogle(lb, { receipts: [{ store: "google", productId: "monthly", purchaseToken: "gtok-sub" }] })), ["other_account"]);
   assert.equal(world.gsub["gtok-sub"]!.acknowledgementState, "ACKNOWLEDGEMENT_STATE_PENDING", "not acknowledged for another account");
   world.gsub["gtok-sub"]!.externalAccountIdentifiers = { obfuscatedExternalAccountId: GK };
   world.gsub["gtok-sub"]!.subscriptionState = "SUBSCRIPTION_STATE_CANCELED";
@@ -206,9 +231,31 @@ test("Google subscription and one-time: acknowledged after the mark check; other
   await assert.rejects(lb.check(r.pass), code("pass_expired"));
 });
 
+test("dead refs are dropped from the pass; at most 10 refs; the sealed pass stays under 3500 bytes", async () => {
+  const lb = make();
+  const r = await signApple(lb, { receipts: [{ store: "apple", transactionId: "1001" }, { store: "apple", transactionId: "1002" }] });
+  assert.equal((await lb.check(r.pass)).refs.length, 2);
+  world.apple["1002"]!.revocationDate = clock;
+  clock += 11 * 60_000;
+  const c = await lb.check(r.pass);
+  assert.equal(c.refs.length, 1);
+  assert.ok(c.renewedPass, "a changed ref list re-issues the pass");
+  assert.equal((await lb.check(c.renewedPass!)).refs.length, 1);
+  for (let i = 0; i < 15; i++) {
+    const t = "gtok-" + "x".repeat(180) + i;
+    world.gsub[t] = { subscriptionState: "SUBSCRIPTION_STATE_ACTIVE", acknowledgementState: "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED", lineItems: [{ productId: "monthly", expiryTime: new Date(clock + 86400_000).toISOString() }] };
+  }
+  const many = Array.from({ length: 15 }, (_, i) => ({ store: "google" as const, productId: "monthly", purchaseToken: "gtok-" + "x".repeat(180) + i }));
+  const g = await signGoogle(lb, { receipts: many });
+  assert.ok(g.pass.length < 3500, "sealed size " + g.pass.length);
+  const refs = (await lb.check(g.pass)).refs;
+  assert.ok(refs.length <= 10);
+  assert.equal(refs[refs.length - 1]!.id, many[14]!.purchaseToken, "the newest are kept");
+});
+
 test("pass lifetime: renewed after 24 h, expires 14 days after the last renewal, refused ids", async () => {
   const lb = make();
-  const r = await lb.signIn({ provider: "apple", idToken: await appleToken() });
+  const r = await signApple(lb);
   assert.equal((await lb.check(r.pass)).renewedPass, undefined);
   clock += 25 * 3600_000;
   const c = await lb.check(r.pass);
@@ -222,29 +269,48 @@ test("pass lifetime: renewed after 24 h, expires 14 days after the last renewal,
 
 test("store unreachable: last answer used, none = unknown (served)", async () => {
   const lb = make();
-  const r = await lb.signIn({ provider: "apple", idToken: await appleToken(), receipts: [{ store: "apple", transactionId: "1001" }] });
+  const r = await signApple(lb, { receipts: [{ store: "apple", transactionId: "1001" }] });
   world.down = true;
   clock += 11 * 60_000;
   assert.equal((await lb.check(r.pass)).entitlements.length, 1, "last answer");
   const fresh = make();
   assert.equal((await fresh.check(r.pass)).entitlements.length, 1, "unknown is served");
-  await assert.rejects(fresh.signIn({ provider: "apple", idToken: await appleToken(), receipts: [{ store: "apple", transactionId: "1001" }] }), code("internal"));
+});
+
+test("only a store pass may approve, confirm, refuse, stop all others or attach receipts", async () => {
+  const lb = make();
+  const phone = await signApple(lb, { receipts: [{ store: "apple", transactionId: "1001" }] });
+  const s = await lb.handoffStart({ deviceLabel: "PC" });
+  await lb.handoffApprove(phone.pass, { slotId: s.slotId });
+  const issued = await lb.handoffConfirm(phone.pass, { slotId: s.slotId });
+  const web = ((await lb.handoffTake({ slotId: s.slotId, takeSecret: s.takeSecret })) as { pass: string }).pass;
+  assert.equal((await lb.check(web)).kind, "handoff");
+  assert.equal((await lb.check(phone.pass)).kind, "store");
+  const s2 = await lb.handoffStart({ deviceLabel: "attacker" });
+  await assert.rejects(lb.handoffApprove(web, { slotId: s2.slotId }), code("not_store_device"));
+  await assert.rejects(lb.handoffConfirm(web, { slotId: s2.slotId }), code("not_store_device"));
+  await assert.rejects(lb.stopAllOthers(web), code("not_store_device"));
+  await assert.rejects(lb.refuse(web, (await lb.check(phone.pass)).pid), code("not_store_device"));
+  await assert.rejects(lb.attachReceipt(web, [{ store: "apple", transactionId: "1001" }]), code("not_store_device"));
+  assert.equal((await lb.check(phone.pass)).k, K, "the owner is not locked out");
+  assert.deepEqual(await lb.signOut(web), { ok: true }, "any pass may sign itself out");
+  assert.ok(issued.issuedPassId);
 });
 
 test("billing off and exempt K: entitlements without any store call", async () => {
   const off = make({ billing: "off", stores: {} });
-  const r = await off.signIn({ provider: "apple", idToken: await appleToken(), receipts: [{ store: "apple", transactionId: "1001" }] });
+  const r = await signApple(off, {receipts: [{ store: "apple", transactionId: "1001" }] });
   assert.deepEqual(r.entitlements.map((e) => [e.productId, e.store]).sort(), [["monthly", "exempt"], ["unlock", "exempt"]]);
   const ex = make({ exemptK: [K], exemptProducts: ["monthly"] });
   const before = calls.length;
-  const e = await ex.signIn({ provider: "apple", idToken: await appleToken() });
+  const e = await signApple(ex);
   assert.deepEqual(e.entitlements, [{ productId: "monthly", kind: "subscription", store: "exempt" }]);
   assert.equal(calls.filter((c, i) => i >= before && c.includes("storekit")).length, 0);
 });
 
 test("QR handoff: start, approve, confirm, take; the new pass has the same K and refs", async () => {
   const lb = make();
-  const phone = await lb.signIn({ provider: "apple", idToken: await appleToken(), receipts: [{ store: "apple", transactionId: "1001" }] });
+  const phone = await signApple(lb, {receipts: [{ store: "apple", transactionId: "1001" }] });
   const s = await lb.handoffStart({ deviceLabel: "Windows PC\u0007" });
   assert.match(s.shortCode, /^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
   assert.match(s.checkNumber, /^\d{2}$/);
@@ -268,9 +334,9 @@ test("QR handoff: start, approve, confirm, take; the new pass has the same K and
 
 test("handoff guards: no entitlement, confirm by another pass, wrong takeSecret 5x, shortCode misses, expiry, foreign refuse", async () => {
   const lb = make();
-  const free = await lb.signIn({ provider: "apple", idToken: await appleToken() });
-  const paid = await lb.signIn({ provider: "apple", idToken: await appleToken(), receipts: [{ store: "apple", transactionId: "1001" }] });
-  const paid2 = await lb.signIn({ provider: "apple", idToken: await appleToken(), receipts: [{ store: "apple", transactionId: "1001" }] });
+  const free = await signApple(lb);
+  const paid = await signApple(lb, {receipts: [{ store: "apple", transactionId: "1001" }] });
+  const paid2 = await signApple(lb, {receipts: [{ store: "apple", transactionId: "1001" }] });
   const s = await lb.handoffStart({ deviceLabel: "Web" });
   await assert.rejects(lb.handoffApprove(free.pass, { slotId: s.slotId }), code("no_entitlement"));
   await assert.rejects(lb.handoffConfirm(paid.pass, { slotId: s.slotId }), code("slot_gone"), "confirm before approve");
@@ -286,7 +352,7 @@ test("handoff guards: no entitlement, confirm by another pass, wrong takeSecret 
   assert.equal((await lb.handoffApprove(paid2.pass, { shortCode: s2.shortCode })).slotId, s2.slotId, "other callers are not limited");
   clock += 6 * 60_000;
   await assert.rejects(lb.handoffConfirm(paid2.pass, { slotId: s2.slotId }), code("slot_gone"), "expired");
-  const stranger = await lb.signIn({ provider: "google", idToken: await googleToken() });
+  const stranger = await signGoogle(lb);
   await assert.rejects(lb.refuse(stranger.pass, paid.pass.length ? (await lb.check(paid.pass)).pid : ""), code("bad_request"));
 });
 
@@ -320,14 +386,14 @@ test("Google id-only route: code exchange, refusal on e-mail scope or claim, tok
 
 test("stop all others: older passes of the same K refused, the caller and newer logins survive", async () => {
   const lb = make();
-  const phone = await lb.signIn({ provider: "apple", idToken: await appleToken(), receipts: [{ store: "apple", transactionId: "1001" }] });
+  const phone = await signApple(lb, {receipts: [{ store: "apple", transactionId: "1001" }] });
   clock += 1000;
-  const lost = await lb.signIn({ provider: "apple", idToken: await appleToken() });
+  const lost = await signApple(lb);
   const s = await lb.handoffStart({ deviceLabel: "PC" });
   await lb.handoffApprove(phone.pass, { slotId: s.slotId });
   await lb.handoffConfirm(phone.pass, { slotId: s.slotId });
   const pc = (await lb.handoffTake({ slotId: s.slotId, takeSecret: s.takeSecret })) as { pass: string };
-  const stranger = await lb.signIn({ provider: "google", idToken: await googleToken() });
+  const stranger = await signGoogle(lb);
   clock += 2000;
   const r = await lb.stopAllOthers(lost.pass);
   await assert.rejects(lb.check(phone.pass), code("pass_refused"), "the stolen phone's pass (older login)");
@@ -337,8 +403,43 @@ test("stop all others: older passes of the same K refused, the caller and newer 
   clock += 25 * 3600_000;
   const renewed = (await lb.check(r.pass)).renewedPass!;
   assert.equal((await lb.check(renewed)).k, K, "renewal keeps the login start");
-  const later = await lb.signIn({ provider: "apple", idToken: await appleToken() });
+  const later = await signApple(lb);
   assert.equal((await lb.check(later.pass)).k, K, "a new login after the stop works");
+});
+
+test("JWKS: an unknown key id refetches at most once a minute", async () => {
+  const lb = make();
+  await signApple(lb);
+  const before = calls.filter((c) => c.includes("appleid.apple.com")).length;
+  for (let i = 0; i < 5; i++) {
+    const { nonce } = await lb.signInNonce();
+    await assert.rejects(lb.signIn({ provider: "apple", idToken: await idToken(rsa.pair.privateKey, { iss: "https://appleid.apple.com", aud: BUNDLE, sub: SUB, exp: nowS() + 600, nonce: await sha(nonce) }, "kid-random-" + i), nonce }), code("signin_invalid"));
+  }
+  clock += 61_000;
+  const { nonce } = await lb.signInNonce();
+  await assert.rejects(lb.signIn({ provider: "apple", idToken: await idToken(rsa.pair.privateKey, { iss: "https://appleid.apple.com", aud: BUNDLE, sub: SUB, exp: nowS() + 600, nonce: await sha(nonce) }, "kid-late"), nonce }), code("signin_invalid"));
+  assert.equal(calls.filter((c) => c.includes("appleid.apple.com")).length - before, 1);
+});
+
+test("storage full: anonymous writes answer rate_limited; notBefore is compared in ms", async () => {
+  storage = new MemoryStorage(now, 4);
+  const lb = make();
+  const h = createHandler(lb, { prefix: "/v1", origins: [] });
+  const statuses: number[] = [];
+  for (let i = 0; i < 4; i++) statuses.push((await h.handle(new Request("https://x/v1/handoff/start", { method: "POST", body: "{}" })))!.status);
+  assert.deepEqual(statuses, [200, 200, 429, 429]);
+  storage = new MemoryStorage(now);
+  const lb2 = make();
+  const a = await signApple(lb2);
+  clock += 400;
+  const b = await signApple(lb2);
+  clock += 200;
+  const kept = await lb2.stopAllOthers(b.pass);
+  await assert.rejects(lb2.check(a.pass), code("pass_refused"));
+  clock += 1;
+  const c = await signApple(lb2);
+  assert.equal((await lb2.check(c.pass)).k, K, "a login 1 ms after the stop works");
+  assert.equal((await lb2.check(kept.pass)).k, K);
 });
 
 test("onNone fires when a device request shows no live entitlement", async () => {
@@ -346,7 +447,7 @@ test("onNone fires when a device request shows no live entitlement", async () =>
   const seen: string[] = [];
   lb.onNone((k) => seen.push(k));
   lb.onNone(() => { throw new Error("listener bug"); });
-  const r = await lb.signIn({ provider: "apple", idToken: await appleToken(), receipts: [{ store: "apple", transactionId: "1001" }] });
+  const r = await signApple(lb, {receipts: [{ store: "apple", transactionId: "1001" }] });
   assert.deepEqual(seen, []);
   world.status["1001"] = 2;
   clock += 11 * 60_000;
@@ -360,7 +461,8 @@ test("handler: wire paths, cookie carrier with Origin check, renewal header, sig
   const lb = make();
   const h = createHandler(lb, { prefix: "/auth/v1", origins: ["https://app.example"] });
   const post = (path: string, body: unknown, headers: Record<string, string> = {}) => h.handle(new Request("https://api.example/auth/v1/" + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }));
-  const si = await post("signin", { provider: "apple", idToken: await appleToken(), receipts: [{ store: "apple", transactionId: "1001" }] });
+  const { nonce } = (await (await post("signin/nonce", {}))!.json()) as { nonce: string };
+  const si = await post("signin", { provider: "apple", idToken: await appleToken({ nonce: await sha(nonce) }), nonce, receipts: [{ store: "apple", transactionId: "1001" }] });
   assert.equal(si!.status, 200);
   const phone = (await si!.json()) as { pass: string };
   const st = (await (await post("handoff/start", { deviceLabel: "Browser" }))!.json()) as { slotId: string; takeSecret: string };
@@ -387,6 +489,12 @@ test("handler: wire paths, cookie carrier with Origin check, renewal header, sig
   const so = await post("signout", {}, { cookie, origin: "https://app.example" });
   assert.match(so!.headers.get("set-cookie")!, /Max-Age=0/);
   await assert.rejects(h.authenticate(own), code("pass_refused"));
+  const dead = await post("stop-all-others", {}, { cookie, origin: "https://app.example" });
+  assert.deepEqual([dead!.status, await dead!.json()], [401, { error: "pass_refused" }]);
+  assert.match(dead!.headers.get("set-cookie")!, /^lb_pass=; .*Max-Age=0/, "a dead cookie pass is cleared");
+  assert.match(h.errorResponse("pass_expired", own).headers.get("set-cookie") ?? "", /Max-Age=0/, "products clear it through errorResponse too");
+  const lowered = await post("handoff/approve", { slotId: st.slotId }, { authorization: "bearer " + phone.pass });
+  assert.equal(lowered!.status, 410, "Bearer scheme is case-insensitive");
   assert.equal(await h.handle(new Request("https://api.example/other", { method: "POST" })), undefined);
   assert.equal(await post("nope", {}), undefined);
   const bad = await h.handle(new Request("https://api.example/auth/v1/signin", { method: "POST", body: "not json" }));

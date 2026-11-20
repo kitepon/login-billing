@@ -1,7 +1,6 @@
 /** Error codes of the wire contract (docs/wire-v1.md). The message is the code itself: no person data ever goes into an error. */
 export const STATUS = {
   bad_request: 400,
-  receipt_invalid: 400,
   signin_invalid: 401,
   signin_email_refused: 401,
   pass_invalid: 401,
@@ -9,7 +8,7 @@ export const STATUS = {
   pass_refused: 401,
   no_entitlement: 402,
   origin_refused: 403,
-  receipt_other_account: 409,
+  not_store_device: 403,
   slot_gone: 410,
   rate_limited: 429,
   internal: 500,
