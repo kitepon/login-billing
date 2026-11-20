@@ -176,7 +176,7 @@ import Testing
         try await client.start()
 
         try await session.buyProduct(identifier: "unlock")
-        let t = try #require(await current().first { $0.productID == "unlock" })
+        let t = try #require(await settledTransaction("unlock"))
         try await settles { receiptCalls(stub, with: String(t.id)) >= 1 }
         try await settles { await unfinished().isEmpty }
         try await Task.sleep(for: .milliseconds(500))

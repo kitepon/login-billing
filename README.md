@@ -1,6 +1,6 @@
 # login-billing
 
-Shared login and billing library for kitepon products. It implements Mint's public contract (version 1.8) and the "receipt-on-device login with QR passes" mechanism:
+Shared login and billing library for kitepon products. It implements Mint's public contract (version 1.9) and the "receipt-on-device login with QR passes" mechanism:
 Apple/Google sign-in only, App Store / Google Play only, and nothing about login or billing is written on the server except short-lived handoff slots and refused pass ids.
 
 | Part | Path | Form |
@@ -21,9 +21,9 @@ Pin one release and its checksum:
 
 ## Boundaries
 Canonical text: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/boundaries.md (Owner, 2026-11-20 10:12 JST).
-- This repository is Prim's only. Prim never edits, deploys or configures a product and never changes the contract or the design.
+- This repository is Purika's only (taken over from Prim on 2026-11-21 by the Owner's instruction). Purika never edits, deploys or configures a product and never changes the contract or the design.
 - Products use a released version pinned by version and checksum, unchanged. They never fork, patch, copy or reach into the library's internals, and never re-implement the mechanism beside it.
-- Change requests are not taken from products here (no issues or PRs from product teams). A need, a bug or a disagreement goes to Mint as one message: Mint rules, Prim builds, a release follows.
+- Change requests are not taken from products here (no issues or PRs from product teams). A need, a bug or a disagreement goes to Mint as one message: Mint rules, Purika builds, a release follows.
 
 ## Rules for this repository
 - No product code, no secrets, no real store data. Recorded store answers in `vectors/` are synthetic shapes.
