@@ -1,0 +1,133 @@
+package dev.kitepon.loginbilling
+
+import android.app.Activity
+import android.content.Context
+import com.android.billingclient.api.BillingClient
+import com.android.billingclient.api.BillingClientStateListener
+import com.android.billingclient.api.BillingFlowParams
+import com.android.billingclient.api.BillingResult
+import com.android.billingclient.api.PendingPurchasesParams
+import com.android.billingclient.api.ProductDetails
+import com.android.billingclient.api.Purchase
+import com.android.billingclient.api.QueryProductDetailsParams
+import com.android.billingclient.api.QueryPurchasesParams
+import com.android.billingclient.api.queryProductDetails
+import com.android.billingclient.api.queryPurchasesAsync
+import dev.kitepon.loginbilling.core.LoginBillingException
+import dev.kitepon.loginbilling.core.Receipt
+import dev.kitepon.loginbilling.core.ReceiptResult
+import dev.kitepon.loginbilling.core.StoreDevice
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.resume
+
+/** What the receipt mapping needs from a Play `Purchase`; the token stays out of toString. */
+data class PurchaseInfo(val productIds: List<String>, val purchaseToken: String, val purchased: Boolean) {
+    override fun toString() = "PurchaseInfo($productIds, purchased=$purchased)"
+}
+
+/** Only PURCHASED ones count (a pending purchase has nothing to check yet); one receipt per product id. */
+fun receiptsOf(purchases: List<PurchaseInfo>): List<Receipt> =
+    purchases.filter { it.purchased }
+        .flatMap { p -> p.productIds.map { Receipt("google", productId = it, purchaseToken = p.purchaseToken) } }
+        .distinct()
+
+internal fun Purchase.info() = PurchaseInfo(products, purchaseToken, purchaseState == Purchase.PurchaseState.PURCHASED)
+
+/**
+ * Play Billing with the mark. The app never acknowledges or consumes: the server does that
+ * (Google refunds an unacknowledged purchase after 3 days), after it has checked the receipt.
+ * Not unit-testable (needs Play services); the receipt mapping is tested through [receiptsOf].
+ */
+class PlayBilling(
+    context: Context,
+    private val device: StoreDevice,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+) {
+    @Volatile private var pending: CompletableDeferred<ReceiptResult?>? = null
+    private val connecting = Mutex()
+    private val client = BillingClient.newBuilder(context.applicationContext)
+        .setListener { result, purchases -> onUpdated(result, purchases.orEmpty()) }
+        .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build())
+        .enableAutoServiceReconnection()
+        .build()
+
+    private suspend fun connect() = connecting.withLock {
+        if (client.isReady) return@withLock
+        val code = suspendCancellableCoroutine { cont ->
+            client.startConnection(object : BillingClientStateListener {
+                override fun onBillingSetupFinished(result: BillingResult) { if (cont.isActive) cont.resume(result.responseCode) }
+                override fun onBillingServiceDisconnected() {}
+            })
+        }
+        if (code != BillingClient.BillingResponseCode.OK) throw LoginBillingException("billing_unavailable")
+    }
+
+    suspend fun productDetails(productIds: List<String>, subscription: Boolean): List<ProductDetails> {
+        connect()
+        val type = if (subscription) BillingClient.ProductType.SUBS else BillingClient.ProductType.INAPP
+        val products = productIds.map { QueryProductDetailsParams.Product.newBuilder().setProductId(it).setProductType(type).build() }
+        val r = client.queryProductDetails(QueryProductDetailsParams.newBuilder().setProductList(products).build())
+        if (r.billingResult.responseCode != BillingClient.BillingResponseCode.OK) throw LoginBillingException("billing_unavailable")
+        return r.productDetailsList.orEmpty()
+    }
+
+    /**
+     * Opens the Play purchase screen with [k] as the obfuscated account id (the mark), then sends the receipt.
+     * Returns the server's answer, or null when nothing was bought yet (user cancelled, or the purchase is pending: refresh() picks it up later).
+     * A subscription needs an offer; without [offerToken] the first offer is used.
+     */
+    suspend fun purchase(activity: Activity, productDetails: ProductDetails, k: String, offerToken: String? = null): ReceiptResult? {
+        connect()
+        val offer = offerToken ?: productDetails.subscriptionOfferDetails?.firstOrNull()?.offerToken
+        val item = BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(productDetails).apply { offer?.let { setOfferToken(it) } }.build()
+        val params = BillingFlowParams.newBuilder().setProductDetailsParamsList(listOf(item)).setObfuscatedAccountId(k).build()
+        val waiter = CompletableDeferred<ReceiptResult?>()
+        pending = waiter
+        if (client.launchBillingFlow(activity, params).responseCode != BillingClient.BillingResponseCode.OK) {
+            pending = null
+            throw LoginBillingException("purchase_failed")
+        }
+        return waiter.await()
+    }
+
+    // Also runs for purchases that finish later (pending ones), when nobody is waiting.
+    private fun onUpdated(result: BillingResult, purchases: List<Purchase>) {
+        val waiter = pending
+        pending = null
+        scope.launch {
+            try {
+                when (result.responseCode) {
+                    BillingClient.BillingResponseCode.OK -> {
+                        val receipts = receiptsOf(purchases.map { it.info() })
+                        waiter?.complete(if (receipts.isEmpty()) null else device.attachReceipts(receipts))
+                    }
+                    BillingClient.BillingResponseCode.USER_CANCELED -> waiter?.complete(null)
+                    else -> waiter?.completeExceptionally(LoginBillingException("purchase_failed"))
+                }
+            } catch (e: LoginBillingException) {
+                waiter?.completeExceptionally(e)
+            }
+        }
+    }
+
+    /** The receipts of every purchase Play still holds for this account (subscriptions and one-time products). */
+    suspend fun receipts(): List<Receipt> {
+        connect()
+        val all = listOf(BillingClient.ProductType.SUBS, BillingClient.ProductType.INAPP).flatMap { type ->
+            val r = client.queryPurchasesAsync(QueryPurchasesParams.newBuilder().setProductType(type).build())
+            if (r.billingResult.responseCode != BillingClient.BillingResponseCode.OK) throw LoginBillingException("billing_unavailable")
+            r.purchasesList.map { it.info() }
+        }
+        return receiptsOf(all)
+    }
+
+    /** Sends every current purchase to the server (restore, renewals, pending ones that completed). Entitlements come back even with none. */
+    suspend fun refresh(): ReceiptResult = device.attachReceipts(receipts())
+}

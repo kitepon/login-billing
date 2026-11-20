@@ -1,0 +1,41 @@
+package dev.kitepon.loginbilling
+
+import android.app.Activity
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
+import dev.kitepon.loginbilling.core.LoginBillingException
+
+object GoogleSignIn {
+    /**
+     * Asks Credential Manager for a Google id token and returns that string only.
+     * The credential object also holds e-mail and name; it is never kept or passed on.
+     * Failures carry a code only: signin_cancelled or signin_failed.
+     */
+    suspend fun idToken(activity: Activity, serverClientId: String, nonce: String): String {
+        val option = GetGoogleIdOption.Builder()
+            .setServerClientId(serverClientId)
+            .setNonce(nonce)
+            .setFilterByAuthorizedAccounts(false)
+            .build()
+        val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
+        val credential = try {
+            CredentialManager.create(activity).getCredential(activity, request).credential
+        } catch (_: GetCredentialCancellationException) {
+            throw LoginBillingException("signin_cancelled")
+        } catch (_: GetCredentialException) {
+            throw LoginBillingException("signin_failed")
+        }
+        if (credential !is CustomCredential || credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) throw LoginBillingException("signin_failed")
+        try {
+            return GoogleIdTokenCredential.createFrom(credential.data).idToken
+        } catch (_: GoogleIdTokenParsingException) {
+            throw LoginBillingException("signin_failed")
+        }
+    }
+}
