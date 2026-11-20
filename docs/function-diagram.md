@@ -54,4 +54,39 @@ signIn audiences (Apple bundle ids, Google client ids); stores (Apple bundleId, 
 | apple, android | start(), signIn(), pass, entitlements, purchase(productId), refresh(), approveQr(payload or shortCode, confirm), linkedDevices(), stop(passId), stopAllOthers(), signOut() |
 | web | createWebClient({ baseUrl (https, localhost excepted), carrier: "cookie" (browser) or "bearer" (desktop, with the product's PassStore) }): startLogin(deviceLabel) -> { qrPayload, shortCode, checkNumber, expiresAt }, waitForPass(signal?), pass(), authorizedRequest(input, init) (base origin only), signOut(); qrSvg(payload) renders the QR (qrcode-generator, MIT); slotIdFromQr(payload) |
 
-The per-part files and APIs of apple and android follow below. They are filled in with the 0.2.0 code.
+## Apple part (Swift package `LoginBilling`, iOS 17 / macOS 14, 0.2.0)
+Errors: `LoginBillingError(code, status)`; its text is the code. Device-side codes (status 0): `bad_base_url`, `network`, `bad_response`, `bad_request`, `not_signed_in`, `signin_cancelled`, `signin_failed`, `product_unknown`, `purchase_failed`, `purchase_unverified`, `keychain` (carries the OSStatus).
+
+| File | Public API / role |
+|---|---|
+| LoginBillingClient.swift | `actor LoginBillingClient(baseURL:store:configuration:) throws` (https base only, http for localhost, 127.0.0.1, [::1]):<br>- `start()`: starts the Transaction.updates listener once, then refresh; call at launch and on foreground.<br>- `signIn(anchor:deviceLabel:)`: server nonce, then Sign in with Apple; the first 20 receipts go with the sign-in, the rest by receipt.<br>- `purchase(_:)`: needs a pass and purchaseMark (else not_signed_in); appAccountToken = purchaseMark.<br>- `refresh()`.<br>- `approveQr(_:confirm:)`: records the device right after confirm.<br>- `linkedDevices() throws`, `stop(passId:)`, `stopAllOthers()`.<br>- `signOut()`: removes pass, k, purchaseMark and the linked list; keeps them when the server was not reached.<br>- `pass`, `k`, `purchaseMark`, `entitlements`, `credited`. |
+| WireClient.swift (internal) | POST signin/nonce, signin, receipt, handoff/approve, handoff/confirm, refuse, stop-all-others, signout to the base only. Redirects are refused. A renewed pass is written only if the stored pass is still the one the request carried, so a late renewal never overwrites a newer pass or revives a signed-out one. |
+| Purchases.swift (internal) | currentEntitlements + unfinished + Transaction.updates. Transactions are finished only on "attached"; other_account / invalid are skipped for this run; store_unreachable is sent again. Chunks of 20. StoreKit errors are wrapped. |
+| AppleSignIn.swift | ASAuthorizationAppleIDRequest, no scopes, nonce = sha256hex(server nonce); cancellation resumes with signin_cancelled |
+| PassStore.swift | `PassStore`, `KeychainPassStore(service:accessGroup:)` (AfterFirstUnlockThisDeviceOnly), `InMemoryPassStore`, `LinkedDevice`; a read error throws and never overwrites the list |
+| QRScannerView.swift (iOS) | `QRScannerView(onPayload:)`: VisionKit, QR only, ignores codes without lbq1: |
+| StoreKitHost/ (tests only) | host app + StoreKit tests (monthly, unlock, consumable coins). SKTestSession needs an app process; runs on the iOS 27.0 simulator. |
+
+## Android part (package `dev.kitepon.loginbilling`, 0.2.0)
+Errors: `LoginBillingException(code, status)`; the message is the code. Codes are the wire codes plus local ones with status 0:
+- `unreachable` (no HTTP answer);
+- `bad_request` (input refused before sending: a non-https base, another origin, a malformed short code);
+- `response_too_large` (over 64 KB);
+- `pass_invalid` (no pass or no mark stored);
+- `pass_store_unavailable` (Keystore fault, pass kept);
+- `signin_cancelled`, `signin_failed`, `billing_unavailable`, `purchase_failed`, `scan_failed`.
+
+| File | Public API |
+|---|---|
+| core `Wire.kt` | `WireClient(baseUrl, timeoutMs)`: https base only (http for localhost, 127.0.0.1, [::1]); `call(path, body, serializer, pass?)`; `request(url, method, body, pass?, contentType)`, which with a pass refuses another origin. Bodies are capped at 64 KB and redirects are never followed. `Receipt`, `Entitlement`, `Credited`, `ReceiptOutcome { ATTACHED, OTHER_ACCOUNT, INVALID, STORE_UNREACHABLE }`, `SignInResult(k, purchaseMark, entitlements, credited, receiptResults)`, `ReceiptResult(entitlements, credited, receiptResults)`, `MAX_RECEIPTS_PER_CALL = 20` |
+| core `Stores.kt` | `PassStore { get, set, delete }`, `LinkedDevicesStore { list, add, remove, clear }`, `AccountStore { get, set, delete }` holding `Account(k, purchaseMark)`, `LibraryFiles(dir)` (atomic file writes), `FileAccountStore`, `FileLinkedDevicesStore`, `Memory*` versions |
+| core `Qr.kt` | `Handoff.parse(input)` -> `SlotId` or `ShortCode` (I, L -> 1, O -> 0; U and others refused), `normalizeShortCode`, `isQr(raw)` (lbq1: only) |
+| core `Devices.kt` | `StoreDevice(wire, passStore, linked, clock, account)`: `signInNonce()`, `signIn(provider, idToken, nonce, receipts, deviceLabel)`, `signInWithAuthCode(...)`, `attachReceipts(receipts)` (chunks of 20), `approve(input, confirm)` (records the device first), `stop(passId)`, `stopAllOthers()`, `signOut()` (clears pass, account, linked list), `purchaseMark`, `requirePurchaseMark()`, `pass`, `entitlements`. A pass_* answer deletes the stored pass. `OtherDevice(wire, passStore, pollMs, clock)`: `startLogin(label)`, `waitForPass()` (transient errors keep polling until expiresAt), `authorizedRequest(url, method, body)` (base origin only), `signOut()` |
+| android `GoogleSignIn.kt` | `GoogleSignIn.idToken(activity, serverClientId, nonce)` -> id token string only |
+| android `GoogleAuthCode.kt` | id-only route (switch, off by default): `authorize(activity, webClientId)` -> `Step.Code` or `Step.Resolution`, `codeFrom(activity, data)` |
+| android `KeystorePassStore.kt` | `KeystorePassStore(context, alias)`: AES-GCM key in AndroidKeyStore, created once (synchronized); sealed pass in noBackupFilesDir/login_billing; it is deleted only on a missing key or a failed authentication tag |
+| android `PlayBilling.kt` | `PlayBilling(context, device, scope)`: `productDetails`, `purchase(activity, productDetails, offerToken?)` (needs a pass; mark = purchaseMark), `receipts()`, `refresh()`. The purchases listener sends every PURCHASED purchase, also with no purchase in progress. It never acknowledges or consumes. other_account / invalid are not re-sent in this run |
+| android `QrScanner.kt` | `QrScanner.scan(context)` -> an lbq1: payload or null (cancelled); other codes re-open the scanner |
+| android `AndroidLoginBilling.kt` | facade `AndroidLoginBilling(context, serverClientId, baseUrl, passStore, linked, account)`: `start()` (launch and foreground), `signIn(activity, deviceLabel, withPurchases)`, `authorizeIdOnly`, `signInIdOnly`, `productDetails`, `purchase(activity, productDetails, offerToken?)`, `refresh()`, `scanQr()`, `approveQr(payload, confirm)`, `linkedDevices()`, `stop(passId)`, `stopAllOthers()`, `signOut()`, `pass`, `entitlements`. Sign-in goes on without receipts when Play Billing is unavailable |
+
+Kept on the device (Android): the Keystore-sealed pass, plus `account.json` (k, purchaseMark) and `linked.json` under noBackupFilesDir/login_billing, so they are out of Auto Backup and device transfer. Signing in with another K clears the linked list.
