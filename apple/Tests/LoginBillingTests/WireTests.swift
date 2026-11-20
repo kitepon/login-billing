@@ -9,6 +9,29 @@ import Testing
         return (WireClient(baseURL: stub.baseURL, passes: PassSlot(store), configuration: stub.configuration), store)
     }
 
+    @Test func authorizedRequestAttachesThePassKeepsARenewalAndStaysOnTheBaseOrigin() async throws {
+        let stub = Stub { _ in .init(status: 200, headers: ["Login-Billing-Pass": "pass-2"], body: #"{"ok":true}"#) }
+        let store = InMemoryPassStore()
+        try store.writeString(Account.pass, "pass-1")
+        let client = try LoginBillingClient(baseURL: stub.baseURL, store: store, configuration: stub.configuration)
+        let (data, http) = try await client.authorizedRequest(URLRequest(url: URL(string: "https://\(stub.host)/api/me")!))
+        #expect(http.statusCode == 200 && String(decoding: data, as: UTF8.self) == #"{"ok":true}"#)
+        #expect(stub.seen.first?.authorization == "Bearer pass-1")
+        #expect(await client.pass == "pass-2")
+        await #expect(throws: LoginBillingError.self) { try await client.authorizedRequest(URLRequest(url: URL(string: "https://evil.example/api/me")!)) }
+        #expect(stub.seen.count == 1)
+    }
+
+    @Test func authorizedRequestDropsADeadPassAndReturnsOtherStatuses() async throws {
+        let stub = Stub { _ in .init(status: 401, body: #"{"error":"pass_refused"}"#) }
+        let store = InMemoryPassStore()
+        try store.writeString(Account.pass, "pass-1")
+        let client = try LoginBillingClient(baseURL: stub.baseURL, store: store, configuration: stub.configuration)
+        let (_, http) = try await client.authorizedRequest(URLRequest(url: URL(string: "https://\(stub.host)/api/me")!))
+        #expect(http.statusCode == 401)
+        #expect(await client.pass == nil)
+    }
+
     @Test func signinNonceNeedsNoPassAndSendsAnEmptyBody() async throws {
         let stub = serverStub()
         let (w, _) = try wire(stub, pass: nil)

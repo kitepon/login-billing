@@ -40,6 +40,10 @@ final class PassSlot: Sendable {
     func renew(_ pass: String, ifCurrent sent: String) {
         lock.withLock { if store.readString(Account.pass) == sent { try? store.writeString(Account.pass, pass) } }
     }
+    /// The server said this pass is dead: drop it, unless another pass was written meanwhile.
+    func drop(ifCurrent sent: String) {
+        lock.withLock { if store.readString(Account.pass) == sent { try? store.delete(Account.pass) } }
+    }
 }
 
 public final class InMemoryPassStore: PassStore, @unchecked Sendable {

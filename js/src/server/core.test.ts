@@ -1,15 +1,13 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createLoginBilling, createHandler, MemoryStorage, LoginBillingError, deriveKWith, type LoginBillingConfig, type Credited } from "./index.js";
-import { appleJws, ecPem, fakeFetch, idToken, json, rsaKeys, SUB, EMAIL, NAME, type Route } from "../testing/fixtures.js";
+import { fakeFetch, json, SUB, EMAIL, NAME, type Route } from "../testing/fixtures.js";
+import { createTestKit } from "../testing/index.js";
 
 const KKEY = new Uint8Array(32).fill(7);
 const PASSKEY = new Uint8Array(32).fill(9);
 const BUNDLE = "dev.example.app";
 const GCLIENT = "123-web.apps.googleusercontent.com";
-const rsa = await rsaKeys();
-const googleSa = await rsaKeys();
-const appleKey = await ecPem();
 const K = await deriveKWith(KKEY, "apple", SUB);
 const GK = await deriveKWith(KKEY, "google", SUB);
 
@@ -17,55 +15,19 @@ let clock = Date.parse("2026-11-20T00:00:00Z");
 const now = () => clock;
 const nowS = () => Math.floor(clock / 1000);
 
-/** Mutable store state the fake Apple/Google servers answer from. */
-type World = { apple: Record<string, Record<string, unknown>>; status: Record<string, number>; gsub: Record<string, Record<string, unknown>>; gprod: Record<string, Record<string, unknown>>; down: boolean };
-let world: World;
-
-const jwks: Route = (u) => (u.host === "appleid.apple.com" || u.host === "www.googleapis.com") ? json({ keys: [{ ...rsa.jwk, kid: "kid1", alg: "RS256", use: "sig" }] }) : undefined;
-const apple: Route = (u) => {
-  if (!u.host.startsWith("api.storekit")) return undefined;
-  if (world.down) return new Response("", { status: 503 });
-  const sandbox = u.host.includes("sandbox");
-  let m = u.pathname.match(/^\/inApps\/v1\/transactions\/(\d+)$/);
-  if (m) { const tx = world.apple[m[1]!]; return tx && !sandbox === !tx.sandbox ? json({ signedTransactionInfo: appleJws(tx) }) : json({}, 404); }
-  m = u.pathname.match(/^\/inApps\/v1\/subscriptions\/(\d+)$/);
-  if (m) {
-    const tx = Object.values(world.apple).find((t) => t.originalTransactionId === m![1]);
-    if (!tx || !sandbox !== !tx.sandbox) return json({}, 404);
-    return json({ data: [{ subscriptionGroupIdentifier: "g", lastTransactions: [{ originalTransactionId: m[1], status: world.status[m[1]!] ?? 1, signedTransactionInfo: appleJws(tx), signedRenewalInfo: appleJws({ gracePeriodExpiresDate: clock + 3 * 86400_000 }) }] }] });
-  }
-  return undefined;
-};
-const google: Route = (u, init) => {
-  if (u.host === "oauth2.googleapis.com") return json({ access_token: "at", expires_in: 3600 });
-  if (u.host !== "androidpublisher.googleapis.com") return undefined;
-  if (world.down) return new Response("", { status: 503 });
-  const p = decodeURIComponent(u.pathname);
-  let m = p.match(/purchases\/subscriptionsv2\/tokens\/(.+)$/);
-  if (m) return world.gsub[m[1]!] ? json(world.gsub[m[1]!]) : json({}, 404);
-  m = p.match(/purchases\/(subscriptions|products)\/([^/]+)\/tokens\/(.+):(acknowledge|consume)$/);
-  if (m && init?.method === "POST") {
-    const rec = m[1] === "subscriptions" ? world.gsub[m[3]!] : world.gprod[m[3]!];
-    if (!rec) return json({}, 404);
-    if (m[4] === "acknowledge") rec[m[1] === "subscriptions" ? "acknowledgementState" : "acknowledgementState"] = m[1] === "subscriptions" ? "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" : 1;
-    else rec.consumptionState = 1;
-    return json({});
-  }
-  m = p.match(/purchases\/products\/([^/]+)\/tokens\/(.+)$/);
-  if (m) return world.gprod[m[2]!] ? json(world.gprod[m[2]!]) : json({}, 404);
-  return undefined;
-};
+const kit = await createTestKit({ now });
+const jwks: Route = (u, init) => (u.host === "appleid.apple.com" || u.host === "www.googleapis.com") ? kit.fetch(u.href, init) : undefined;
 
 let storage: MemoryStorage;
 let calls: string[];
 let credits: [string, Credited][];
 
 function make(extra: Partial<LoginBillingConfig> = {}) {
-  const f = fakeFetch([jwks, apple, google]);
-  calls = f.calls;
+  calls = kit.calls;
+  const f = { fetch: kit.fetch };
   return createLoginBilling({
     signIn: { apple: [BUNDLE], google: [GCLIENT] },
-    stores: { apple: { bundleId: BUNDLE, issuerId: "iss", keyId: "KEY1", privateKey: appleKey }, google: { packageName: "dev.example.app", serviceAccount: { client_email: "sa@example.iam.gserviceaccount.com", private_key: googleSa.pem } } },
+    stores: { apple: kit.appleStore(BUNDLE), google: kit.googleStore("dev.example.app") },
     products: [
       { productId: "monthly", store: "apple", kind: "subscription" },
       { productId: "unlock", store: "apple", kind: "one_time" },
@@ -85,8 +47,8 @@ function make(extra: Partial<LoginBillingConfig> = {}) {
 }
 
 const sha = async (s: string) => Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))).toString("hex");
-const appleToken = (claims: Record<string, unknown> = {}) => idToken(rsa.pair.privateKey, { iss: "https://appleid.apple.com", aud: BUNDLE, sub: SUB, exp: nowS() + 600, iat: nowS(), email: EMAIL, ...claims });
-const googleToken = (claims: Record<string, unknown> = {}) => idToken(rsa.pair.privateKey, { iss: "https://accounts.google.com", aud: GCLIENT, sub: SUB, exp: nowS() + 600, email: EMAIL, name: NAME, picture: "https://example.com/p.png", ...claims });
+const appleToken = (claims: Record<string, unknown> = {}) => kit.signIdToken({ iss: "https://appleid.apple.com", aud: BUNDLE, sub: SUB, exp: nowS() + 600, iat: nowS(), email: EMAIL, ...claims });
+const googleToken = (claims: Record<string, unknown> = {}) => kit.signIdToken({ iss: "https://accounts.google.com", aud: GCLIENT, sub: SUB, exp: nowS() + 600, email: EMAIL, name: NAME, picture: "https://example.com/p.png", ...claims });
 type LB = ReturnType<typeof make>;
 /** Sign in as the phone would: server nonce, Apple gets its SHA-256, Google the value. */
 async function signApple(lb: LB, rest: Record<string, unknown> = {}, claims: Record<string, unknown> = {}) {
@@ -104,22 +66,19 @@ beforeEach(() => {
   clock = Date.parse("2026-11-20T00:00:00Z");
   storage = new MemoryStorage(now);
   credits = [];
-  world = {
-    apple: {
+  kit.reset();
+  kit.apple.transactions = {
       "1001": { transactionId: "1001", originalTransactionId: "1001", productId: "monthly", bundleId: BUNDLE, type: "Auto-Renewable Subscription", expiresDate: clock + 20 * 86400_000, appAccountToken: K.toUpperCase() },
       "1002": { transactionId: "1002", originalTransactionId: "1002", productId: "unlock", bundleId: BUNDLE, type: "Non-Consumable" },
       "1003": { transactionId: "1003", originalTransactionId: "1003", productId: "coins", bundleId: BUNDLE, type: "Consumable", quantity: 3, appAccountToken: K },
       "1004": { transactionId: "1004", originalTransactionId: "1004", productId: "monthly", bundleId: BUNDLE, appAccountToken: "11111111-1111-4111-8111-111111111111" },
       "2001": { transactionId: "2001", originalTransactionId: "2001", productId: "monthly", bundleId: BUNDLE, expiresDate: clock + 86400_000, sandbox: true, appAccountToken: K },
-    },
-    status: {},
-    gsub: { "gtok-sub": { subscriptionState: "SUBSCRIPTION_STATE_ACTIVE", acknowledgementState: "ACKNOWLEDGEMENT_STATE_PENDING", lineItems: [{ productId: "monthly", expiryTime: new Date(clock + 30 * 86400_000).toISOString() }], externalAccountIdentifiers: { obfuscatedExternalAccountId: GK } } },
-    gprod: {
+    } as never;
+  kit.google.subscriptions = { "gtok-sub": { subscriptionState: "SUBSCRIPTION_STATE_ACTIVE", acknowledgementState: "ACKNOWLEDGEMENT_STATE_PENDING", lineItems: [{ productId: "monthly", expiryTime: new Date(clock + 30 * 86400_000).toISOString() }], externalAccountIdentifiers: { obfuscatedExternalAccountId: GK } } };
+  kit.google.products = {
       "gtok-unlock": { purchaseState: 0, acknowledgementState: 0, obfuscatedExternalAccountId: GK },
       "gtok-coins": { purchaseState: 0, consumptionState: 0, acknowledgementState: 0, orderId: "GPA.1", quantity: 2, obfuscatedExternalAccountId: GK },
-    },
-    down: false,
-  };
+    };
 });
 
 test("sign-in reads the subject only and derives K; no receipt = no entitlement", async () => {
@@ -166,11 +125,12 @@ test("Apple subscription receipt: mark matches (case-insensitive), entitlement l
   const r = await signApple(lb, {receipts: [{ store: "apple", transactionId: "1001" }] });
   assert.deepEqual(r.entitlements.map((e) => [e.productId, e.kind, e.store]), [["monthly", "subscription", "apple"]]);
   assert.equal(lb.known(K), "active");
-  world.status["1001"] = 4;
+  kit.apple.status["1001"] = 4;
   clock += 11 * 60_000;
+  kit.apple.renewal["1001"] = { gracePeriodExpiresDate: clock + 3 * 86400_000 };
   const c = await lb.check(r.pass);
   assert.equal(c.entitlements[0]!.expiresAt, new Date(clock + 3 * 86400_000).toISOString());
-  world.status["1001"] = 2;
+  kit.apple.status["1001"] = 2;
   clock += 11 * 60_000;
   assert.deepEqual((await lb.check(r.pass)).entitlements, []);
 });
@@ -182,7 +142,7 @@ test("receipts are judged one by one and never fail the call", async () => {
   assert.equal(r.entitlements.length, 1, "the foreign receipt does not block the own one");
   const sb = await signApple(lb, { receipts: [{ store: "apple", transactionId: "2001" }] });
   assert.deepEqual(results(sb), ["attached"], "sandbox found after production");
-  world.down = true;
+  kit.down = true;
   const down = await signApple(make(), { receipts: [{ store: "apple", transactionId: "1001" }] });
   assert.deepEqual(results(down), ["store_unreachable"], "a store outage does not block sign-in");
   await assert.rejects(signApple(lb, { receipts: Array.from({ length: 21 }, () => ({ store: "apple", transactionId: "1001" })) }), code("bad_request"));
@@ -192,7 +152,7 @@ test("Apple one-time: alive until revoked; unmarked purchase accepted", async ()
   const lb = make();
   const r = await signApple(lb, {receipts: [{ store: "apple", transactionId: "1002" }] });
   assert.deepEqual(r.entitlements.map((e) => e.kind), ["one_time"]);
-  world.apple["1002"]!.revocationDate = clock;
+  kit.apple.transactions["1002"]!.revocationDate = clock;
   clock += 11 * 60_000;
   assert.deepEqual((await lb.check(r.pass)).entitlements, []);
 });
@@ -203,28 +163,28 @@ test("consumables: credit is awaited and idempotent by purchaseId; invalid witho
   assert.deepEqual(r.credited, [{ purchaseId: "apple:1003", productId: "coins", quantity: 3 }]);
   const g = await signGoogle(lb, { receipts: [{ store: "google", productId: "coins", purchaseToken: "gtok-coins" }] });
   assert.deepEqual(g.credited, [{ purchaseId: "google:GPA.1", productId: "coins", quantity: 2 }]);
-  assert.equal(world.gprod["gtok-coins"]!.consumptionState, 1);
+  assert.equal(kit.google.products["gtok-coins"]!.consumptionState, 1);
   assert.deepEqual(credits.map(([k, i]) => [k, i.purchaseId]), [[K, "apple:1003"], [GK, "google:GPA.1"]]);
   const lb3 = make({ credit: undefined });
   assert.deepEqual(results(await signApple(lb3, { receipts: [{ store: "apple", transactionId: "1003" }] })), ["invalid"]);
   const lb4 = make({ credit: async () => { throw new Error("db down"); } });
-  world.gprod["gtok-coins"]!.consumptionState = 0;
+  kit.google.products["gtok-coins"]!.consumptionState = 0;
   assert.deepEqual(results(await signGoogle(lb4, { receipts: [{ store: "google", productId: "coins", purchaseToken: "gtok-coins" }] })), ["store_unreachable"]);
-  assert.equal(world.gprod["gtok-coins"]!.consumptionState, 0, "not consumed when crediting failed");
+  assert.equal(kit.google.products["gtok-coins"]!.consumptionState, 0, "not consumed when crediting failed");
 });
 
 test("Google subscription and one-time: acknowledged after the mark check; another account's purchase is other_account and not acknowledged", async () => {
   const lb = make();
   const r = await signGoogle(lb, { receipts: [{ store: "google", productId: "monthly", purchaseToken: "gtok-sub" }, { store: "google", productId: "unlock", purchaseToken: "gtok-unlock" }] });
   assert.deepEqual(r.entitlements.map((e) => e.productId).sort(), ["monthly", "unlock"]);
-  assert.equal(world.gsub["gtok-sub"]!.acknowledgementState, "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED");
-  assert.equal(world.gprod["gtok-unlock"]!.acknowledgementState, 1);
-  world.gsub["gtok-sub"]!.externalAccountIdentifiers = { obfuscatedExternalAccountId: K };
-  world.gsub["gtok-sub"]!.acknowledgementState = "ACKNOWLEDGEMENT_STATE_PENDING";
+  assert.equal(kit.google.subscriptions["gtok-sub"]!.acknowledgementState, "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED");
+  assert.equal(kit.google.products["gtok-unlock"]!.acknowledgementState, 1);
+  kit.google.subscriptions["gtok-sub"]!.externalAccountIdentifiers = { obfuscatedExternalAccountId: K };
+  kit.google.subscriptions["gtok-sub"]!.acknowledgementState = "ACKNOWLEDGEMENT_STATE_PENDING";
   assert.deepEqual(results(await signGoogle(lb, { receipts: [{ store: "google", productId: "monthly", purchaseToken: "gtok-sub" }] })), ["other_account"]);
-  assert.equal(world.gsub["gtok-sub"]!.acknowledgementState, "ACKNOWLEDGEMENT_STATE_PENDING", "not acknowledged for another account");
-  world.gsub["gtok-sub"]!.externalAccountIdentifiers = { obfuscatedExternalAccountId: GK };
-  world.gsub["gtok-sub"]!.subscriptionState = "SUBSCRIPTION_STATE_CANCELED";
+  assert.equal(kit.google.subscriptions["gtok-sub"]!.acknowledgementState, "ACKNOWLEDGEMENT_STATE_PENDING", "not acknowledged for another account");
+  kit.google.subscriptions["gtok-sub"]!.externalAccountIdentifiers = { obfuscatedExternalAccountId: GK };
+  kit.google.subscriptions["gtok-sub"]!.subscriptionState = "SUBSCRIPTION_STATE_CANCELED";
   clock += 11 * 60_000;
   assert.equal((await lb.check(r.pass)).entitlements.length, 2, "canceled keeps access until expiry");
   clock += 31 * 86400_000;
@@ -235,7 +195,7 @@ test("dead refs are dropped from the pass; at most 10 refs; the sealed pass stay
   const lb = make();
   const r = await signApple(lb, { receipts: [{ store: "apple", transactionId: "1001" }, { store: "apple", transactionId: "1002" }] });
   assert.equal((await lb.check(r.pass)).refs.length, 2);
-  world.apple["1002"]!.revocationDate = clock;
+  kit.apple.transactions["1002"]!.revocationDate = clock;
   clock += 11 * 60_000;
   const c = await lb.check(r.pass);
   assert.equal(c.refs.length, 1);
@@ -243,7 +203,7 @@ test("dead refs are dropped from the pass; at most 10 refs; the sealed pass stay
   assert.equal((await lb.check(c.renewedPass!)).refs.length, 1);
   for (let i = 0; i < 15; i++) {
     const t = "gtok-" + "x".repeat(180) + i;
-    world.gsub[t] = { subscriptionState: "SUBSCRIPTION_STATE_ACTIVE", acknowledgementState: "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED", lineItems: [{ productId: "monthly", expiryTime: new Date(clock + 86400_000).toISOString() }] };
+    kit.google.subscriptions[t] = { subscriptionState: "SUBSCRIPTION_STATE_ACTIVE", acknowledgementState: "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED", lineItems: [{ productId: "monthly", expiryTime: new Date(clock + 86400_000).toISOString() }] };
   }
   const many = Array.from({ length: 15 }, (_, i) => ({ store: "google" as const, productId: "monthly", purchaseToken: "gtok-" + "x".repeat(180) + i }));
   const g = await signGoogle(lb, { receipts: many });
@@ -270,7 +230,7 @@ test("pass lifetime: renewed after 24 h, expires 14 days after the last renewal,
 test("store unreachable: last answer used, none = unknown (served)", async () => {
   const lb = make();
   const r = await signApple(lb, { receipts: [{ store: "apple", transactionId: "1001" }] });
-  world.down = true;
+  kit.down = true;
   clock += 11 * 60_000;
   assert.equal((await lb.check(r.pass)).entitlements.length, 1, "last answer");
   const fresh = make();
@@ -370,7 +330,7 @@ test("Google id-only route: code exchange, refusal on e-mail scope or claim, tok
   };
   const f = fakeFetch([route, jwks]);
   const lb = make({ fetch: f.fetch, signIn: { google: [GCLIENT], googleCode: { clientId: "idonly-web", clientSecret: "s3cret" } } });
-  const plain = await idToken(rsa.pair.privateKey, { iss: "https://accounts.google.com", aud: "idonly-web", sub: SUB, exp: nowS() + 600 });
+  const plain = await kit.signIdToken({ iss: "https://accounts.google.com", aud: "idonly-web", sub: SUB, exp: nowS() + 600 });
   answer = { id_token: plain, access_token: "at-1", refresh_token: "rt-1", scope: "openid" };
   assert.equal((await lb.signIn({ provider: "google", authCode: "c1" })).k, GK, "same K as the Credential Manager route");
   assert.deepEqual(revoked.sort(), ["token=at-1", "token=rt-1"]);
@@ -378,7 +338,7 @@ test("Google id-only route: code exchange, refusal on e-mail scope or claim, tok
   answer = { id_token: plain, access_token: "at-2", scope: "openid https://www.googleapis.com/auth/userinfo.email" };
   await assert.rejects(lb.signIn({ provider: "google", authCode: "c1" }), code("signin_email_refused"));
   assert.deepEqual(revoked, ["token=at-2"]);
-  answer = { id_token: await idToken(rsa.pair.privateKey, { iss: "https://accounts.google.com", aud: "idonly-web", sub: SUB, exp: nowS() + 600, email: EMAIL }), access_token: "at-3", scope: "openid" };
+  answer = { id_token: await kit.signIdToken({ iss: "https://accounts.google.com", aud: "idonly-web", sub: SUB, exp: nowS() + 600, email: EMAIL }), access_token: "at-3", scope: "openid" };
   await assert.rejects(lb.signIn({ provider: "google", authCode: "c1" }), code("signin_email_refused"));
   answer = { error: "invalid_grant" };
   await assert.rejects(lb.signIn({ provider: "google", authCode: "c1" }), code("signin_invalid"));
@@ -413,11 +373,11 @@ test("JWKS: an unknown key id refetches at most once a minute", async () => {
   const before = calls.filter((c) => c.includes("appleid.apple.com")).length;
   for (let i = 0; i < 5; i++) {
     const { nonce } = await lb.signInNonce();
-    await assert.rejects(lb.signIn({ provider: "apple", idToken: await idToken(rsa.pair.privateKey, { iss: "https://appleid.apple.com", aud: BUNDLE, sub: SUB, exp: nowS() + 600, nonce: await sha(nonce) }, "kid-random-" + i), nonce }), code("signin_invalid"));
+    await assert.rejects(lb.signIn({ provider: "apple", idToken: await kit.signIdToken({ iss: "https://appleid.apple.com", aud: BUNDLE, sub: SUB, exp: nowS() + 600, nonce: await sha(nonce) }, "kid-random-" + i), nonce }), code("signin_invalid"));
   }
   clock += 61_000;
   const { nonce } = await lb.signInNonce();
-  await assert.rejects(lb.signIn({ provider: "apple", idToken: await idToken(rsa.pair.privateKey, { iss: "https://appleid.apple.com", aud: BUNDLE, sub: SUB, exp: nowS() + 600, nonce: await sha(nonce) }, "kid-late"), nonce }), code("signin_invalid"));
+  await assert.rejects(lb.signIn({ provider: "apple", idToken: await kit.signIdToken({ iss: "https://appleid.apple.com", aud: BUNDLE, sub: SUB, exp: nowS() + 600, nonce: await sha(nonce) }, "kid-late"), nonce }), code("signin_invalid"));
   assert.equal(calls.filter((c) => c.includes("appleid.apple.com")).length - before, 1);
 });
 
@@ -449,7 +409,7 @@ test("onNone fires when a device request shows no live entitlement", async () =>
   lb.onNone(() => { throw new Error("listener bug"); });
   const r = await signApple(lb, {receipts: [{ store: "apple", transactionId: "1001" }] });
   assert.deepEqual(seen, []);
-  world.status["1001"] = 2;
+  kit.apple.status["1001"] = 2;
   clock += 11 * 60_000;
   await lb.check(r.pass);
   assert.deepEqual(seen, [K]);

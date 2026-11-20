@@ -77,6 +77,12 @@ public actor LoginBillingClient {
         if todo.count > first.count { try? await send(Array(todo.dropFirst(Self.chunkSize))) }
     }
 
+    /// A request to the product's own routes (base origin only) with the pass attached; a renewed pass in the answer is kept.
+    /// Any HTTP status comes back as it is. Another origin: bad_request, nothing sent.
+    public func authorizedRequest(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        try await wire.authorized(request)
+    }
+
     /// Buys with the purchase mark as appAccountToken, sends the receipt, and finishes the transaction when the server says attached.
     /// A pending purchase (Ask to Buy) that completes later arrives through the listener of start().
     public func purchase(_ productId: String) async throws -> PurchaseResult {
