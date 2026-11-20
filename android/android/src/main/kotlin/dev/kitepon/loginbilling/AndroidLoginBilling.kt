@@ -4,52 +4,54 @@ import android.app.Activity
 import android.content.Context
 import android.os.Build
 import com.android.billingclient.api.ProductDetails
+import dev.kitepon.loginbilling.core.AccountStore
 import dev.kitepon.loginbilling.core.Entitlement
+import dev.kitepon.loginbilling.core.FileAccountStore
+import dev.kitepon.loginbilling.core.FileLinkedDevicesStore
 import dev.kitepon.loginbilling.core.LinkedDevice
 import dev.kitepon.loginbilling.core.LinkedDevicesStore
 import dev.kitepon.loginbilling.core.LoginBillingException
 import dev.kitepon.loginbilling.core.PassStore
+import dev.kitepon.loginbilling.core.Receipt
 import dev.kitepon.loginbilling.core.ReceiptResult
 import dev.kitepon.loginbilling.core.SignInResult
 import dev.kitepon.loginbilling.core.StoreDevice
 import dev.kitepon.loginbilling.core.WireClient
-import java.security.SecureRandom
-import java.util.Base64
 
 /**
- * The Android part in one object. [baseUrl] is where the product mounts the wire paths (for example "https://app.example/auth/v1");
- * [serverClientId] is the Google web client id the server lists as an audience.
+ * The Android part in one object. [baseUrl] is where the product mounts the wire paths (for example "https://app.example/auth/v1"; https only,
+ * http for localhost); [serverClientId] is the Google web client id the server lists as an audience.
+ * Everything the library keeps on the phone (pass, k, purchase mark, linked devices) is a file under noBackupFilesDir.
+ * The product calls [start] at launch and on foreground.
  */
 class AndroidLoginBilling(
     context: Context,
     private val serverClientId: String,
     baseUrl: String,
     passStore: PassStore = KeystorePassStore(context),
-    private val linked: LinkedDevicesStore = PrefsLinkedDevicesStore(context),
+    private val linked: LinkedDevicesStore = FileLinkedDevicesStore(libraryFiles(context)),
+    account: AccountStore = FileAccountStore(libraryFiles(context)),
 ) {
     private val app = context.applicationContext
-    // K is the purchase mark (it goes to Google with every purchase), not a secret, so plain app storage is enough.
-    private val prefs = app.getSharedPreferences("login_billing", Context.MODE_PRIVATE)
-    val device = StoreDevice(WireClient(baseUrl), passStore, linked)
+    val device = StoreDevice(WireClient(baseUrl), passStore, linked, account = account)
     val billing = PlayBilling(app, device)
 
     val pass: String? get() = device.pass
     val entitlements: List<Entitlement> get() = device.entitlements
 
-    /** Google sign-in, then the pass. With [withPurchases] the purchases Play already holds go along (restore on a new install). */
+    /** Without Play Billing (no Play Store, connection trouble) the sign-in goes on with no receipts: the pass then has no contract. */
+    private suspend fun heldReceipts(): List<Receipt> =
+        try { billing.receipts() } catch (e: LoginBillingException) { if (e.code == "billing_unavailable") emptyList() else throw e }
+
+    /**
+     * Gets a server nonce, signs in with Google (Credential Manager gets the same nonce), then the pass.
+     * With [withPurchases] the purchases Play already holds go along (restore on a new install); result.receiptResults tells what the server did with each.
+     */
     suspend fun signIn(activity: Activity, deviceLabel: String = Build.MODEL, withPurchases: Boolean = true): SignInResult {
-        val nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(16).also { SecureRandom().nextBytes(it) })
+        val nonce = device.signInNonce()
         val idToken = GoogleSignIn.idToken(activity, serverClientId, nonce)
-        val receipts = if (withPurchases) billing.receipts() else emptyList()
-        val result = try {
-            device.signIn("google", idToken, nonce, receipts, deviceLabel)
-        } catch (e: LoginBillingException) {
-            // A purchase on this Play account that belongs to another login must not block this login; sign in without it.
-            if (e.code != "receipt_other_account" || receipts.isEmpty()) throw e
-            device.signIn("google", idToken, nonce, emptyList(), deviceLabel)
-        }
-        prefs.edit().putString("k", result.k).apply()
-        return result
+        val receipts = if (withPurchases) heldReceipts() else emptyList()
+        return device.signIn("google", idToken, nonce, receipts, deviceLabel).also { billing.record(receipts, it.receiptResults) }
     }
 
     /** Id-only route, step 1: [webClientId] is the dedicated web client of that route (the server's googleCode.clientId). */
@@ -57,22 +59,23 @@ class AndroidLoginBilling(
 
     /** Id-only route, step 2: the code from [authorizeIdOnly] or [GoogleAuthCode.codeFrom]. Same K as [signIn] for the same Google account. */
     suspend fun signInIdOnly(serverAuthCode: String, deviceLabel: String = Build.MODEL, withPurchases: Boolean = true): SignInResult {
-        val receipts = if (withPurchases) billing.receipts() else emptyList()
-        // An auth code is single use: on receipt_other_account the caller starts again with withPurchases = false.
-        val result = device.signInWithAuthCode(serverAuthCode, receipts, deviceLabel)
-        prefs.edit().putString("k", result.k).apply()
-        return result
+        val receipts = if (withPurchases) heldReceipts() else emptyList()
+        return device.signInWithAuthCode(serverAuthCode, receipts, deviceLabel).also { billing.record(receipts, it.receiptResults) }
     }
 
     suspend fun productDetails(productIds: List<String>, subscription: Boolean) = billing.productDetails(productIds, subscription)
 
-    /** Needs a sign-in first (K is the mark). Null: cancelled or still pending. */
-    suspend fun purchase(activity: Activity, productDetails: ProductDetails, offerToken: String? = null): ReceiptResult? {
-        val k = prefs.getString("k", null) ?: throw LoginBillingException("pass_invalid")
-        return billing.purchase(activity, productDetails, k, offerToken)
-    }
+    /** Needs a sign-in first: with no pass this throws pass_invalid before the billing flow opens. Null: cancelled or still pending. */
+    suspend fun purchase(activity: Activity, productDetails: ProductDetails, offerToken: String? = null): ReceiptResult? =
+        billing.purchase(activity, productDetails, offerToken)
 
     suspend fun refresh(): ReceiptResult = billing.refresh()
+
+    /**
+     * Call at launch and on foreground: connects Play Billing, so purchases that complete later or outside the app are heard,
+     * and sends every purchase held now (refresh). Safe to repeat. Signed out: does nothing and returns null.
+     */
+    suspend fun start(): ReceiptResult? = if (device.pass == null) null else billing.send(heldReceipts())
 
     suspend fun scanQr(): String? = QrScanner.scan(app)
 
@@ -85,8 +88,6 @@ class AndroidLoginBilling(
 
     suspend fun stopAllOthers() = device.stopAllOthers()
 
-    suspend fun signOut() {
-        device.signOut()
-        prefs.edit().remove("k").apply()
-    }
+    /** Removes pass, k, purchase mark and the linked-device list. If the call did not reach the server everything stays, so it can be retried. */
+    suspend fun signOut() = device.signOut()
 }

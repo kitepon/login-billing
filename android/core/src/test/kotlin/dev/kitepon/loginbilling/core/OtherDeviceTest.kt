@@ -5,10 +5,15 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
 
 class OtherDeviceTest : ServerTest() {
     private val passes = MemoryPassStore()
-    private val device = OtherDevice(wire, passes, pollMs = 1)
+    private val now = Instant.parse("2026-11-20T00:00:00Z")
+    private val device = OtherDevice(wire, passes, pollMs = 1, clock = Clock.fixed(now, ZoneId.of("UTC")))
     private val started = """{"slotId":"$SLOT","qrPayload":"lbq1:$SLOT","shortCode":"ABCD-2345","takeSecret":"SECRET-TAKE","checkNumber":"42","expiresAt":"2026-11-20T00:05:00.000Z"}"""
 
     @Test fun startLoginSendsTheLabelAndHidesTheTakeSecret() = runBlocking {
@@ -42,6 +47,40 @@ class OtherDeviceTest : ServerTest() {
         }
         assertEquals("PASS-NEW", passes.get())
         assertEquals("PASS-NEW", device.pass)
+    }
+
+    @Test fun transientErrorsKeepPollingAndOtherErrorsStop() = runBlocking {
+        server.enqueue(reply(200, started))
+        server.enqueue(reply(503, """{"error":"internal"}"""))
+        server.enqueue(reply(429, """{"error":"rate_limited"}"""))
+        server.enqueue(reply(502, "<html>"))
+        server.enqueue(reply(200, """{"status":"ready","pass":"PASS-NEW"}"""))
+        device.startLogin("Linux PC")
+        device.waitForPass()
+        assertEquals("PASS-NEW", passes.get())
+        assertEquals(5, server.requestCount)
+
+        server.enqueue(reply(200, started))
+        server.enqueue(reply(403, """{"error":"origin_refused"}"""))
+        device.startLogin("Linux PC")
+        assertEquals("origin_refused", failure { device.waitForPass() }.code)
+    }
+
+    @Test fun waitEndsAtExpiresAtWhenTheServerNeverAnswers() = runBlocking {
+        // The clock moves 1 minute with every look, so the 5-minute slot runs out after a few polls.
+        val ticking = object : Clock() {
+            private var t = now
+            override fun getZone() = ZoneId.of("UTC")
+            override fun withZone(zone: ZoneId?) = this
+            override fun instant(): Instant { t = t.plus(Duration.ofMinutes(1)); return t }
+        }
+        val d = OtherDevice(wire, passes, pollMs = 1, clock = ticking)
+        server.enqueue(reply(200, started))
+        repeat(10) { server.enqueue(reply(503, """{"error":"internal"}""")) }
+        d.startLogin("Linux PC")
+        assertEquals("slot_gone", failure { d.waitForPass() }.code)
+        assertEquals(1 + 5, server.requestCount)
+        assertEquals("bad_request", failure { d.waitForPass() }.code)
     }
 
     @Test fun slotGoneEndsTheWait() = runBlocking {
@@ -80,6 +119,23 @@ class OtherDeviceTest : ServerTest() {
         assertEquals("GET", server.takeRequest().method)
         assertEquals(404, r.status)
         assertEquals("nope", r.body)
+    }
+
+    @Test fun authorizedRequestDropsAPassTheProductRoutesRefuse() = runBlocking {
+        passes.set("PASS1")
+        server.enqueue(reply(401, """{"error":"pass_refused"}"""))
+        assertEquals(401, device.authorizedRequest(server.url("/api/x").toString()).status)
+        assertNull(passes.get())
+        passes.set("PASS1")
+        server.enqueue(reply(401, """{"error":"login_needed"}"""))
+        device.authorizedRequest(server.url("/api/x").toString())
+        assertEquals("PASS1", passes.get())
+    }
+
+    @Test fun authorizedRequestToAnotherOriginSendsNothing() = runBlocking {
+        passes.set("PASS1")
+        assertEquals("bad_request", failure { device.authorizedRequest("https://elsewhere.example/api/x") }.code)
+        assertEquals(0, server.requestCount)
     }
 
     @Test fun authorizedRequestWithoutAPassIsRefused() = runBlocking {
