@@ -79,6 +79,35 @@ class WireClientTest : ServerTest() {
         assertEquals(1, server.requestCount)
     }
 
+    @Test fun baseUrlMustBeHttpsExceptForLocalHosts() {
+        for (bad in listOf("http://app.example/auth/v1", "ftp://app.example", "app.example/auth", "https:///x", "http://localhost.evil.example/a", "")) {
+            assertEquals(bad, "bad_request", try { WireClient(bad); "accepted" } catch (e: LoginBillingException) { e.code })
+        }
+        for (ok in listOf("https://app.example/auth/v1", "http://localhost:8080/a", "http://127.0.0.1/a", "http://[::1]:3000/a", "HTTPS://App.Example")) WireClient(ok)
+    }
+
+    @Test fun aPassGoesOnlyToTheBaseOrigin() = runBlocking {
+        val base = server.url("/").toString().trimEnd('/')
+        val elsewhere = listOf(
+            "https://elsewhere.example/x", "http://localhost:1/x", base.replace("localhost", "127.0.0.1") + "/x",
+            "http://localhost@evil.example/x", "not a url", "/relative", "file:///etc/passwd",
+        )
+        for (url in elsewhere) assertEquals(url, "bad_request", failure { wire.request(url, "GET", null, "P") }.code)
+        assertEquals(0, server.requestCount)
+        server.enqueue(reply(200, "{}"))
+        wire.request("$base/anything?x=1", "GET", null, "P")
+        assertEquals("Bearer P", server.takeRequest().headers["Authorization"])
+    }
+
+    @Test fun bodiesOver64KbAreRefused() = runBlocking {
+        server.enqueue(reply(200, "x".repeat(64 * 1024)))
+        assertEquals(64 * 1024, wire.request(server.url("/a").toString()).body.length)
+        server.enqueue(reply(200, "x".repeat(64 * 1024 + 1)))
+        assertEquals("response_too_large", failure { wire.request(server.url("/a").toString()) }.code)
+        server.enqueue(reply(500, "x".repeat(70_000)))
+        assertEquals("response_too_large", failure { wire.call("signin", none, JsonObject.serializer()) }.code)
+    }
+
     @Test fun badAnswerBodyIsInternal() = runBlocking {
         server.enqueue(reply(200, "not json"))
         assertEquals("internal", failure { wire.call("signout", none, JsonObject.serializer()) }.code)

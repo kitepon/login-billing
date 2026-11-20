@@ -9,14 +9,27 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.time.Clock
+import java.time.Instant
+import java.time.format.DateTimeParseException
 
-/** Pass handling shared by both devices: Bearer on every call, renewals kept, sign-out. */
+/** Answers that mean the server will never take this pass again. */
+internal val DEAD_PASS = setOf("pass_invalid", "pass_expired", "pass_refused")
+
+/** The wire accepts at most 20 receipts per call (docs/wire-v1.md). */
+const val MAX_RECEIPTS_PER_CALL = 20
+
+/** Pass handling shared by both devices: Bearer on every call, renewals kept, a dead pass dropped, sign-out. */
 abstract class PassSession internal constructor(protected val wire: WireClient, protected val passStore: PassStore) {
     val pass: String? get() = passStore.get()
 
     protected suspend fun <T> authed(path: String, body: JsonElement, serializer: DeserializationStrategy<T>): T {
         val current = passStore.get() ?: throw LoginBillingException("pass_invalid")
-        val r = wire.call(path, body, serializer, current)
+        val r = try {
+            wire.call(path, body, serializer, current)
+        } catch (e: LoginBillingException) {
+            if (e.code in DEAD_PASS) passStore.delete()
+            throw e
+        }
         r.renewedPass?.let(passStore::set)
         return r.value
     }
@@ -33,10 +46,18 @@ abstract class PassSession internal constructor(protected val wire: WireClient, 
 }
 
 @Serializable
-private class SignInReply(val pass: String, val k: String, val purchaseMark: String, val entitlements: List<Entitlement> = emptyList(), val credited: List<Credited> = emptyList())
+private class NonceReply(val nonce: String, val expiresAt: String? = null)
 
 @Serializable
-private class ReceiptReply(val pass: String, val entitlements: List<Entitlement> = emptyList(), val credited: List<Credited> = emptyList())
+private class ResultItem(val result: String)
+
+@Serializable
+private class SignInReply(val pass: String, val k: String, val purchaseMark: String, val entitlements: List<Entitlement> = emptyList(), val credited: List<Credited> = emptyList(), val receiptResults: List<ResultItem> = emptyList())
+
+@Serializable
+private class ReceiptReply(val pass: String, val entitlements: List<Entitlement> = emptyList(), val credited: List<Credited> = emptyList(), val receiptResults: List<ResultItem> = emptyList())
+
+private fun outcomes(items: List<ResultItem>) = items.map { ReceiptOutcome.fromWire(it.result) }
 
 @Serializable
 private class SeenReply(val slotId: String, val deviceLabel: String, val checkNumber: String)
@@ -58,23 +79,44 @@ class StoreDevice(
     passStore: PassStore,
     private val linked: LinkedDevicesStore,
     private val clock: Clock = Clock.systemUTC(),
+    private val account: AccountStore = MemoryAccountStore(),
 ) : PassSession(wire, passStore) {
     /** The live entitlements the server last answered with (empty until sign-in or attachReceipts). */
     var entitlements: List<Entitlement> = emptyList()
         private set
 
-    suspend fun signIn(provider: String = "google", idToken: String, nonce: String?, receipts: List<Receipt> = emptyList(), deviceLabel: String? = null): SignInResult {
+    /** The mark for purchases, from the last sign-in (null when signed out). */
+    val purchaseMark: String? get() = account.get()?.purchaseMark
+
+    /** The mark a purchase needs. No pass (or no mark) means no purchase: the store would charge and the server could never acknowledge it. */
+    fun requirePurchaseMark(): String {
+        passStore.get() ?: throw LoginBillingException("pass_invalid")
+        return purchaseMark ?: throw LoginBillingException("pass_invalid")
+    }
+
+    /** A fresh server-issued nonce (valid 5 minutes, used once) for [signIn]. */
+    suspend fun signInNonce(): String = wire.call("signin/nonce", buildJsonObject {}, NonceReply.serializer()).value.nonce
+
+    // shortcut: signin carries at most MAX_RECEIPTS_PER_CALL receipts and the rest are not sent; the next attachReceipts (start/refresh) sends them. Upgrade if a product can own more than 20.
+    suspend fun signIn(provider: String = "google", idToken: String, nonce: String, receipts: List<Receipt> = emptyList(), deviceLabel: String? = null): SignInResult {
+        val sent = receipts.take(MAX_RECEIPTS_PER_CALL)
         val body = buildJsonObject {
             put("provider", provider)
             put("idToken", idToken)
-            nonce?.let { put("nonce", it) }
-            if (receipts.isNotEmpty()) put("receipts", receiptsJson(receipts))
+            put("nonce", nonce)
+            if (sent.isNotEmpty()) put("receipts", receiptsJson(sent))
             deviceLabel?.let { put("deviceLabel", it) }
         }
-        val r = wire.call("signin", body, SignInReply.serializer()).value
+        return signedIn(wire.call("signin", body, SignInReply.serializer()).value)
+    }
+
+    private fun signedIn(r: SignInReply): SignInResult {
         passStore.set(r.pass)
+        // Another account on this phone must not inherit the previous one's linked devices.
+        if (account.get()?.k != r.k) linked.clear()
+        account.set(Account(r.k, r.purchaseMark))
         entitlements = r.entitlements
-        return SignInResult(r.k, r.purchaseMark, r.entitlements, r.credited)
+        return SignInResult(r.k, r.purchaseMark, r.entitlements, r.credited, outcomes(r.receiptResults))
     }
 
     /** Google id-only route (switch, off by default): a serverAuthCode for scope "openid" only; the server exchanges it. */
@@ -82,22 +124,27 @@ class StoreDevice(
         val body = buildJsonObject {
             put("provider", "google")
             put("authCode", authCode)
-            if (receipts.isNotEmpty()) put("receipts", receiptsJson(receipts))
+            if (receipts.isNotEmpty()) put("receipts", receiptsJson(receipts.take(MAX_RECEIPTS_PER_CALL)))
             deviceLabel?.let { put("deviceLabel", it) }
         }
-        val r = wire.call("signin", body, SignInReply.serializer()).value
-        passStore.set(r.pass)
-        entitlements = r.entitlements
-        return SignInResult(r.k, r.purchaseMark, r.entitlements, r.credited)
+        return signedIn(wire.call("signin", body, SignInReply.serializer()).value)
     }
 
-    /** The answer carries a new pass (it now lists the new purchases); it replaces the stored one. */
+    /**
+     * Sends [receipts] in calls of at most 20; each answer carries a new pass that replaces the stored one. Also with none: the entitlements come back.
+     * receiptResults holds one verdict per receipt, in order. A receipt never fails the call.
+     */
     suspend fun attachReceipts(receipts: List<Receipt>): ReceiptResult {
-        val body = buildJsonObject { put("receipts", receiptsJson(receipts)) }
-        val r = authed("receipt", body, ReceiptReply.serializer())
-        passStore.set(r.pass)
-        entitlements = r.entitlements
-        return ReceiptResult(r.entitlements, r.credited)
+        var credited = emptyList<Credited>()
+        var results = emptyList<ReceiptOutcome>()
+        for (chunk in receipts.chunked(MAX_RECEIPTS_PER_CALL).ifEmpty { listOf(emptyList()) }) {
+            val r = authed("receipt", buildJsonObject { put("receipts", receiptsJson(chunk)) }, ReceiptReply.serializer())
+            passStore.set(r.pass)
+            entitlements = r.entitlements
+            credited = credited + r.credited
+            results = results + outcomes(r.receiptResults)
+        }
+        return ReceiptResult(entitlements, credited, results)
     }
 
     /**
@@ -116,9 +163,12 @@ class StoreDevice(
         return issued
     }
 
+    /** Everything of this account leaves the device: pass, k, purchase mark, linked-device list. A call that did not reach the server keeps it all, so sign-out can be retried. */
     override suspend fun signOut() {
         super.signOut()
         entitlements = emptyList()
+        account.delete()
+        linked.clear()
     }
 
     /** Stops one device this phone logged in. */
@@ -131,7 +181,7 @@ class StoreDevice(
     suspend fun stopAllOthers() {
         val r = authed("stop-all-others", buildJsonObject {}, StopAllReply.serializer())
         r.pass?.let(passStore::set)
-        linked.list().forEach { linked.remove(it.passId) }
+        linked.clear()
     }
 }
 
@@ -141,44 +191,54 @@ private class StopAllReply(val ok: Boolean = false, val pass: String? = null)
 class LoginStart(val qrPayload: String, val shortCode: String, val checkNumber: String, val expiresAt: String)
 
 /** A device without a store (Linux desktop and the like): logged in by a store device through QR or short code. */
-class OtherDevice(wire: WireClient, passStore: PassStore, private val pollMs: Long = 2_000) : PassSession(wire, passStore) {
+class OtherDevice(wire: WireClient, passStore: PassStore, private val pollMs: Long = 2_000, private val clock: Clock = Clock.systemUTC()) : PassSession(wire, passStore) {
     private var slotId: String? = null
     private var takeSecret: String? = null // never leaves this object
+    private var expiresAt: Instant? = null
 
     suspend fun startLogin(deviceLabel: String): LoginStart {
         val r = wire.call("handoff/start", buildJsonObject { put("deviceLabel", deviceLabel) }, StartReply.serializer()).value
         slotId = r.slotId
         takeSecret = r.takeSecret
+        expiresAt = try { Instant.parse(r.expiresAt) } catch (_: DateTimeParseException) { throw LoginBillingException("internal") }
         return LoginStart(r.qrPayload, r.shortCode, r.checkNumber, r.expiresAt)
     }
 
-    /** Polls until the store device confirmed, then keeps the pass. slot_gone (expired or too many wrong tries) ends the wait. */
+    /**
+     * Polls until the store device confirmed, then keeps the pass. Network errors, 5xx and 429 keep polling until expiresAt;
+     * slot_gone (expired or too many wrong tries) ends the wait, and so does any other error.
+     */
     suspend fun waitForPass() {
         val id = slotId
         val secret = takeSecret
-        if (id == null || secret == null) throw LoginBillingException("bad_request")
+        val until = expiresAt
+        if (id == null || secret == null || until == null) throw LoginBillingException("bad_request")
         val body = buildJsonObject { put("slotId", id); put("takeSecret", secret); put("carrier", "bearer") }
         while (true) {
             val t = try {
                 wire.call("handoff/take", body, TakeReply.serializer()).value
             } catch (e: LoginBillingException) {
-                if (e.code == "slot_gone") { slotId = null; takeSecret = null }
-                throw e
+                if (e.code == "slot_gone") forgetSlot()
+                if (!(e.code == "unreachable" || e.code == "rate_limited" || e.status >= 500)) throw e
+                null
             }
-            if (t.status == "ready") {
+            if (t?.status == "ready") {
                 passStore.set(t.pass ?: throw LoginBillingException("internal"))
-                slotId = null
-                takeSecret = null
+                forgetSlot()
                 return
             }
+            if (!clock.instant().isBefore(until)) { forgetSlot(); throw LoginBillingException("slot_gone") }
             delay(pollMs)
         }
     }
+
+    private fun forgetSlot() { slotId = null; takeSecret = null; expiresAt = null }
 
     /** A call to the product's own route with the Bearer pass; a renewed pass is kept. Answers of any status come back as they are. */
     suspend fun authorizedRequest(url: String, method: String = "GET", body: String? = null, contentType: String = "application/json"): WireClient.HttpResult {
         val current = passStore.get() ?: throw LoginBillingException("pass_invalid")
         val r = wire.request(url, method, body, current, contentType)
+        if (r.status == 401 && errorCodeOf(r.body) in DEAD_PASS) passStore.delete()
         r.renewedPass?.let(passStore::set)
         return r
     }

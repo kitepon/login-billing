@@ -1,6 +1,13 @@
 package dev.kitepon.loginbilling
 
 import dev.kitepon.loginbilling.core.Receipt
+import dev.kitepon.loginbilling.core.ReceiptOutcome
+import dev.kitepon.loginbilling.core.ReceiptOutcome.ATTACHED
+import dev.kitepon.loginbilling.core.ReceiptOutcome.INVALID
+import dev.kitepon.loginbilling.core.ReceiptOutcome.OTHER_ACCOUNT
+import dev.kitepon.loginbilling.core.ReceiptOutcome.STORE_UNREACHABLE
+import dev.kitepon.loginbilling.core.ReceiptResult
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
@@ -24,4 +31,36 @@ class PlayBillingTest {
     }
 
     @Test fun purchaseTokenStaysOutOfToString() = assertFalse(PurchaseInfo(listOf("pro"), "TOKEN-SECRET", true).toString().contains("SECRET"))
+
+    private fun delivery(sent: MutableList<List<Receipt>>, vararg answers: List<ReceiptOutcome>): ReceiptDelivery {
+        val queue = answers.toMutableList()
+        return ReceiptDelivery { receipts -> sent += receipts; ReceiptResult(emptyList(), emptyList(), queue.removeAt(0)) }
+    }
+
+    private fun r(token: String) = Receipt("google", productId = "pro", purchaseToken = token)
+
+    @Test fun purchasedOnesAreSentAlthoughNobodyWaitsAndPendingOnesAreNot() = runBlocking {
+        val sent = mutableListOf<List<Receipt>>()
+        val d = delivery(sent, listOf(ATTACHED))
+        assertEquals(null, d.deliver(listOf(PurchaseInfo(listOf("pro"), "T2", purchased = false))))
+        assertEquals(emptyList<List<Receipt>>(), sent)
+        assertEquals(listOf(ATTACHED), d.deliver(listOf(PurchaseInfo(listOf("pro"), "T1", true), PurchaseInfo(listOf("pro"), "T2", false)))!!.receiptResults)
+        assertEquals(listOf(listOf(r("T1"))), sent)
+    }
+
+    @Test fun otherAccountAndInvalidAreKeptBackStoreUnreachableAndAttachedAreSentAgain() = runBlocking {
+        val sent = mutableListOf<List<Receipt>>()
+        val d = delivery(sent, listOf(OTHER_ACCOUNT, INVALID, STORE_UNREACHABLE, ATTACHED), listOf(STORE_UNREACHABLE, ATTACHED))
+        val all = listOf(r("a"), r("b"), r("c"), r("d"))
+        d.send(all)
+        assertEquals(listOf(r("c"), r("d")), d.fresh(all))
+        d.send(d.fresh(all))
+        assertEquals(listOf(all, listOf(r("c"), r("d"))), sent)
+    }
+
+    @Test fun aSignInThatCarriedReceiptsRecordsTheirVerdicts() {
+        val d = delivery(mutableListOf())
+        d.record(listOf(r("a"), r("b")), listOf(INVALID, ATTACHED))
+        assertEquals(listOf(r("b")), d.fresh(listOf(r("a"), r("b"))))
+    }
 }

@@ -3,17 +3,23 @@ package dev.kitepon.loginbilling
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import dev.kitepon.loginbilling.core.LinkedDevice
-import dev.kitepon.loginbilling.core.LinkedDevices
-import dev.kitepon.loginbilling.core.LinkedDevicesStore
+import dev.kitepon.loginbilling.core.LibraryFiles
+import dev.kitepon.loginbilling.core.LoginBillingException
 import dev.kitepon.loginbilling.core.PassStore
+import java.io.File
 import java.security.GeneralSecurityException
 import java.security.KeyStore
-import java.util.Base64
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Where all library data of this app lives: files under noBackupFilesDir, which Auto Backup and device transfer leave out.
+ * The library ships no backup rules on purpose: it cannot set them without forcing them on the app.
+ */
+internal fun libraryFiles(context: Context) = LibraryFiles(File(context.applicationContext.noBackupFilesDir, "login_billing"))
 
 /** AES-256-GCM; the sealed bytes are iv (12) followed by ciphertext and tag. */
 internal class AesGcmBox(private val key: SecretKey) {
@@ -24,65 +30,74 @@ internal class AesGcmBox(private val key: SecretKey) {
     }
 
     fun open(sealed: ByteArray): ByteArray {
+        if (sealed.size < IV_BYTES + TAG_BYTES) throw AEADBadTagException("too short")
         val c = Cipher.getInstance("AES/GCM/NoPadding")
-        c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, sealed, 0, IV_BYTES))
+        c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BYTES * 8, sealed, 0, IV_BYTES))
         return c.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES)
     }
 
-    private companion object { const val IV_BYTES = 12 }
+    private companion object { const val IV_BYTES = 12; const val TAG_BYTES = 16 }
+}
+
+internal interface KeyProvider {
+    /** The key under the alias, or null when there is none. Any other trouble throws. */
+    fun find(): SecretKey?
+    fun create(): SecretKey
 }
 
 /**
- * The pass, sealed with an AES/GCM key that lives in AndroidKeyStore and never leaves it; the ciphertext is in SharedPreferences.
- * The app must exclude this file ("login_billing_pass") from Auto Backup: a restored ciphertext has no key and is dropped.
- * Not unit-testable (needs a device); the sealing itself is tested through AesGcmBox.
+ * The pass, sealed with a key that never leaves the key provider, in one file.
+ * The pass is deleted only when its key is really missing or the ciphertext fails authentication (AEADBadTagException):
+ * then nobody can open it any more and the user signs in again. Any other security error is a fault of the moment,
+ * so it is thrown (pass_store_unavailable) and the pass stays. The key is created once, under the lock.
  */
-class KeystorePassStore(context: Context, private val alias: String = "login_billing_pass_key") : PassStore {
-    private val prefs = context.applicationContext.getSharedPreferences("login_billing_pass", Context.MODE_PRIVATE)
-
-    private fun box(): AesGcmBox {
-        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val key = keyStore.getKey(alias, null) as? SecretKey ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            init(
-                KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256)
-                    .build(),
-            )
-            generateKey()
-        }
-        return AesGcmBox(key)
-    }
-
-    override fun get(): String? {
-        val stored = prefs.getString("pass", null) ?: return null
+internal class SealedPassStore(private val files: LibraryFiles, private val keys: KeyProvider) : PassStore {
+    @Synchronized override fun get(): String? {
+        val sealed = files.read(NAME) ?: return null
         return try {
-            String(box().open(Base64.getDecoder().decode(stored)), Charsets.UTF_8)
+            val key = keys.find() ?: return drop()
+            String(AesGcmBox(key).open(sealed), Charsets.UTF_8)
+        } catch (_: AEADBadTagException) {
+            drop()
         } catch (_: GeneralSecurityException) {
-            drop()
-        } catch (_: IllegalArgumentException) {
-            drop()
+            throw LoginBillingException("pass_store_unavailable")
         }
     }
 
-    // A pass nobody can open any more (key lost, data damaged) is the same as no pass: the user signs in again.
     private fun drop(): String? { delete(); return null }
 
-    override fun set(pass: String) {
-        prefs.edit().putString("pass", Base64.getEncoder().encodeToString(box().seal(pass.toByteArray(Charsets.UTF_8)))).apply()
+    @Synchronized override fun set(pass: String) {
+        try {
+            files.write(NAME, AesGcmBox(keys.find() ?: keys.create()).seal(pass.toByteArray(Charsets.UTF_8)))
+        } catch (_: GeneralSecurityException) {
+            throw LoginBillingException("pass_store_unavailable")
+        }
     }
 
-    override fun delete() { prefs.edit().remove("pass").apply() }
+    @Synchronized override fun delete() = files.delete(NAME)
+
+    private companion object { const val NAME = "pass" }
 }
 
-/** The devices this phone logged in, as JSON in app storage (labels and pass ids only, no secret). */
-class PrefsLinkedDevicesStore(context: Context) : LinkedDevicesStore {
-    private val prefs = context.applicationContext.getSharedPreferences("login_billing_devices", Context.MODE_PRIVATE)
+private class AndroidKeys(private val alias: String) : KeyProvider {
+    private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    override fun list() = LinkedDevices.decode(prefs.getString("list", null))
-    override fun add(device: LinkedDevice) = save(list().filter { it.passId != device.passId } + device)
-    override fun remove(passId: String) = save(list().filter { it.passId != passId })
+    override fun find() = keyStore().getKey(alias, null) as? SecretKey
 
-    private fun save(devices: List<LinkedDevice>) { prefs.edit().putString("list", LinkedDevices.encode(devices)).apply() }
+    override fun create(): SecretKey = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+        init(
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        generateKey()
+    }
 }
+
+/**
+ * The pass, sealed with an AES/GCM key that lives in AndroidKeyStore and never leaves it; the ciphertext is a file under noBackupFilesDir.
+ * Not unit-testable (needs a device); the sealing is tested through AesGcmBox and the keep/delete rules through SealedPassStore.
+ */
+class KeystorePassStore(context: Context, alias: String = "login_billing_pass_key") : PassStore by SealedPassStore(libraryFiles(context), AndroidKeys(alias))

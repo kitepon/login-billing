@@ -14,6 +14,7 @@ import java.net.HttpURLConnection
 import java.net.MalformedURLException
 import java.net.ProtocolException
 import java.net.URI
+import java.io.InputStream
 
 const val RENEWED_PASS_HEADER = "Login-Billing-Pass"
 
@@ -35,26 +36,78 @@ data class Entitlement(val productId: String, val kind: String, val store: Strin
 @Serializable
 data class Credited(val purchaseId: String, val productId: String, val quantity: Int)
 
-data class SignInResult(val k: String, val purchaseMark: String, val entitlements: List<Entitlement>, val credited: List<Credited>)
-data class ReceiptResult(val entitlements: List<Entitlement>, val credited: List<Credited>)
+/** The server's verdict on one receipt (docs/wire-v1.md receiptResults). The caller finishes only ATTACHED ones; the server acknowledges and consumes. */
+enum class ReceiptOutcome {
+    ATTACHED, OTHER_ACCOUNT, INVALID, STORE_UNREACHABLE;
 
-/** One POST JSON call per wire path under [baseUrl] (for example "https://app.example/auth/v1"). */
+    companion object {
+        // An unknown word is treated like an unreachable store: kept, and sent again later.
+        fun fromWire(word: String) = entries.firstOrNull { it.name.lowercase() == word } ?: STORE_UNREACHABLE
+    }
+}
+
+/** [receiptResults]: one per receipt sent, in the order sent. */
+data class SignInResult(val k: String, val purchaseMark: String, val entitlements: List<Entitlement>, val credited: List<Credited>, val receiptResults: List<ReceiptOutcome>)
+data class ReceiptResult(val entitlements: List<Entitlement>, val credited: List<Credited>, val receiptResults: List<ReceiptOutcome>)
+
+internal const val MAX_BODY_BYTES = 64 * 1024
+private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "[::1]")
+
+/** scheme://host:port with the default port filled in, or null when [url] has no usable host. */
+internal fun originOf(url: String): String? {
+    val u = try { URI(url) } catch (_: java.net.URISyntaxException) { return null }
+    val scheme = u.scheme?.lowercase() ?: return null
+    val host = u.host?.lowercase() ?: return null
+    val port = if (u.port != -1) u.port else if (scheme == "https") 443 else 80
+    return "$scheme://$host:$port"
+}
+
+/** Only a lower-case code word is passed on; any other body text is dropped. */
+internal fun errorCodeOf(body: String): String {
+    val code = try { wireJson.parseToJsonElement(body).let { (it as? JsonObject)?.get("error")?.jsonPrimitive?.contentOrNull } } catch (_: IllegalArgumentException) { null }
+    return if (code != null && Regex("[a-z_]{1,32}").matches(code)) code else "internal"
+}
+
+private fun InputStream.readCapped(): String {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(8192)
+    while (true) {
+        val n = read(buf)
+        if (n < 0) break
+        if (out.size() + n > MAX_BODY_BYTES) throw LoginBillingException("response_too_large")
+        out.write(buf, 0, n)
+    }
+    return String(out.toByteArray(), Charsets.UTF_8)
+}
+
+/**
+ * One POST JSON call per wire path under [baseUrl] (for example "https://app.example/auth/v1").
+ * [baseUrl] must be https (http only for localhost, 127.0.0.1 and [::1]), else bad_request. The pass goes only to the base origin.
+ */
 class WireClient(baseUrl: String, private val timeoutMs: Int = 15_000) {
     private val base = baseUrl.trimEnd('/')
+    private val baseOrigin = originOf(base)?.takeIf {
+        val u = URI(base)
+        u.scheme.lowercase() == "https" || u.host.lowercase() in LOCAL_HOSTS
+    } ?: throw LoginBillingException("bad_request")
 
     class Reply<T>(val value: T, val renewedPass: String?)
     class HttpResult(val status: Int, val body: String, val renewedPass: String?)
 
     suspend fun <T> call(path: String, body: JsonElement, serializer: DeserializationStrategy<T>, pass: String? = null): Reply<T> {
         val r = request("$base/$path", "POST", wireJson.encodeToString(JsonElement.serializer(), body), pass)
-        if (r.status !in 200..299) throw LoginBillingException(errorCode(r.body), r.status)
+        if (r.status !in 200..299) throw LoginBillingException(errorCodeOf(r.body), r.status)
         val value = try { wireJson.decodeFromString(serializer, r.body) } catch (_: IllegalArgumentException) { throw LoginBillingException("internal", r.status) }
         return Reply(value, r.renewedPass)
     }
 
-    /** Any URL (the product's own routes too). Never follows a redirect: the Bearer pass must not leave for another place. */
-    suspend fun request(url: String, method: String = "GET", body: String? = null, pass: String? = null, contentType: String = "application/json"): HttpResult =
-        withContext(Dispatchers.IO) {
+    /**
+     * Any URL (the product's own routes too). With a [pass] the URL must have the base origin, else bad_request and nothing is sent.
+     * Never follows a redirect: the Bearer pass must not leave for another place.
+     */
+    suspend fun request(url: String, method: String = "GET", body: String? = null, pass: String? = null, contentType: String = "application/json"): HttpResult {
+        if (pass != null && originOf(url) != baseOrigin) throw LoginBillingException("bad_request")
+        return withContext(Dispatchers.IO) {
             var c: HttpURLConnection? = null
             try {
                 c = (try { URI.create(url).toURL() } catch (_: IllegalArgumentException) { throw MalformedURLException() }).openConnection() as HttpURLConnection
@@ -70,7 +123,7 @@ class WireClient(baseUrl: String, private val timeoutMs: Int = 15_000) {
                     c.outputStream.use { it.write(body.toByteArray()) }
                 }
                 val status = c.responseCode
-                val text = (if (status >= 400) c.errorStream else c.inputStream)?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
+                val text = (if (status >= 400) c.errorStream else c.inputStream)?.use { it.readCapped() }.orEmpty()
                 HttpResult(status, text, c.getHeaderField(RENEWED_PASS_HEADER))
             } catch (_: MalformedURLException) {
                 throw LoginBillingException("bad_request")
@@ -83,10 +136,5 @@ class WireClient(baseUrl: String, private val timeoutMs: Int = 15_000) {
                 c?.disconnect()
             }
         }
-
-    // Only a lower-case code word is passed on; any other body text is dropped.
-    private fun errorCode(body: String): String {
-        val code = try { wireJson.parseToJsonElement(body).let { (it as? JsonObject)?.get("error")?.jsonPrimitive?.contentOrNull } } catch (_: IllegalArgumentException) { null }
-        return if (code != null && Regex("[a-z_]{1,32}").matches(code)) code else "internal"
     }
 }

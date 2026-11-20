@@ -3,7 +3,9 @@ package dev.kitepon.loginbilling.core
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.file.Files
 
 class StoresTest {
     @Test fun linkedDevicesRoundTripAndDamagedReadsEmpty() {
@@ -29,6 +31,30 @@ class StoresTest {
         assertEquals("renamed", linked.list().first { it.passId == "a" }.label)
         linked.remove("a")
         assertFalse(linked.list().any { it.passId == "a" })
+    }
+
+    @Test fun libraryFilesKeepAccountAndLinkedDevicesAndClearThem() {
+        val dir = Files.createTempDirectory("lb").toFile().resolve("sub")
+        val files = LibraryFiles(dir)
+        val account = FileAccountStore(files)
+        val linked = FileLinkedDevicesStore(files)
+        assertNull(account.get())
+        assertTrue(linked.list().isEmpty())
+        account.set(Account("k1", "m1"))
+        linked.add(LinkedDevice("a", "one", "t1"))
+        linked.add(LinkedDevice("b", "two", "t2"))
+        linked.remove("a")
+        // A second object over the same directory sees the same data (it is on disk, not in memory).
+        assertEquals(Account("k1", "m1"), FileAccountStore(LibraryFiles(dir)).get())
+        assertEquals(listOf("b"), FileLinkedDevicesStore(LibraryFiles(dir)).list().map { it.passId })
+        assertEquals(setOf("account.json", "linked.json"), dir.list()!!.toSet())
+        account.delete()
+        linked.clear()
+        assertNull(account.get())
+        assertTrue(linked.list().isEmpty())
+        assertTrue(dir.list()!!.isEmpty())
+        files.write("account.json", "{damaged".toByteArray())
+        assertNull(FileAccountStore(files).get())
     }
 
     @Test fun receiptToStringHidesThePurchaseToken() {

@@ -1,6 +1,8 @@
 package dev.kitepon.loginbilling.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ParsingTest {
@@ -16,8 +18,19 @@ class ParsingTest {
         assertEquals(ShortCode("ABCD2345"), Handoff.parse("ABCD-2345"))
     }
 
+    @Test fun lookAlikesAreReadAsCrockfordDoes() {
+        assertEquals(ShortCode("11100000"), Handoff.parse("iL1o-0O00"))
+        assertEquals(ShortCode("1A0B1C0D"), Handoff.parse("LaOb-iCoD"))
+    }
+
+    @Test fun onlyOurQrCodesAreQr() {
+        assertTrue(Handoff.isQr("lbq1:$slot"))
+        assertTrue(Handoff.isQr("https://app.example/login?c=lbq1:$slot"))
+        for (other in listOf(null, "", "https://example.com", "WIFI:S:x;;", "lbq2:$slot", "lbq1:short")) assertFalse(other.toString(), Handoff.isQr(other))
+    }
+
     @Test fun everythingElseIsBadRequest() {
-        for (input in listOf("", "lbq1:short", "lbq1:" + slot + "X", "ABCD-234", "ABCD-23456", "ABCD-23!5", "lbq2:$slot")) {
+        for (input in listOf("", "ABCD-234U", "UUUUUUUU", "lbq1:short", "lbq1:" + slot + "X", "ABCD-234", "ABCD-23456", "ABCD-23!5", "lbq2:$slot")) {
             try {
                 Handoff.parse(input)
                 throw AssertionError("accepted: $input")
