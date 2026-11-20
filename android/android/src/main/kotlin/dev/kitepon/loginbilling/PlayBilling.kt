@@ -18,6 +18,7 @@ import dev.kitepon.loginbilling.core.Receipt
 import dev.kitepon.loginbilling.core.ReceiptOutcome
 import dev.kitepon.loginbilling.core.ReceiptResult
 import dev.kitepon.loginbilling.core.StoreDevice
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +57,30 @@ internal class ReceiptDelivery(private val attach: suspend (List<Receipt>) -> Re
 
     /** Every PURCHASED purchase not refused before goes to the server, whether or not a purchase() call is waiting. Null: nothing to send. */
     suspend fun deliver(purchases: List<PurchaseInfo>): ReceiptResult? = fresh(receiptsOf(purchases)).takeIf { it.isNotEmpty() }?.let { send(it) }
+}
+
+internal enum class Update { OK, CANCELED, FAILED }
+
+/**
+ * What the purchases listener does. Delivery comes first and does not depend on a waiter: a pending purchase that
+ * completes later, or one made outside the app, is sent although no purchase() call waits. Pending ones are not sent
+ * (receiptsOf). A failure with nobody waiting stays quiet; start() or refresh() sends the purchase again.
+ */
+internal suspend fun onPurchasesUpdated(update: Update, purchases: List<PurchaseInfo>, waiter: CompletableDeferred<ReceiptResult?>?, delivery: ReceiptDelivery) {
+    try {
+        when (update) {
+            Update.OK -> {
+                val result = delivery.deliver(purchases)
+                waiter?.complete(result)
+            }
+            Update.CANCELED -> waiter?.complete(null)
+            Update.FAILED -> waiter?.completeExceptionally(LoginBillingException("purchase_failed"))
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        waiter?.completeExceptionally(e as? LoginBillingException ?: LoginBillingException("purchase_failed"))
+    }
 }
 
 internal fun Purchase.info() = PurchaseInfo(products, purchaseToken, purchaseState == Purchase.PurchaseState.PURCHASED)
@@ -120,24 +145,17 @@ class PlayBilling(
         return waiter.await()
     }
 
-    // Also runs for purchases that finish later (pending ones) or outside the app: they are sent although nobody is waiting.
-    // If sending fails with nobody waiting, start() or refresh() sends them again.
+    // Also runs for purchases that finish later (pending ones) or outside the app: see onPurchasesUpdated.
     private fun onUpdated(result: BillingResult, purchases: List<Purchase>) {
         val waiter = pending
         pending = null
-        scope.launch {
-            try {
-                when (result.responseCode) {
-                    BillingClient.BillingResponseCode.OK -> {
-                        waiter?.complete(delivery.deliver(purchases.map { it.info() }))
-                    }
-                    BillingClient.BillingResponseCode.USER_CANCELED -> waiter?.complete(null)
-                    else -> waiter?.completeExceptionally(LoginBillingException("purchase_failed"))
-                }
-            } catch (e: LoginBillingException) {
-                waiter?.completeExceptionally(e)
-            }
+        val update = when (result.responseCode) {
+            BillingClient.BillingResponseCode.OK -> Update.OK
+            BillingClient.BillingResponseCode.USER_CANCELED -> Update.CANCELED
+            else -> Update.FAILED
         }
+        val infos = purchases.map { it.info() }
+        scope.launch { onPurchasesUpdated(update, infos, waiter, delivery) }
     }
 
     /** The receipts of every purchase Play still holds for this account (subscriptions and one-time products), minus those refused in this run. */
