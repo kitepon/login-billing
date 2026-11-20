@@ -51,6 +51,18 @@ class StoreDeviceTest : ServerTest() {
         assertEquals("11111111-1111-4111-8111-111111111111", r.k)
     }
 
+    @Test fun stopAllOthersKeepsTheReissuedPassAndClearsTheList() = runBlocking {
+        passes.set("PASS1")
+        linked.add(LinkedDevice("p1", "PC", "2026-11-20T00:00:00Z"))
+        server.enqueue(reply(200, """{"ok":true,"pass":"PASS2"}"""))
+        device.stopAllOthers()
+        val req = server.takeRequest()
+        assertEquals("/auth/v1/stop-all-others", req.url.encodedPath)
+        assertEquals("Bearer PASS1", req.headers["Authorization"])
+        assertEquals("PASS2", passes.get())
+        assertTrue(linked.list().isEmpty())
+    }
+
     @Test fun signInWithoutOptionalFieldsOmitsThem() = runBlocking {
         server.enqueue(reply(200, signedIn))
         device.signIn(idToken = "T", nonce = null)

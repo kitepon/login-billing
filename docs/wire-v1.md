@@ -16,6 +16,7 @@ Mounted by the product under one prefix (for example `/auth/v1`). All methods ar
 | handoff/confirm | required | { slotId } | { issuedPassId } |
 | handoff/take | - | { slotId, takeSecret, carrier?: "bearer" or "cookie" } | { status: "pending" } or { status: "ready", pass? } (no pass in the body when carrier is cookie) |
 | refuse | required | { passId } | { ok: true }; a pass id of another K: 400 bad_request |
+| stop-all-others | required | {} | { ok: true, pass? }: every other pass of the same K whose login started before now is refused; the caller's own pass comes back renewed (body for bearer, cookie for browsers) |
 | signout | required | {} | { ok: true }; the caller's own pass id is refused and the cookie cleared (Max-Age=0) |
 
 Receipt: { store: "apple", transactionId } or { store: "google", productId, purchaseToken }.

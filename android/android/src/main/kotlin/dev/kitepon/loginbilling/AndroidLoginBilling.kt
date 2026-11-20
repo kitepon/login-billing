@@ -83,6 +83,8 @@ class AndroidLoginBilling(
 
     suspend fun stop(passId: String) = device.stop(passId)
 
+    suspend fun stopAllOthers() = device.stopAllOthers()
+
     suspend fun signOut() {
         device.signOut()
         prefs.edit().remove("k").apply()

@@ -35,6 +35,7 @@ Each flow names the function, the wire path (docs/wire-v1.md) and everything wri
 Store device -> POST refuse { passId } with its own pass. Allowed only when the refused pass has the same K; the store device knows the pid from its local list. Written: refused:<pid> until that pass's longest possible end (14 days).
 
 Pass ids carry their own proof: pid = b64url(12 random bytes + first 8 bytes of HMAC-SHA256(kKey, "pid:" + K + ":" + random)). refuse recomputes the tag with the caller's K, so "same K" needs no record.
+Stop all others (contract 1.4; lost or stolen phone): POST stop-all-others with the store device's pass. Written: notbefore:<K> = now (seconds, the larger of old and new) for 14 days. check refuses every pass of K whose login start (iat, unchanged by renewal) is before notBefore. The caller gets its own pass back re-issued with iat = notBefore, so it survives. Its linked-devices list is cleared on the device.
 Sign-out (every client part): POST signout with the pass. Written: refused:<own pid> for 14 days; the browser cookie is cleared.
 
 ## Attempt limits
