@@ -31,4 +31,4 @@ Canonical text: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/boundar
 ## Development
 - JS: `cd js && npm ci && npm test` (build + node --test; `npm run test:workerd` runs the handler under workerd).
 - Kotlin: `cd android && ./gradlew test` (JDK 21, Android SDK platform 36).
-- Swift: `swift build` / `xcodebuild test` on a Mac (no signing).
+- Swift: `swift test` on a Mac (no signing); StoreKit and Keychain tests need an app process: `cd apple/StoreKitHost && xcodebuild test -project StoreKitHost.xcodeproj -scheme StoreKitHost -destination 'platform=iOS Simulator,name=<device>' CODE_SIGNING_ALLOWED=NO` (the Keychain test runs only with a signed host and `TEST_RUNNER_LB_KEYCHAIN_TEST=1`).

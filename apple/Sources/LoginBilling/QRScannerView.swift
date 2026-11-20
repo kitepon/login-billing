@@ -1,0 +1,44 @@
+#if os(iOS)
+import SwiftUI
+import VisionKit
+
+/// Scans one QR code and hands its payload string to onPayload (once). The Mac uses short-code entry instead.
+public struct QRScannerView: UIViewControllerRepresentable {
+    public let onPayload: @MainActor (String) -> Void
+    public init(onPayload: @escaping @MainActor (String) -> Void) { self.onPayload = onPayload }
+
+    /// False on the simulator and on devices without a camera; show the short-code field then.
+    @MainActor public static var isAvailable: Bool { DataScannerViewController.isSupported && DataScannerViewController.isAvailable }
+
+    public func makeCoordinator() -> Coordinator { Coordinator(onPayload) }
+
+    public func makeUIViewController(context: Context) -> DataScannerViewController {
+        let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])], qualityLevel: .balanced, recognizesMultipleItems: false, isHighFrameRateTrackingEnabled: false, isPinchToZoomEnabled: true, isGuidanceEnabled: true, isHighlightingEnabled: true)
+        scanner.delegate = context.coordinator
+        return scanner
+    }
+
+    public func updateUIViewController(_ scanner: DataScannerViewController, context: Context) {
+        if Self.isAvailable, !scanner.isScanning { try? scanner.startScanning() }
+    }
+
+    public static func dismantleUIViewController(_ scanner: DataScannerViewController, coordinator: Coordinator) { scanner.stopScanning() }
+
+    @MainActor public final class Coordinator: NSObject, DataScannerViewControllerDelegate {
+        private let onPayload: @MainActor (String) -> Void
+        private var done = false
+        init(_ onPayload: @escaping @MainActor (String) -> Void) { self.onPayload = onPayload }
+
+        public func dataScanner(_ scanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) {
+            guard !done else { return }
+            for case .barcode(let code) in addedItems {
+                if let payload = code.payloadStringValue {
+                    done = true
+                    scanner.stopScanning()
+                    return onPayload(payload)
+                }
+            }
+        }
+    }
+}
+#endif
