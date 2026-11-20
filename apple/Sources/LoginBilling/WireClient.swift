@@ -90,11 +90,15 @@ final class WireClient: Sendable {
     func stopAllOthers() async throws -> StopAllAnswer { try await post("stop-all-others", Empty()) }
     func signout() async throws { let _: OkAnswer = try await post("signout", Empty()) }
 
+    /// True only for a URL of the base origin (scheme, host, port).
+    func isBase(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == baseURL.scheme?.lowercased() && url.host?.lowercased() == baseURL.host?.lowercased() && url.port == baseURL.port
+    }
+
     /// A request to the product's own route on the base origin, with the pass attached. Any status comes back as it is;
     /// a renewed pass is kept, and a pass the server calls dead is dropped. Another origin: bad_request, nothing sent.
     func authorized(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        guard let url = request.url, url.scheme?.lowercased() == baseURL.scheme?.lowercased(),
-              url.host?.lowercased() == baseURL.host?.lowercased(), url.port == baseURL.port else { throw LoginBillingError(code: "bad_request") }
+        guard let url = request.url, isBase(url) else { throw LoginBillingError(code: "bad_request") }
         guard let pass = passes.current() else { throw LoginBillingError(code: "pass_invalid", status: 401) }
         var r = request
         r.setValue("Bearer " + pass, forHTTPHeaderField: "Authorization")

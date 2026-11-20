@@ -105,6 +105,9 @@ class WireClient(baseUrl: String, private val timeoutMs: Int = 15_000) {
      * Any URL (the product's own routes too). With a [pass] the URL must have the base origin, else bad_request and nothing is sent.
      * Never follows a redirect: the Bearer pass must not leave for another place.
      */
+    /** True only for a URL of the base origin (the pass may go there). */
+    fun isBaseOrigin(url: String): Boolean = baseOrigin != null && originOf(url) == baseOrigin
+
     suspend fun request(url: String, method: String = "GET", body: String? = null, pass: String? = null, contentType: String = "application/json"): HttpResult {
         if (pass != null && originOf(url) != baseOrigin) throw LoginBillingException("bad_request")
         return withContext(Dispatchers.IO) {

@@ -56,6 +56,8 @@ Each flow names the function, the wire path (docs/wire-v1.md) and everything wri
    It then asks the store for each ref (flow 4); refs the store reports dead or carrying another mark are dropped. The per-K memory is updated (flow 6).
 3. If renewed > 24 h ago or the refs changed -> renewedPass (14 days from now; the login start and the kind are kept) in the Login-Billing-Pass header, or a Set-Cookie. A pass_* answer to a cookie-carried pass clears the cookie. Written: nothing.
 
+4. A product with its own HTTP client (contract 1.8) asks passHeader(url) for the Authorization value, which is given only for the base origin. After the answer it calls noteResponse(url, status, headers, errorCode?, sent?), which keeps a renewed pass or drops a dead one, only for the base origin and only while the sent pass is still the current one. Written: nothing on the server.
+
 ## 4. Asking the store (design 4.4)
 - Apple:
   - Transaction info by transactionId: learns originalTransactionId, productId, appAccountToken, revocation.

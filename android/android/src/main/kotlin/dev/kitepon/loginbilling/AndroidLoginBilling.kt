@@ -88,6 +88,11 @@ class AndroidLoginBilling(
 
     suspend fun stopAllOthers() = device.stopAllOthers()
 
+    /** For the product's own HTTP stack (contract 1.8; docs/own-http-stack.md). */
+    fun passHeader(url: String): String? = device.passHeader(url)
+    fun noteResponse(url: String, status: Int, header: (String) -> String?, errorCode: String? = null, sent: String? = null) =
+        device.noteResponse(url, status, header, errorCode, sent)
+
     /** A request to the product's own routes (base origin only) with the pass; a renewed pass is kept (contract 1.7). */
     suspend fun authorizedRequest(url: String, method: String = "GET", body: String? = null, contentType: String = "application/json") =
         device.authorizedRequest(url, method, body, contentType)

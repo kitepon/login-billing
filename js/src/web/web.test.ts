@@ -116,3 +116,23 @@ test("web client: https only, base origin only, abort, transient errors, offline
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(saved, undefined, "nothing stored after the abort");
 });
+
+test("own HTTP stack: passHeader for the base origin only; noteResponse keeps a renewal, drops a dead pass, ignores foreign and stale answers", async () => {
+  let saved: string | undefined = "P1";
+  const store: PassStore = { get: async () => saved, set: async (p) => { saved = p; }, delete: async () => { saved = undefined; } };
+  const app = createWebClient({ baseUrl: "https://api.example/auth/v1", carrier: "bearer", store });
+  assert.equal(await app.passHeader("https://api.example/items"), "Bearer P1");
+  assert.equal(await app.passHeader("https://evil.example/items"), undefined);
+  await app.noteResponse("https://evil.example/x", 200, new Headers({ "Login-Billing-Pass": "EVIL" }));
+  assert.equal(saved, "P1");
+  await app.noteResponse("https://api.example/items", 200, new Headers({ "Login-Billing-Pass": "P2" }), undefined, "Bearer P1");
+  assert.equal(saved, "P2");
+  await app.noteResponse("https://api.example/items", 200, new Headers({ "Login-Billing-Pass": "STALE" }), undefined, "Bearer P1");
+  assert.equal(saved, "P2");
+  await app.noteResponse("https://evil.example/x", 401, new Headers(), "pass_refused");
+  assert.equal(saved, "P2");
+  await app.noteResponse("https://api.example/items", 401, new Headers(), "pass_refused", "Bearer P2");
+  assert.equal(saved, undefined);
+  const browser = createWebClient({ baseUrl: "https://api.example/auth/v1" });
+  assert.equal(await browser.passHeader("https://api.example/items"), undefined, "cookie mode: the browser carries the pass");
+});

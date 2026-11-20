@@ -32,6 +32,28 @@ import Testing
         #expect(await client.pass == nil)
     }
 
+    @Test func passHeaderAndNoteResponseForTheProductsOwnStack() async throws {
+        let stub = Stub { _ in .init() }
+        let store = InMemoryPassStore()
+        try store.writeString(Account.pass, "pass-1")
+        let client = try LoginBillingClient(baseURL: stub.baseURL, store: store, configuration: stub.configuration)
+        let own = URL(string: "https://\(stub.host)/api/items")!
+        let foreign = URL(string: "https://evil.example/api/items")!
+        #expect(await client.passHeader(for: own) == "Bearer pass-1")
+        #expect(await client.passHeader(for: foreign) == nil)
+        let answer = { (url: URL, status: Int, headers: [String: String]) in HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)! }
+        await client.noteResponse(answer(foreign, 200, ["Login-Billing-Pass": "evil"]))
+        #expect(await client.pass == "pass-1")
+        await client.noteResponse(answer(own, 200, ["Login-Billing-Pass": "pass-2"]), sent: "Bearer pass-1")
+        #expect(await client.pass == "pass-2")
+        await client.noteResponse(answer(own, 200, ["Login-Billing-Pass": "stale"]), sent: "Bearer pass-1")
+        #expect(await client.pass == "pass-2")
+        await client.noteResponse(answer(foreign, 401, [:]), errorCode: "pass_refused")
+        #expect(await client.pass == "pass-2")
+        await client.noteResponse(answer(own, 401, [:]), errorCode: "pass_refused", sent: "Bearer pass-2")
+        #expect(await client.pass == nil)
+    }
+
     @Test func signinNonceNeedsNoPassAndSendsAnEmptyBody() async throws {
         let stub = serverStub()
         let (w, _) = try wire(stub, pass: nil)

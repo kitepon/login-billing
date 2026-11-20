@@ -152,6 +152,29 @@ class StoreDeviceTest : ServerTest() {
         assertEquals("PASS2", passes.get())
     }
 
+    @Test fun passHeaderOnlyForTheBaseOrigin() {
+        passes.set("PASS1")
+        assertEquals("Bearer PASS1", device.passHeader(server.url("/api/items").toString()))
+        assertNull(device.passHeader("https://evil.example/api/items"))
+        passes.delete()
+        assertNull(device.passHeader(server.url("/api/items").toString()))
+    }
+
+    @Test fun noteResponseKeepsARenewalDropsADeadPassAndIgnoresForeignOrStaleAnswers() {
+        val base = server.url("/api/items").toString()
+        passes.set("PASS1")
+        device.noteResponse("https://evil.example/x", 200, { if (it == "Login-Billing-Pass") "EVIL" else null })
+        assertEquals("PASS1", passes.get())
+        device.noteResponse(base, 200, { if (it == "Login-Billing-Pass") "PASS2" else null }, sent = "Bearer PASS1")
+        assertEquals("PASS2", passes.get())
+        device.noteResponse(base, 200, { if (it == "Login-Billing-Pass") "STALE" else null }, sent = "Bearer PASS1")
+        assertEquals("PASS2", passes.get())
+        device.noteResponse("https://evil.example/x", 401, { null }, "pass_refused")
+        assertEquals("PASS2", passes.get())
+        device.noteResponse(base, 401, { null }, "pass_refused", sent = "Bearer PASS2")
+        assertNull(passes.get())
+    }
+
     @Test fun signInWithoutOptionalFieldsOmitsThem() = runBlocking {
         server.enqueue(reply(200, signedIn))
         device.signIn(idToken = "T", nonce = "N")
