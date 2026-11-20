@@ -38,6 +38,9 @@ Pass ids carry their own proof: pid = b64url(12 random bytes + first 8 bytes of 
 Stop all others (contract 1.4; lost or stolen phone): POST stop-all-others with the store device's pass. Written: notbefore:<K> = now (seconds, the larger of old and new) for 14 days. check refuses every pass of K whose login start (iat, unchanged by renewal) is before notBefore. The caller gets its own pass back re-issued with iat = notBefore, so it survives. Its linked-devices list is cleared on the device.
 Sign-out (every client part): POST signout with the pass. Written: refused:<own pid> for 14 days; the browser cookie is cleared.
 
+## 8. Apple client local storage
+The apple part writes only Keychain items (service configurable, AfterFirstUnlockThisDeviceOnly): the pass, K, and per K the linked-device list { pid, label, date } (flow 2 step 4). StoreKit transactions are finished only after the server answered OK to their receipt; an unfinished one is sent again by refresh(). Nothing is logged.
+
 ## Attempt limits
 - Wrong takeSecret on handoff/take: counted in the slot; the 5th wrong try deletes the slot (slot_gone).
 - Wrong shortCode on handoff/approve: counted in memory per approving pass id; 5 per 5 minutes, then rate_limited.

@@ -1,0 +1,105 @@
+import Foundation
+
+public struct Receipt: Codable, Equatable, Sendable {
+    public var store = "apple"
+    public let transactionId: String
+    public init(transactionId: String) { self.transactionId = transactionId }
+}
+
+public struct Entitlement: Decodable, Equatable, Sendable {
+    public let productId: String
+    public let kind: String
+    public let store: String
+    public let expiresAt: Date?
+
+    enum CodingKeys: String, CodingKey { case productId, kind, store, expiresAt }
+
+    public init(productId: String, kind: String, store: String, expiresAt: Date? = nil) {
+        self.productId = productId; self.kind = kind; self.store = store; self.expiresAt = expiresAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        productId = try c.decode(String.self, forKey: .productId)
+        kind = try c.decode(String.self, forKey: .kind)
+        store = try c.decode(String.self, forKey: .store)
+        // The server writes toISOString() (milliseconds); accept the plain form too.
+        expiresAt = try c.decodeIfPresent(String.self, forKey: .expiresAt).flatMap { text in
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let d = f.date(from: text) { return d }
+            f.formatOptions = [.withInternetDateTime]
+            return f.date(from: text)
+        }
+    }
+}
+
+public struct Credited: Codable, Equatable, Sendable {
+    public let purchaseId: String
+    public let productId: String
+    public let quantity: Int
+}
+
+struct SigninBody: Encodable {
+    var provider = "apple"
+    let idToken: String
+    let nonce: String
+    let receipts: [Receipt]?
+    let deviceLabel: String?
+}
+struct SigninAnswer: Decodable { let pass: String; let k: String; let purchaseMark: String; let entitlements: [Entitlement]; let credited: [Credited] }
+struct ReceiptAnswer: Decodable { let pass: String; let entitlements: [Entitlement]; let credited: [Credited] }
+struct ApproveAnswer: Decodable { let slotId: String; let deviceLabel: String; let checkNumber: String }
+struct ConfirmAnswer: Decodable { let issuedPassId: String }
+struct OkAnswer: Decodable { let ok: Bool }
+struct StopAllAnswer: Decodable { let ok: Bool; let pass: String? }
+private struct ErrorBody: Decodable { let error: String }
+private struct Empty: Encodable {}
+
+/// Speaks wire v1 (docs/wire-v1.md). The pass for authenticated paths comes from the PassStore;
+/// a renewed pass in the Login-Billing-Pass header goes back into it.
+final class WireClient: Sendable {
+    static let renewedPassHeader = "Login-Billing-Pass"
+    private let baseURL: URL
+    private let session: URLSession
+    private let passes: PassStore
+
+    init(baseURL: URL, passes: PassStore, configuration: URLSessionConfiguration) {
+        self.baseURL = baseURL
+        self.passes = passes
+        self.session = URLSession(configuration: configuration)
+    }
+
+    func signin(_ body: SigninBody) async throws -> SigninAnswer { try await post("signin", body, authed: false) }
+    func receipt(_ receipts: [Receipt]) async throws -> ReceiptAnswer { try await post("receipt", ["receipts": receipts]) }
+    func approve(slotId: String) async throws -> ApproveAnswer { try await post("handoff/approve", ["slotId": slotId]) }
+    func approve(shortCode: String) async throws -> ApproveAnswer { try await post("handoff/approve", ["shortCode": shortCode]) }
+    func confirm(slotId: String) async throws -> ConfirmAnswer { try await post("handoff/confirm", ["slotId": slotId]) }
+    func refuse(passId: String) async throws { let _: OkAnswer = try await post("refuse", ["passId": passId]) }
+    func stopAllOthers() async throws -> StopAllAnswer { try await post("stop-all-others", Empty()) }
+    func signout() async throws { let _: OkAnswer = try await post("signout", Empty()) }
+
+    private func post<B: Encodable, R: Decodable>(_ path: String, _ body: B, authed: Bool = true) async throws -> R {
+        var request = URLRequest(url: baseURL.appending(path: path))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if authed {
+            guard let pass = passes.readString(Account.pass) else { throw LoginBillingError(code: "pass_invalid", status: 401) }
+            request.setValue("Bearer " + pass, forHTTPHeaderField: "Authorization")
+        }
+        request.httpBody = try JSONEncoder().encode(body)
+
+        let data: Data, response: URLResponse
+        // URLError text can carry the URL; only the code leaves this function.
+        do { (data, response) = try await session.data(for: request) } catch { throw LoginBillingError(code: "network") }
+        guard let http = response as? HTTPURLResponse else { throw LoginBillingError(code: "bad_response") }
+        guard (200..<300).contains(http.statusCode) else {
+            let code = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error ?? "internal"
+            throw LoginBillingError(code: code, status: http.statusCode)
+        }
+        if let renewed = http.value(forHTTPHeaderField: Self.renewedPassHeader), !renewed.isEmpty {
+            try passes.writeString(Account.pass, renewed)
+        }
+        do { return try JSONDecoder().decode(R.self, from: data) } catch { throw LoginBillingError(code: "bad_response", status: http.statusCode) }
+    }
+}

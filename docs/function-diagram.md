@@ -7,7 +7,7 @@ Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/librar
 |---|---|---|---|
 | server (`js/src/server`) | the product's server process (Node >= 22 or workerd) | id-token check, K, store asking, pass issue/check/renew, QR handoff, refused pass ids, per-K memory | writes anything but handoff slots and refused ids; logs anything but error codes |
 | web (`js/src/web`) | browser, or a desktop JS client | start a handoff, show QR / short code / check number, wait for the pass, send authorized requests | reads the cookie pass (it is HttpOnly) |
-| apple (`apple/`) | iPhone / iPad / Mac app | Sign in with Apple, StoreKit 2 purchase with the mark, receipt, Keychain pass, QR scan or short code, approve, linked devices, stop | offers any other sign-in |
+| apple (`apple/`) | iPhone / iPad / Mac app | Sign in with Apple, StoreKit 2 purchase with the mark, receipt, Keychain pass, QR scan or short code, approve, linked devices, stop | offers any other sign-in; logs or puts into an error anything but a wire code |
 | android core (`android/core`) | JVM (Android and Linux Kotlin clients) | wire client (HttpURLConnection), pass store and linked devices store interfaces, store device (sign-in, receipts, approve, stop), other device (start, wait, authorized request), QR / short code parsing | uses Android APIs; logs or puts a token, pass, subject, e-mail, name or purchase token into an error |
 | android (`android/android`) | Android app | Google sign-in (Credential Manager), Play Billing with the mark, Keystore-backed pass store, linked devices in app storage, QR scanner, facade | offers any other sign-in; acknowledges or consumes a purchase (the server does) |
 | product (not in the library) | - | what is sold, prices, screens and wording, content under K, readiness checks, its own routes, the storage adapter, the credit callback for consumables | - |
@@ -48,10 +48,23 @@ Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/librar
 ## Configuration
 signIn audiences (Apple bundle ids, Google client ids); stores (Apple bundleId, appAppleId, issuerId, keyId, private key; Google packageName, service account); products [{productId, store, kind}]; kKey; passKeys {current, previous?} with key ids; exemptK[] and exempt productIds (default: every subscription and one_time product); billing "store" or "off"; durations (pass 14 d, renew 24 h, store answer 10 min, handoff 5 min); storage; credit callback (consumables only); cookie {name, path "/" by default}, allowed origins; fetch (injectable for tests).
 
+## Apple modules (`apple/Sources/LoginBilling`)
+| File | Public API | Depends on |
+|---|---|---|
+| LoginBillingError.swift | `LoginBillingError(code, status)`: the wire code and HTTP status (status 0 = raised on the device: `network`, `bad_response`, `bad_request`, `not_signed_in`, `signin_cancelled`, `signin_failed`, `product_unknown`, `purchase_unverified`; `keychain` carries the OSStatus). Its text is the code. | - |
+| PassStore.swift | `PassStore` (read/write/delete by account), `KeychainPassStore(service:accessGroup:)` (generic password, AfterFirstUnlockThisDeviceOnly), `InMemoryPassStore`, `LinkedDevice {passId, deviceLabel, date}` | Security |
+| WireClient.swift (internal) | POST signin, receipt, handoff/approve, handoff/confirm, refuse, stop-all-others, signout; Bearer pass from the store; renewed pass from `Login-Billing-Pass` is stored; `{error}` bodies become `LoginBillingError` | PassStore, URLSession |
+| AppleSignIn.swift | `AppleSignIn.authorize(anchor:)` -> (idToken, raw nonce): ASAuthorizationAppleIDRequest, no scopes, nonce = SHA256 hex of a random raw nonce | AuthenticationServices, CryptoKit |
+| Purchases.swift (internal) | pending receipts (currentEntitlements + unfinished), buy with `appAccountToken` = K, finish | StoreKit |
+| StoreKitHost/ (tests only) | empty host app + StoreKit tests with `LoginBilling.storekit` (monthly, unlock): SKTestSession needs an app process | StoreKitTest |
+| QRScannerView.swift (iOS) | `QRScannerView(onPayload:)`: SwiftUI view, VisionKit, QR only | VisionKit |
+| LoginBillingClient.swift | the actor `LoginBillingClient(baseURL:store:configuration:)`: functions of the next table; `parseHandoffInput` | all above |
+
 ## Client functions (contract section 3)
 | Part | Functions |
 |---|---|
 | apple, android | signIn(), pass, entitlements, purchase(productId), refresh(), approveQr(payload or shortCode, confirm), linkedDevices(), stop(passId), stopAllOthers(), signOut() |
+| apple (Swift) | `signIn(anchor:deviceLabel:)` (also `signIn(idToken:nonce:receipts:deviceLabel:)` for after the UI), `pass`, `k`, `entitlements`, `credited`, `purchase(_:) -> PurchaseResult`, `refresh()`, `approveQr(_:confirm:) -> LinkedDevice?`, `linkedDevices()`, `stop(passId:)`, `stopAllOthers()`, `signOut()` |
 | web | createWebClient({ baseUrl, carrier: "cookie" (browser) or "bearer" (desktop, with the product's PassStore) }): startLogin(deviceLabel) -> { qrPayload, shortCode, checkNumber, expiresAt }, waitForPass(signal?), pass(), authorizedRequest(input, init), signOut(); qrSvg(payload) renders the QR (qrcode-generator, MIT); slotIdFromQr(payload) |
 
 ## Android part (package `dev.kitepon.loginbilling`)
