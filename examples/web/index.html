@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>login-billing example</title>
+<script type="importmap">{ "imports": { "qrcode-generator": "/qrcode.mjs" } }</script>
+<style>body{font:16px system-ui;margin:2rem;max-width:32rem} code{font-size:1.4rem;letter-spacing:.1em} #qr svg{width:14rem;height:14rem}</style>
+<h1>Log in with your phone</h1>
+<p id="state">Starting…</p>
+<div id="qr"></div>
+<p>Or type this code in the app: <code id="code"></code></p>
+<p>Check that the app shows the number <code id="check"></code>.</p>
+<p><button id="me" hidden>Who am I?</button> <button id="out" hidden>Sign out</button></p>
+<pre id="out-text"></pre>
+<script type="module">
+import { createWebClient, qrSvg } from "/web.js";
+const $ = (id) => document.getElementById(id);
+const web = createWebClient({ baseUrl: location.origin + "/auth/v1" });
+async function login() {
+  const s = await web.startLogin(navigator.userAgent.includes("Windows") ? "Windows browser" : "Browser");
+  $("qr").innerHTML = qrSvg(s.qrPayload);
+  $("code").textContent = s.shortCode;
+  $("check").textContent = s.checkNumber;
+  $("state").textContent = "Waiting for your phone…";
+  try {
+    await web.waitForPass();
+    $("state").textContent = "Logged in.";
+    $("me").hidden = $("out").hidden = false;
+  } catch (e) {
+    $("state").textContent = e.code === "slot_gone" ? "The code expired. Starting again…" : "Error: " + e.code;
+    setTimeout(login, 1500);
+  }
+}
+$("me").onclick = async () => { $("out-text").textContent = await (await web.authorizedRequest("/api/me")).text(); };
+$("out").onclick = async () => { await web.signOut(); location.reload(); };
+login();
+</script>
+</html>

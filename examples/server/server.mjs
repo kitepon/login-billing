@@ -6,7 +6,10 @@ import { randomBytes } from "node:crypto";
 import { createLoginBilling, createHandler, MemoryStorage, LoginBillingError } from "../../js/dist/server/index.js";
 
 const origin = process.env.ORIGIN ?? "http://localhost:8787";
+// DEMO_PHONE=1: the server trusts a key it makes itself and prints a phone pass, so examples/device/approve.mjs can play the phone.
+const demo = process.env.DEMO_PHONE === "1" ? await demoIdentity() : undefined;
 const lb = createLoginBilling({
+  ...(demo ? { fetch: demo.fetch } : {}),
   signIn: { apple: (process.env.APPLE_BUNDLE_IDS ?? "dev.example.app").split(","), google: (process.env.GOOGLE_CLIENT_IDS ?? "").split(",").filter(Boolean) },
   products: [{ productId: "monthly", store: "apple", kind: "subscription" }],
   kKey: randomBytes(32),
@@ -14,6 +17,22 @@ const lb = createLoginBilling({
   billing: "off",
   storage: new MemoryStorage(),
 });
+if (demo) console.log("demo phone pass: " + (await lb.signIn({ provider: "apple", idToken: await demo.token("dev.example.app"), deviceLabel: "Demo phone" })).pass);
+
+async function demoIdentity() {
+  const { generateKeyPairSync, createSign } = await import("node:crypto");
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwk = { ...publicKey.export({ format: "jwk" }), kid: "demo", alg: "RS256" };
+  const b64 = (v) => Buffer.from(JSON.stringify(v)).toString("base64url");
+  return {
+    fetch: async (url, init) => String(url).startsWith("https://appleid.apple.com/auth/keys") ? Response.json({ keys: [jwk] }) : fetch(url, init),
+    token: async (aud) => {
+      const input = b64({ alg: "RS256", kid: "demo" }) + "." + b64({ iss: "https://appleid.apple.com", aud, sub: "demo-subject", exp: Math.floor(Date.now() / 1000) + 600 });
+      return input + "." + createSign("RSA-SHA256").update(input).sign(privateKey).toString("base64url");
+    },
+  };
+}
+
 const lbHttp = createHandler(lb, { prefix: "/auth/v1", origins: [origin], cookie: { secure: origin.startsWith("https:") } });
 
 async function toRequest(req) {
@@ -50,6 +69,11 @@ createServer(async (req, res) => {
     const { readFile } = await import("node:fs/promises");
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     return res.end(await readFile(new URL("../web/index.html", import.meta.url)));
+  }
+  if (url.pathname === "/qrcode.mjs") {
+    const { readFile } = await import("node:fs/promises");
+    res.writeHead(200, { "content-type": "text/javascript" });
+    return res.end(await readFile(new URL("../../js/node_modules/qrcode-generator/dist/qrcode.mjs", import.meta.url)));
   }
   if (url.pathname === "/web.js") {
     const { readFile } = await import("node:fs/promises");
