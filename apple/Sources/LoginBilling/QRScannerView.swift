@@ -32,7 +32,8 @@ public struct QRScannerView: UIViewControllerRepresentable {
         public func dataScanner(_ scanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) {
             guard !done else { return }
             for case .barcode(let code) in addedItems {
-                if let payload = code.payloadStringValue {
+                // Other QR codes in view are ignored and the scan goes on.
+                if let payload = code.payloadStringValue, payload.hasPrefix("lbq1:") {
                     done = true
                     scanner.stopScanning()
                     return onPayload(payload)

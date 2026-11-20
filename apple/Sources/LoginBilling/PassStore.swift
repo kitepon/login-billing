@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-/// Protected storage by account name: the pass, K and the linked-device list.
+/// Protected storage by account name: the pass, K, the purchase mark and the linked-device list.
 public protocol PassStore: Sendable {
     func read(_ account: String) throws -> Data?
     func write(_ account: String, _ data: Data) throws
@@ -11,6 +11,7 @@ public protocol PassStore: Sendable {
 enum Account {
     static let pass = "pass"
     static let k = "k"
+    static let purchaseMark = "purchaseMark"
     static func devices(_ k: String) -> String { "devices:" + k }
 }
 
@@ -19,6 +20,26 @@ extension PassStore {
         (try? read(account)).flatMap { String(data: $0, encoding: .utf8) }
     }
     func writeString(_ account: String, _ value: String) throws { try write(account, Data(value.utf8)) }
+    /// Like readString, but a read error is thrown, not read as "nothing stored".
+    func readStringOrThrow(_ account: String) throws -> String? {
+        try read(account).flatMap { String(data: $0, encoding: .utf8) }
+    }
+}
+
+/// Every write of the pass goes through here under one lock, so an answer that arrives late cannot put back an older pass.
+final class PassSlot: Sendable {
+    private let store: PassStore
+    private let lock = NSLock()
+    init(_ store: PassStore) { self.store = store }
+
+    func current() -> String? { lock.withLock { store.readString(Account.pass) } }
+    func set(_ pass: String) throws { try lock.withLock { try store.writeString(Account.pass, pass) } }
+    func delete() throws { try lock.withLock { try store.delete(Account.pass) } }
+    /// A renewed pass replaces only the pass the request was sent with: if stopAllOthers or signIn wrote another one, or signOut removed it, the late answer is dropped.
+    /// A failed write is ignored: the pass in the store is still valid.
+    func renew(_ pass: String, ifCurrent sent: String) {
+        lock.withLock { if store.readString(Account.pass) == sent { try? store.writeString(Account.pass, pass) } }
+    }
 }
 
 public final class InMemoryPassStore: PassStore, @unchecked Sendable {
@@ -104,14 +125,15 @@ struct LinkedDevices {
     private static var decoder: JSONDecoder { let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601; return d }
     private static var encoder: JSONEncoder { let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601; return e }
 
-    func list() -> [LinkedDevice] {
-        guard let data = try? store.read(Account.devices(k)) else { return [] }
-        return (try? Self.decoder.decode([LinkedDevice].self, from: data)) ?? []
+    /// A read or decode error is thrown: add and remove must never save over a list they could not read.
+    func list() throws -> [LinkedDevice] {
+        guard let data = try store.read(Account.devices(k)) else { return [] }
+        return try Self.decoder.decode([LinkedDevice].self, from: data)
     }
     private func save(_ devices: [LinkedDevice]) throws {
         try store.write(Account.devices(k), Self.encoder.encode(devices))
     }
-    func add(_ device: LinkedDevice) throws { try save(list().filter { $0.passId != device.passId } + [device]) }
+    func add(_ device: LinkedDevice) throws { try save(try list().filter { $0.passId != device.passId } + [device]) }
     func clear() throws { try store.delete(Account.devices(k)) }
-    func remove(passId: String) throws { try save(list().filter { $0.passId != passId }) }
+    func remove(passId: String) throws { try save(try list().filter { $0.passId != passId }) }
 }
