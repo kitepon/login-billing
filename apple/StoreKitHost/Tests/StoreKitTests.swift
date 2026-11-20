@@ -14,7 +14,7 @@ import Testing
     }
 
     @MainActor func waitForActive() async {
-        for _ in 0..<150 where UIApplication.shared.applicationState != .active { try? await Task.sleep(for: .milliseconds(200)) }
+        for _ in 0..<40 where UIApplication.shared.applicationState != .active { try? await Task.sleep(for: .milliseconds(200)) }
     }
 
     /// A fresh session. Purchases wait for an active scene (the app is still starting when the first test runs), and StoreKit takes a moment to show cleared transactions.
@@ -59,7 +59,7 @@ import Testing
         #expect(try await client.purchase("unlock") == .purchased)
 
         let t = try #require(await current().first { $0.productID == "unlock" })
-        #expect(t.appAccountToken == UUID(uuidString: testK))
+        #expect(t.appAccountToken == UUID(uuidString: testMark))
         let sent = try #require(stub.seen.last)
         #expect(sent.path == "receipt")
         #expect((sent.json["receipts"] as? [[String: String]]) == [["store": "apple", "transactionId": String(t.id)]])
@@ -91,6 +91,7 @@ import Testing
         let session = try await session()
         defer { withExtendedLifetime(session) {} }
         try await session.buyProduct(identifier: "monthly")
+        try await settles { await current().contains { $0.productID == "monthly" } }
         let stub = serverStub()
         let client = try await signedInClient(stub)
 
@@ -117,8 +118,95 @@ import Testing
 
     @Test func purchaseNeedsSignIn() async throws {
         let stub = serverStub()
-        let client = LoginBillingClient(baseURL: stub.baseURL, store: InMemoryPassStore(), configuration: stub.configuration)
+        let client = try LoginBillingClient(baseURL: stub.baseURL, store: InMemoryPassStore(), configuration: stub.configuration)
         await #expect(throws: LoginBillingError(code: "not_signed_in")) { try await client.purchase("unlock") }
+    }
+
+    @Test func unknownProductIsACode() async throws {
+        let session = try await session()
+        defer { withExtendedLifetime(session) {} }
+        let client = try await signedInClient(serverStub())
+        await #expect(throws: LoginBillingError(code: "product_unknown")) { try await client.purchase("nothing") }
+    }
+
+    func receiptCalls(_ stub: Stub, with id: String) -> Int {
+        stub.seen.filter { $0.path == "receipt" && receiptIds($0).contains(id) }.count
+    }
+
+    /// A consumable is finished only on "attached"; store_unreachable stays and goes again.
+    @Test func aConsumableIsFinishedOnlyWhenAttached() async throws {
+        let session = try await session()
+        defer { withExtendedLifetime(session) {} }
+        let result = Locked("store_unreachable")
+        let stub = serverStub { $0.path == "receipt" ? .init(body: receiptJSON(results: resultsJSON($0, result.value))) : nil }
+        let client = try await signedInClient(stub)
+
+        #expect(try await client.purchase("coins") == .purchased)
+        let t = try #require(await unfinished().first { $0.productID == "coins" })
+        #expect(receiptCalls(stub, with: String(t.id)) == 1)
+
+        result.value = "attached"
+        try await client.refresh()
+        #expect(receiptCalls(stub, with: String(t.id)) == 2)
+        try await settles { await unfinished().isEmpty }
+    }
+
+    /// other_account stays unfinished and is not sent again in this run.
+    @Test func anOtherAccountConsumableStaysAndIsNotSentAgain() async throws {
+        let session = try await session()
+        defer { withExtendedLifetime(session) {} }
+        let stub = serverStub { $0.path == "receipt" ? .init(body: receiptJSON(results: resultsJSON($0, "other_account"))) : nil }
+        let client = try await signedInClient(stub)
+
+        _ = try await client.purchase("coins")
+        let t = try #require(await unfinished().first { $0.productID == "coins" })
+        try await client.refresh()
+        try await client.refresh()
+        #expect(receiptCalls(stub, with: String(t.id)) == 1)
+        #expect(await unfinished().contains { $0.id == t.id })
+    }
+
+    /// A purchase made outside purchase() arrives through Transaction.updates, once, however often start() runs.
+    @Test func startSendsAPurchaseMadeOutsideTheLibrary() async throws {
+        let session = try await session()
+        defer { withExtendedLifetime(session) {} }
+        let stub = serverStub()
+        let client = try await signedInClient(stub)
+        try await client.start()
+        try await client.start()
+
+        try await session.buyProduct(identifier: "unlock")
+        let t = try #require(await current().first { $0.productID == "unlock" })
+        try await settles { receiptCalls(stub, with: String(t.id)) >= 1 }
+        try await settles { await unfinished().isEmpty }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(receiptCalls(stub, with: String(t.id)) == 1)
+    }
+
+    /// Ask to Buy: purchase() answers pending, the approval later arrives through the listener.
+    @Test func aPendingPurchaseThatCompletesLaterArrivesThroughTheListener() async throws {
+        let session = try await session()
+        defer { withExtendedLifetime(session) {} }
+        session.askToBuyEnabled = true
+        let stub = serverStub()
+        let client = try await signedInClient(stub)
+        try await client.start()
+
+        #expect(try await client.purchase("unlock") == .pending)
+        let waiting = try #require(session.allTransactions().first { $0.pendingAskToBuyConfirmation })
+        try await session.approveAskToBuyTransaction(identifier: waiting.identifier)
+
+        let t = try #require(await settledTransaction("unlock"))
+        try await settles { receiptCalls(stub, with: String(t.id)) >= 1 }
+        try await settles { await unfinished().isEmpty }
+    }
+
+    func settledTransaction(_ productId: String) async -> Transaction? {
+        for _ in 0..<50 {
+            if let t = await current().first(where: { $0.productID == productId }) { return t }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return nil
     }
 }
 

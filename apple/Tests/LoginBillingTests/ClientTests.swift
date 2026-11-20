@@ -11,6 +11,8 @@ import Testing
         let client = try await signedInClient(stub, store: store)
         #expect(await client.pass == "pass-1")
         #expect(await client.k == testK)
+        #expect(await client.purchaseMark == testMark)
+        #expect(store.readString(Account.purchaseMark) == testMark)
         #expect(await client.entitlements.map(\.productId) == ["monthly"])
         #expect(await client.credited.first?.quantity == 3)
         #expect(store.readString(Account.pass) == "pass-1")
@@ -18,8 +20,8 @@ import Testing
 
     @Test func signInErrorCarriesOnlyTheCode() async throws {
         let stub = Stub { _ in .init(status: 401, body: #"{"error":"signin_invalid"}"#) }
-        let client = LoginBillingClient(baseURL: stub.baseURL, store: InMemoryPassStore(), configuration: stub.configuration)
-        let error = await #expect(throws: LoginBillingError.self) { try await client.signIn(idToken: "secret-token", nonce: "n", receipts: []) }
+        let client = try LoginBillingClient(baseURL: stub.baseURL, store: InMemoryPassStore(), configuration: stub.configuration)
+        let error = await #expect(throws: LoginBillingError.self) { try await client.signIn(idToken: "secret-token", nonce: "n") }
         #expect(error?.localizedDescription == "signin_invalid")
         #expect(!"\(String(reflecting: error))".contains("secret-token"))
     }
@@ -27,7 +29,7 @@ import Testing
     @Test func receiptAnswerReplacesPassAndEntitlements() async throws {
         let stub = serverStub()
         let client = try await signedInClient(stub)
-        try await client.send([PendingReceipt(finished: Receipt(transactionId: "5"))])
+        try await client.send(pendingReceipts(["5"], finished: Locked([])))
         #expect(await client.pass == "pass-2")
         #expect(await client.entitlements.map(\.productId) == ["unlock"])
         #expect(stub.seen.last?.authorization == "Bearer pass-1")
@@ -39,12 +41,13 @@ import Testing
         ("abcd-efgh", .code("ABCDEFGH")),
         (" a b c d - 1 2 3 4 ", .code("ABCD1234")),
         ("ABCD1234", .code("ABCD1234")),
+        ("abil-o123", .code("AB110123")),
     ])
     func parsesQrAndShortCode(input: String, expected: LoginBillingClient.HandoffTarget) throws {
         #expect(try LoginBillingClient.parseHandoffInput(input) == expected)
     }
 
-    @Test(arguments: ["", "lbq1:short", "lbq1:" + "!" + String(repeating: "a", count: 21), "ABCD-123", "ABCD-12345", "ABCD-12U4", "ABCD-12\u{00e9}4"])
+    @Test(arguments: ["", "lbq1:short", "lbq1:" + "!" + String(repeating: "a", count: 21), "ABCD-123", "ABCD-12345", "ABCD-12U4", "ABCDEFGU", "ABCD-12\u{00e9}4"])
     func rejectsBadInput(input: String) {
         #expect(throws: LoginBillingError(code: "bad_request")) { try LoginBillingClient.parseHandoffInput(input) }
     }
@@ -54,7 +57,7 @@ import Testing
         let client = try await signedInClient(stub)
         let device = try await client.approveQr("lbq1:" + slot) { label, number in label == "Windows PC" && number == "42" }
         #expect(device?.passId == "pid-new" && device?.deviceLabel == "Windows PC")
-        #expect(await client.linkedDevices().map(\.passId) == ["pid-new"])
+        #expect(try await client.linkedDevices().map(\.passId) == ["pid-new"])
         #expect(stub.seen.map(\.path) == ["signin", "handoff/approve", "handoff/confirm"])
         #expect(stub.seen[2].json as? [String: String] == ["slotId": slot])
     }
@@ -71,7 +74,7 @@ import Testing
         let client = try await signedInClient(stub)
         let device = try await client.approveQr("lbq1:" + slot) { _, _ in false }
         #expect(device == nil)
-        #expect(await client.linkedDevices().isEmpty)
+        #expect(try await client.linkedDevices().isEmpty)
         #expect(stub.seen.map(\.path) == ["signin", "handoff/approve"])
     }
 
@@ -87,7 +90,7 @@ import Testing
         let client = try await signedInClient(stub)
         _ = try await client.approveQr("lbq1:" + slot) { _, _ in true }
         try await client.stop(passId: "pid-new")
-        #expect(await client.linkedDevices().isEmpty)
+        #expect(try await client.linkedDevices().isEmpty)
         #expect(stub.seen.last?.path == "refuse" && stub.seen.last?.json as? [String: String] == ["passId": "pid-new"])
     }
 
@@ -96,28 +99,43 @@ import Testing
         let client = try await signedInClient(stub)
         _ = try await client.approveQr("lbq1:" + slot) { _, _ in true }
         await #expect(throws: LoginBillingError.self) { try await client.stop(passId: "pid-new") }
-        #expect(await client.linkedDevices().count == 1)
+        #expect(try await client.linkedDevices().count == 1)
     }
 
     @Test func stopAllOthersReplacesPassAndEmptiesTheList() async throws {
         let stub = serverStub { $0.path == "stop-all-others" ? .init(body: #"{"ok":true,"pass":"pass-3"}"#) : nil }
         let client = try await signedInClient(stub)
         _ = try await client.approveQr("lbq1:" + slot) { _, _ in true }
-        #expect(await client.linkedDevices().count == 1)
+        #expect(try await client.linkedDevices().count == 1)
         try await client.stopAllOthers()
         #expect(stub.seen.last?.path == "stop-all-others" && stub.seen.last?.authorization == "Bearer pass-1")
         #expect(await client.pass == "pass-3")
-        #expect(await client.linkedDevices().isEmpty)
+        #expect(try await client.linkedDevices().isEmpty)
     }
 
-    @Test func signOutDeletesThePass() async throws {
+    @Test func signOutRemovesEverythingOfTheAccount() async throws {
         let stub = serverStub()
         let store = InMemoryPassStore()
         let client = try await signedInClient(stub, store: store)
+        _ = try await client.approveQr("lbq1:" + slot) { _, _ in true }
+        #expect(try store.read(Account.devices(testK)) != nil)
         try await client.signOut()
         #expect(stub.seen.last?.path == "signout")
-        #expect(await client.pass == nil && store.readString(Account.pass) == nil && store.readString(Account.k) == nil)
+        for account in [Account.pass, Account.k, Account.purchaseMark, Account.devices(testK)] { #expect(try store.read(account) == nil) }
+        #expect(await client.pass == nil)
+        #expect(await client.k == nil)
+        #expect(await client.purchaseMark == nil)
+        #expect(try await client.linkedDevices().isEmpty)
         #expect(await client.entitlements.isEmpty)
+    }
+
+    @Test func signOutThatDidNotReachTheServerKeepsEverything() async throws {
+        let store = InMemoryPassStore()
+        let down = serverStub { $0.path == "signout" ? .init(status: 503, body: #"{"error":"internal"}"#) : nil }
+        let client = try await signedInClient(down, store: store)
+        _ = try await client.approveQr("lbq1:" + slot) { _, _ in true }
+        await #expect(throws: LoginBillingError(code: "internal", status: 503)) { try await client.signOut() }
+        for account in [Account.pass, Account.k, Account.purchaseMark, Account.devices(testK)] { #expect(try store.read(account) != nil) }
     }
 
     @Test func signOutWithARefusedPassStillDeletesButNetworkFailureKeeps() async throws {
@@ -130,25 +148,189 @@ import Testing
         let c2 = try await signedInClient(down)
         await #expect(throws: LoginBillingError(code: "network")) { try await c2.signOut() }
         #expect(await c2.pass == "pass-1")
+        #expect(await c2.k == testK)
     }
 
     @Test func linkedDevicesAreKeptPerK() throws {
         let store = InMemoryPassStore()
         let a = LinkedDevices(store: store, k: "a"), b = LinkedDevices(store: store, k: "b")
         try a.add(LinkedDevice(passId: "1", deviceLabel: "x", date: Date(timeIntervalSince1970: 0)))
-        #expect(a.list().count == 1 && b.list().isEmpty)
+        #expect(try a.list().count == 1 && b.list().isEmpty)
     }
 
-    @Test @MainActor func appleRequestHasNoScopesAndHashedNonce() {
-        let request = AppleSignIn.makeRequest(rawNonce: "abc")
+    @Test @MainActor func appleRequestHasNoScopesAndTheHashedNonce() {
+        let request = AppleSignIn.makeRequest(nonce: "abc")
         #expect(request.requestedScopes?.isEmpty ?? true)
         #expect(request.nonce == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-        let a = AppleNonce.random(), b = AppleNonce.random()
-        #expect(a.count == 64 && a != b)
     }
-}
 
-extension PendingReceipt {
-    /// A receipt with nothing to finish, for the wire path of send().
-    init(finished receipt: Receipt) { self.init(receipt: receipt, finish: {}) }
+    @Test func signInAsksTheServerNonceFirstAndSendsItUnchanged() async throws {
+        let stub = serverStub()
+        let client = try LoginBillingClient(baseURL: stub.baseURL, store: InMemoryPassStore(), configuration: stub.configuration)
+        let given = Locked<String?>(nil)
+        try await client.signIn(authorize: { nonce in given.value = nonce; return "id-token" }, receipts: { [] })
+        #expect(stub.seen.map(\.path) == ["signin/nonce", "signin"])
+        #expect(stub.seen[0].authorization == nil)
+        #expect(given.value == "server-nonce")
+        #expect(stub.seen[1].json["nonce"] as? String == "server-nonce" && stub.seen[1].json["idToken"] as? String == "id-token")
+        #expect(stub.seen[1].json["receipts"] == nil)
+    }
+
+    @Test func signInWithoutANonceNeverAsksApple() async throws {
+        let stub = serverStub { $0.path == "signin/nonce" ? .init(status: 429, body: #"{"error":"rate_limited"}"#) : nil }
+        let client = try LoginBillingClient(baseURL: stub.baseURL, store: InMemoryPassStore(), configuration: stub.configuration)
+        let asked = Locked(false)
+        await #expect(throws: LoginBillingError(code: "rate_limited", status: 429)) {
+            try await client.signIn(authorize: { _ in asked.value = true; return "t" }, receipts: { [] })
+        }
+        #expect(!asked.value && stub.seen.map(\.path) == ["signin/nonce"])
+    }
+
+    // MARK: receiptResults
+
+    func resultsByName(_ seen: Stub.Seen) -> String {
+        let table = ["a": "attached", "o": "other_account", "i": "invalid", "u": "store_unreachable"]
+        return resultsJSON(receiptIds(seen).map { table[$0] ?? "attached" })
+    }
+
+    @Test func aTransactionIsFinishedOnlyWhenAttachedAndOnlyUnreachableOnesAreSentAgain() async throws {
+        let stub = serverStub { $0.path == "receipt" ? .init(body: receiptJSON(results: self.resultsByName($0))) : nil }
+        let client = try await signedInClient(stub)
+        let finished = Locked<[String]>([])
+        let all = pendingReceipts(["a", "o", "i", "u"], finished: finished)
+
+        try await client.send(all)
+        #expect(finished.value == ["a"])
+        #expect(receiptIds(stub.seen.last!) == ["a", "o", "i", "u"])
+
+        try await client.send(all)
+        // a (a subscription stays in currentEntitlements) and u go again; other_account and invalid do not.
+        #expect(receiptIds(stub.seen.last!) == ["a", "u"])
+        #expect(finished.value == ["a", "a"])
+    }
+
+    @Test func signInFinishesOnlyAttachedAndSendsTheRestInChunks() async throws {
+        let stub = serverStub { seen in
+            guard seen.path == "signin" else { return nil }
+            var results = Array(repeating: "attached", count: receiptIds(seen).count)
+            results[1] = "invalid"
+            return .init(body: signinJSON(results: resultsJSON(results)))
+        }
+        let client = try LoginBillingClient(baseURL: stub.baseURL, store: InMemoryPassStore(), configuration: stub.configuration)
+        let finished = Locked<[String]>([])
+        let ids = (0..<45).map { "t\($0)" }
+        try await client.signIn(idToken: "id-token", nonce: "n", pending: pendingReceipts(ids, finished: finished))
+        #expect(stub.seen.map(\.path) == ["signin", "receipt", "receipt"])
+        #expect(stub.seen.map { receiptIds($0).count } == [20, 20, 5])
+        #expect(finished.value.count == 44 && !finished.value.contains("t1"))
+    }
+
+    @Test func refreshSendsAtMostTwentyPerCall() async throws {
+        let stub = serverStub()
+        let client = try await signedInClient(stub)
+        let finished = Locked<[String]>([])
+        try await client.send(pendingReceipts((0..<41).map { "t\($0)" }, finished: finished))
+        #expect(stub.seen.dropFirst().map { receiptIds($0).count } == [20, 20, 1])
+        #expect(finished.value.count == 41)
+    }
+
+    @Test func aReceiptCallWithNothingToSendStillRenews() async throws {
+        let stub = serverStub()
+        let client = try await signedInClient(stub)
+        try await client.send([])
+        #expect(stub.seen.last?.path == "receipt" && receiptIds(stub.seen.last!).isEmpty)
+        #expect(await client.pass == "pass-2")
+    }
+
+    // MARK: purchase, start, base URL
+
+    @Test func purchaseNeedsAPassAndAMark() async throws {
+        let stub = serverStub()
+        let signedOut = try LoginBillingClient(baseURL: stub.baseURL, store: InMemoryPassStore(), configuration: stub.configuration)
+        await #expect(throws: LoginBillingError(code: "not_signed_in")) { try await signedOut.purchase("unlock") }
+
+        let markOnly = InMemoryPassStore()
+        try markOnly.writeString(Account.purchaseMark, testMark)
+        let c1 = try LoginBillingClient(baseURL: stub.baseURL, store: markOnly, configuration: stub.configuration)
+        await #expect(throws: LoginBillingError(code: "not_signed_in")) { try await c1.purchase("unlock") }
+
+        let passOnly = InMemoryPassStore()
+        try passOnly.writeString(Account.pass, "pass-1")
+        try passOnly.writeString(Account.k, testK)
+        let c2 = try LoginBillingClient(baseURL: stub.baseURL, store: passOnly, configuration: stub.configuration)
+        await #expect(throws: LoginBillingError(code: "not_signed_in")) { try await c2.purchase("unlock") }
+        #expect(stub.seen.isEmpty)
+    }
+
+    @Test(arguments: ["http://example.com/auth", "http://localhost.example.com/auth", "ftp://localhost/auth", "example.com/auth", "https:///auth"])
+    func refusesABaseThatIsNotHttps(_ base: String) {
+        #expect(throws: LoginBillingError(code: "bad_base_url")) { _ = try LoginBillingClient(baseURL: URL(string: base)!, store: InMemoryPassStore()) }
+    }
+
+    @Test(arguments: ["https://example.com/auth", "HTTPS://example.com", "http://localhost:3000/auth", "http://127.0.0.1/auth", "http://[::1]:8080/auth"])
+    func acceptsHttpsAndLocalHttp(_ base: String) throws {
+        _ = try LoginBillingClient(baseURL: URL(string: base)!, store: InMemoryPassStore())
+    }
+
+    // MARK: pass writes and linked devices
+
+    @Test func aLateRenewedPassDoesNotReplaceANewerOne() async throws {
+        let store = InMemoryPassStore()
+        let stub = serverStub { seen in
+            guard seen.path == "handoff/confirm" else { return nil }
+            try? store.writeString(Account.pass, "pass-newer") // stopAllOthers or signIn wrote it while this answer was on its way
+            return .init(headers: ["Login-Billing-Pass": "pass-stale"], body: #"{"issuedPassId":"pid-new"}"#)
+        }
+        let client = try await signedInClient(stub, store: store)
+        _ = try await client.approveQr("lbq1:" + slot) { _, _ in true }
+        #expect(await client.pass == "pass-newer")
+    }
+
+    @Test func aLateRenewedPassDoesNotComeBackAfterSignOut() async throws {
+        let store = InMemoryPassStore()
+        let stub = serverStub { seen in
+            guard seen.path == "handoff/confirm" else { return nil }
+            try? store.delete(Account.pass) // signOut ran while this answer was on its way
+            return .init(headers: ["Login-Billing-Pass": "pass-stale"], body: #"{"issuedPassId":"pid-new"}"#)
+        }
+        let client = try await signedInClient(stub, store: store)
+        _ = try await client.approveQr("lbq1:" + slot) { _, _ in true }
+        #expect(await client.pass == nil)
+    }
+
+    @Test func approveQrRecordsTheDeviceEvenWhenTheRenewedPassCannotBeWritten() async throws {
+        let store = FlakyStore()
+        let stub = serverStub { $0.path == "handoff/confirm" ? .init(headers: ["Login-Billing-Pass": "pass-renewed"], body: #"{"issuedPassId":"pid-new"}"#) : nil }
+        let client = try await signedInClient(stub, store: store)
+        store.failWrites.value = [Account.pass]
+        let device = try await client.approveQr("lbq1:" + slot) { _, _ in true }
+        #expect(device?.passId == "pid-new")
+        #expect(try await client.linkedDevices().map(\.passId) == ["pid-new"])
+        #expect(await client.pass == "pass-1")
+    }
+
+    @Test func aReadErrorOfTheDeviceListIsReportedAndNeverOverwritesIt() async throws {
+        let store = FlakyStore()
+        let stub = serverStub { $0.path == "handoff/confirm" ? .init(body: #"{"issuedPassId":"pid-2"}"#) : nil }
+        let client = try await signedInClient(stub, store: store)
+        try LinkedDevices(store: store, k: testK).add(LinkedDevice(passId: "pid-1", deviceLabel: "Mac", date: Date(timeIntervalSince1970: 0)))
+        let before = try #require(try store.inner.read(Account.devices(testK)))
+
+        store.failReads.value = [Account.devices(testK)]
+        await #expect(throws: LoginBillingError.self) { try await client.linkedDevices() }
+        await #expect(throws: LoginBillingError.self) { try await client.approveQr("lbq1:" + slot) { _, _ in true } }
+        await #expect(throws: LoginBillingError.self) { try await client.stop(passId: "pid-1") }
+        #expect(try store.inner.read(Account.devices(testK)) == before)
+
+        store.failReads.value = []
+        #expect(try await client.linkedDevices().map(\.passId) == ["pid-1"])
+    }
+
+    @Test func aDamagedDeviceListIsAnErrorNotAnEmptyList() async throws {
+        let store = InMemoryPassStore()
+        let client = try await signedInClient(serverStub(), store: store)
+        try store.write(Account.devices(testK), Data("not json".utf8))
+        await #expect(throws: (any Error).self) { try await client.linkedDevices() }
+        #expect(try store.read(Account.devices(testK)) == Data("not json".utf8))
+    }
 }

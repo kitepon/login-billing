@@ -6,11 +6,20 @@ import Testing
     func wire(_ stub: Stub, pass: String? = "pass-1") throws -> (WireClient, InMemoryPassStore) {
         let store = InMemoryPassStore()
         if let pass { try store.writeString(Account.pass, pass) }
-        return (WireClient(baseURL: stub.baseURL, passes: store, configuration: stub.configuration), store)
+        return (WireClient(baseURL: stub.baseURL, passes: PassSlot(store), configuration: stub.configuration), store)
+    }
+
+    @Test func signinNonceNeedsNoPassAndSendsAnEmptyBody() async throws {
+        let stub = serverStub()
+        let (w, _) = try wire(stub, pass: nil)
+        let a = try await w.signinNonce()
+        let seen = try #require(stub.seen.first)
+        #expect(a.nonce == "server-nonce")
+        #expect(seen.path == "signin/nonce" && seen.authorization == nil && seen.json.isEmpty)
     }
 
     @Test func signinSendsTokenAndNonceWithoutPass() async throws {
-        let stub = serverStub()
+        let stub = serverStub { $0.path == "signin" ? .init(body: signinJSON(results: resultsJSON(["other_account"]))) : nil }
         let (w, _) = try wire(stub)
         let a = try await w.signin(SigninBody(idToken: "tok", nonce: "raw", receipts: [Receipt(transactionId: "7")], deviceLabel: "iPhone"))
         let seen = try #require(stub.seen.first)
@@ -22,7 +31,8 @@ import Testing
         #expect(seen.json["deviceLabel"] as? String == "iPhone")
         let r = try #require((seen.json["receipts"] as? [[String: String]])?.first)
         #expect(r == ["store": "apple", "transactionId": "7"])
-        #expect(a.k == testK && a.purchaseMark == testK)
+        #expect(a.k == testK && a.purchaseMark == testMark)
+        #expect(a.receiptResults == [ReceiptResult(result: "other_account")])
         #expect(a.entitlements.first?.expiresAt == Date(timeIntervalSince1970: 1_796_083_200))
         #expect(a.credited == [Credited(purchaseId: "p1", productId: "coins", quantity: 3)])
     }
@@ -54,8 +64,8 @@ import Testing
     }
 
     @Test(arguments: [
-        ("bad_request", 400), ("receipt_invalid", 400), ("signin_invalid", 401), ("pass_invalid", 401), ("pass_expired", 401), ("pass_refused", 401),
-        ("no_entitlement", 402), ("origin_refused", 403), ("receipt_other_account", 409), ("slot_gone", 410), ("rate_limited", 429), ("internal", 500),
+        ("bad_request", 400), ("signin_invalid", 401), ("signin_email_refused", 401), ("pass_invalid", 401), ("pass_expired", 401), ("pass_refused", 401),
+        ("no_entitlement", 402), ("origin_refused", 403), ("not_store_device", 403), ("slot_gone", 410), ("rate_limited", 429), ("internal", 500),
     ])
     func errorBodyBecomesCodeAndStatus(code: String, status: Int) async throws {
         let stub = Stub { _ in .init(status: status, headers: ["Login-Billing-Pass": "must-not-store"], body: #"{"error":"\#(code)"}"#) }
