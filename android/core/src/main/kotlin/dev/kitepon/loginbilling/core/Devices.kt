@@ -126,7 +126,17 @@ class StoreDevice(
         authed("refuse", buildJsonObject { put("passId", passId) }, JsonObject.serializer())
         linked.remove(passId)
     }
+
+    /** Lost or stolen device: every other pass of this account that logged in before now stops; this device's pass is re-issued and kept. */
+    suspend fun stopAllOthers() {
+        val r = authed("stop-all-others", buildJsonObject {}, StopAllReply.serializer())
+        r.pass?.let(passStore::set)
+        linked.list().forEach { linked.remove(it.passId) }
+    }
 }
+
+@Serializable
+private class StopAllReply(val ok: Boolean = false, val pass: String? = null)
 
 class LoginStart(val qrPayload: String, val shortCode: String, val checkNumber: String, val expiresAt: String)
 

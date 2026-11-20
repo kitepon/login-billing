@@ -40,6 +40,7 @@ Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/librar
 | handoffTake | slotId, takeSecret | pending, or pass | slot_gone |
 | refuse | pass, passId | ok | pass_* |
 | signOut | pass | ok (own pass id refused) | pass_* |
+| stopAllOthers | pass | own pass re-issued (login start = now); every older pass of the same K refused | pass_* |
 | deriveK | provider, subject | K | - |
 | known | K | active, none, unknown | - |
 | onNone | callback(K) | - | - |
@@ -50,7 +51,7 @@ signIn audiences (Apple bundle ids, Google client ids); stores (Apple bundleId, 
 ## Client functions (contract section 3)
 | Part | Functions |
 |---|---|
-| apple, android | signIn(), pass, entitlements, purchase(productId), refresh(), approveQr(payload or shortCode, confirm), linkedDevices(), stop(passId), signOut() |
+| apple, android | signIn(), pass, entitlements, purchase(productId), refresh(), approveQr(payload or shortCode, confirm), linkedDevices(), stop(passId), stopAllOthers(), signOut() |
 | web | createWebClient({ baseUrl, carrier: "cookie" (browser) or "bearer" (desktop, with the product's PassStore) }): startLogin(deviceLabel) -> { qrPayload, shortCode, checkNumber, expiresAt }, waitForPass(signal?), pass(), authorizedRequest(input, init), signOut(); qrSvg(payload) renders the QR (qrcode-generator, MIT); slotIdFromQr(payload) |
 
 ## Android part (package `dev.kitepon.loginbilling`)
@@ -61,7 +62,7 @@ Errors: `LoginBillingException(code, status)`; the message is the code. Codes ar
 | core `Wire.kt` | `WireClient(baseUrl)`: `call(path, body, serializer, pass?)` -> `Reply<T>(value, renewedPass?)`; `request(url, method, body, pass?)` -> `HttpResult(status, body, renewedPass?)`; `LoginBillingException`; data classes `Receipt`, `Entitlement`, `Credited`, `SignInResult`, `ReceiptResult` |
 | core `Stores.kt` | `PassStore { get, set, delete }`, `LinkedDevicesStore { list, add, remove }`, `LinkedDevice(passId, label, linkedAt)`, `MemoryPassStore`, `MemoryLinkedDevicesStore`, `LinkedDevices.encode/decode` |
 | core `Qr.kt` | `Handoff.parse(input)` -> `SlotId(id)` or `ShortCode(code)` (else bad_request); `Handoff.normalizeShortCode` |
-| core `Devices.kt` | `StoreDevice(wire, passStore, linked)`: `signIn(provider, idToken, nonce, receipts, deviceLabel)`, `attachReceipts`, `approve(input, confirm)` -> issued pass id or null, `stop(passId)`, `signOut()`, `pass`, `entitlements`. `OtherDevice(wire, passStore)`: `startLogin(label)` -> `LoginStart`, `waitForPass()`, `authorizedRequest(url, method, body)`, `signOut()` |
+| core `Devices.kt` | `StoreDevice(wire, passStore, linked)`: `signIn(provider, idToken, nonce, receipts, deviceLabel)`, `attachReceipts`, `approve(input, confirm)` -> issued pass id or null, `stop(passId)`, `stopAllOthers()`, `signOut()`, `pass`, `entitlements`. `OtherDevice(wire, passStore)`: `startLogin(label)` -> `LoginStart`, `waitForPass()`, `authorizedRequest(url, method, body)`, `signOut()` |
 | android `GoogleSignIn.kt` | `GoogleSignIn.idToken(activity, serverClientId, nonce)` -> id token string only |
 | android `GoogleAuthCode.kt` | id-only route (switch, off by default): `GoogleAuthCode.authorize(activity, webClientId)` -> `Step.Code` or `Step.Resolution(pendingIntent)`, `codeFrom(activity, data)`; scope "openid" only, previously granted scopes opted out. Facade: `authorizeIdOnly`, `signInIdOnly(code)`; core `StoreDevice.signInWithAuthCode` |
 | android `KeystorePassStore.kt` | `KeystorePassStore(context)` (AES/GCM key in AndroidKeyStore, ciphertext in SharedPreferences), `PrefsLinkedDevicesStore(context)` |

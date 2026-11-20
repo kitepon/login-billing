@@ -102,6 +102,8 @@ export function createLoginBilling(config: LoginBillingConfig) {
   async function openValid(token: string): Promise<PassBody> {
     const body = await codec.open(token);
     if (await config.storage.get("refused:" + body.pid)) fail("pass_refused");
+    const notBefore = await config.storage.get("notbefore:" + body.k);
+    if (notBefore && body.iat < Number(notBefore)) fail("pass_refused");
     if (now() - body.ren * 1000 > lifetimeMs) fail("pass_expired");
     return body;
   }
@@ -332,6 +334,16 @@ export function createLoginBilling(config: LoginBillingConfig) {
     return { ok: true as const };
   }
 
+  /** Lost or stolen device: refuses every pass of this K whose login started before now; the caller's own pass is re-issued and survives. */
+  async function stopAllOthers(token: string) {
+    const body = await openValid(token);
+    const t = Math.floor(now() / 1000);
+    const previous = Number((await config.storage.get("notbefore:" + body.k)) ?? 0);
+    await config.storage.put("notbefore:" + body.k, String(Math.max(t, previous)), lifetimeMs);
+    const pass = await issue({ k: body.k, refs: body.refs, pid: body.pid, label: body.label, iat: Math.max(t, previous) });
+    return { ok: true as const, pass };
+  }
+
   async function signOut(token: string) {
     const body = await openValid(token);
     await config.storage.put("refused:" + body.pid, "1", lifetimeMs);
@@ -348,6 +360,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
     handoffTake,
     refuse,
     signOut,
+    stopAllOthers,
     deriveK,
     known: (k: string) => answers.known(k),
     onNone: (callback: (k: string) => void) => { noneListeners.push(callback); },

@@ -114,6 +114,13 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
         const b = await readBody(request);
         return json(200, await lb.refuse(c.token, b.passId as string));
       }
+      case "stop-all-others": {
+        const c = carried(request);
+        const r = await lb.stopAllOthers(c.token);
+        const headers = new Headers();
+        if (c.carrier === "cookie") { passHeaders(headers, "cookie", r.pass); return json(200, { ok: true }, headers); }
+        return json(200, r);
+      }
       case "signout": {
         const c = carried(request);
         const r = await lb.signOut(c.token);

@@ -318,6 +318,29 @@ test("Google id-only route: code exchange, refusal on e-mail scope or claim, tok
   await assert.rejects(lb.signIn({ provider: "google", authCode: "c1" }), code("signin_invalid"));
 });
 
+test("stop all others: older passes of the same K refused, the caller and newer logins survive", async () => {
+  const lb = make();
+  const phone = await lb.signIn({ provider: "apple", idToken: await appleToken(), receipts: [{ store: "apple", transactionId: "1001" }] });
+  clock += 1000;
+  const lost = await lb.signIn({ provider: "apple", idToken: await appleToken() });
+  const s = await lb.handoffStart({ deviceLabel: "PC" });
+  await lb.handoffApprove(phone.pass, { slotId: s.slotId });
+  await lb.handoffConfirm(phone.pass, { slotId: s.slotId });
+  const pc = (await lb.handoffTake({ slotId: s.slotId, takeSecret: s.takeSecret })) as { pass: string };
+  const stranger = await lb.signIn({ provider: "google", idToken: await googleToken() });
+  clock += 2000;
+  const r = await lb.stopAllOthers(lost.pass);
+  await assert.rejects(lb.check(phone.pass), code("pass_refused"), "the stolen phone's pass (older login)");
+  await assert.rejects(lb.check(pc.pass), code("pass_refused"));
+  assert.equal((await lb.check(r.pass)).k, K, "the caller's re-issued pass survives");
+  assert.equal((await lb.check(stranger.pass)).k, GK, "other K untouched");
+  clock += 25 * 3600_000;
+  const renewed = (await lb.check(r.pass)).renewedPass!;
+  assert.equal((await lb.check(renewed)).k, K, "renewal keeps the login start");
+  const later = await lb.signIn({ provider: "apple", idToken: await appleToken() });
+  assert.equal((await lb.check(later.pass)).k, K, "a new login after the stop works");
+});
+
 test("onNone fires when a device request shows no live entitlement", async () => {
   const lb = make();
   const seen: string[] = [];
