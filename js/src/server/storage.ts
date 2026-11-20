@@ -1,14 +1,20 @@
-/** The only thing the library writes: handoff slots and refused pass ids, each with an expiry. Supplied by the product. */
+/** The only thing the library writes: nonces, handoff slots, refused pass ids and notBefore records, each with an expiry. Supplied by the product. */
 export interface Storage {
   get(key: string): Promise<string | undefined>;
   put(key: string, value: string, ttlMs: number): Promise<void>;
   delete(key: string): Promise<void>;
 }
 
-/** For single-process servers and tests. Runtimes without shared memory (workerd) must supply a real Storage. */
+/** Thrown by a Storage that cannot take more entries; the handler answers rate_limited. */
+export class StorageFull extends Error {
+  constructor() { super("storage_full"); }
+}
+
+/** For single-process servers and tests. Runtimes without shared memory (workerd) must supply a real Storage (a Durable Object). */
 export class MemoryStorage implements Storage {
   private readonly items = new Map<string, { value: string; until: number }>();
-  constructor(private readonly now: () => number = Date.now) {}
+  private nextSweep = 0;
+  constructor(private readonly now: () => number = Date.now, private readonly maxEntries = 100_000) {}
 
   async get(key: string) {
     const item = this.items.get(key);
@@ -18,15 +24,17 @@ export class MemoryStorage implements Storage {
   }
 
   async put(key: string, value: string, ttlMs: number) {
-    this.sweep();
+    if (!this.items.has(key) && this.items.size >= this.maxEntries) {
+      // Sweep at most once a second, so a full store does not cost a scan per write.
+      if (this.now() >= this.nextSweep) {
+        this.nextSweep = this.now() + 1000;
+        const t = this.now();
+        for (const [k, item] of this.items) if (item.until <= t) this.items.delete(k);
+      }
+      if (this.items.size >= this.maxEntries) throw new StorageFull();
+    }
     this.items.set(key, { value, until: this.now() + ttlMs });
   }
 
   async delete(key: string) { this.items.delete(key); }
-
-  private sweep() {
-    if (this.items.size < 10_000) return;
-    const t = this.now();
-    for (const [key, item] of this.items) if (item.until <= t) this.items.delete(key);
-  }
 }

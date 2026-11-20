@@ -16,6 +16,21 @@
       "productID": "unlock",
       "referenceName": "unlock",
       "type": "NonConsumable"
+    },
+    {
+      "displayPrice": "0.99",
+      "familyShareable": false,
+      "internalID": "6F5A1B20-0000-4000-8000-000000000003",
+      "localizations": [
+        {
+          "description": "Coins",
+          "displayName": "Coins",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "coins",
+      "referenceName": "coins",
+      "type": "Consumable"
     }
   ],
   "settings": {},

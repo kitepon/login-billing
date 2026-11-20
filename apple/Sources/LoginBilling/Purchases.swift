@@ -34,10 +34,24 @@ enum StoreKitReceipts {
         out.append(PendingReceipt(transaction))
     }
 
+    /// Verified transactions that complete outside purchase(): a pending (Ask to Buy) purchase approved later, a renewal, an offer code, a purchase from the App Store.
+    static func listen(_ handler: @escaping @Sendable (PendingReceipt) async -> Void) -> Task<Void, Never> {
+        Task {
+            for await result in Transaction.updates {
+                if case .verified(let transaction) = result { await handler(PendingReceipt(transaction)) }
+            }
+        }
+    }
+
     /// nil: the user cancelled or the purchase waits for approval (it arrives as an unfinished transaction later).
     static func buy(_ productId: String, mark: UUID) async throws -> (PurchaseResult, PendingReceipt?) {
-        guard let product = try await Product.products(for: [productId]).first else { throw LoginBillingError(code: "product_unknown") }
-        switch try await product.purchase(options: [.appAccountToken(mark)]) {
+        // StoreKit's own errors can carry text about the purchase; only a code leaves.
+        let products: [Product]
+        do { products = try await Product.products(for: [productId]) } catch { throw LoginBillingError(code: "purchase_failed") }
+        guard let product = products.first else { throw LoginBillingError(code: "product_unknown") }
+        let outcome: Product.PurchaseResult
+        do { outcome = try await product.purchase(options: [.appAccountToken(mark)]) } catch { throw LoginBillingError(code: "purchase_failed") }
+        switch outcome {
         case .success(.verified(let transaction)): return (.purchased, PendingReceipt(transaction))
         case .success(.unverified): throw LoginBillingError(code: "purchase_unverified")
         case .userCancelled: return (.cancelled, nil)

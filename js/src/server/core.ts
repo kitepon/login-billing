@@ -1,23 +1,24 @@
 import { Answers } from "./answers.js";
-import { constantTimeEqual, fromB64u, hex, keyBytes, randomBytes, sha256, b64u, utf8 } from "./crypto.js";
+import { b64u, constantTimeEqual, fromB64u, hex, keyBytes, randomBytes, sha256, utf8 } from "./crypto.js";
 import { fail, LoginBillingError } from "./errors.js";
-import { IdTokens } from "./idtoken.js";
 import { subjectFromGoogleCode, type GoogleCodeConfig } from "./googlecode.js";
-import { deriveKWith, type Provider } from "./k.js";
-import { newPassId, PassCodec, passIdBelongsTo, type Kind, type PassBody, type PassKeys, type Ref, type Store } from "./pass.js";
+import { IdTokens } from "./idtoken.js";
+import { deriveKWith, isK, type Provider } from "./k.js";
+import { newPassId, PassCodec, passIdBelongsTo, type Kind, type PassBody, type PassKeys, type PassKind, type Ref, type Store } from "./pass.js";
 import type { Storage } from "./storage.js";
 import { AppleStore, type AppleStoreConfig } from "./stores/apple.js";
 import { GoogleStore, type GoogleStoreConfig } from "./stores/google.js";
-import type { Answer, StoreClient } from "./stores/types.js";
+import { ReceiptInvalid, StoreUnreachable, type Answer, type StoreClient } from "./stores/types.js";
 
 export type Product = { productId: string; store: Store; kind: Kind };
 export type Receipt = { store: "apple"; transactionId: string } | { store: "google"; productId: string; purchaseToken: string };
+export type ReceiptResult = { result: "attached" | "other_account" | "invalid" | "store_unreachable" };
 export type Entitlement = { productId: string; kind: "subscription" | "one_time"; store: Store | "exempt"; expiresAt?: string };
 export type Credited = { purchaseId: string; productId: string; quantity: number };
 
 export type LoginBillingConfig = {
-  /** Accepted id-token audiences: Apple bundle ids, Google client ids. */
-  signIn: { apple?: string[]; google?: string[]; /** Google id-only route (serverAuthCode exchange). Off when absent. */ googleCode?: GoogleCodeConfig };
+  /** Accepted id-token audiences: Apple bundle ids, Google client ids. googleCode turns on the Google id-only route (off when absent). */
+  signIn: { apple?: string[]; google?: string[]; googleCode?: GoogleCodeConfig };
   stores?: { apple?: AppleStoreConfig; google?: GoogleStoreConfig };
   products: Product[];
   kKey: Uint8Array | string;
@@ -37,13 +38,15 @@ export type LoginBillingConfig = {
   now?: () => number;
 };
 
-export type Checked = { k: string; pid: string; label: string; refs: Ref[]; entitlements: Entitlement[]; renewedPass?: string };
+export type Checked = { k: string; kind: PassKind; pid: string; label: string; refs: Ref[]; entitlements: Entitlement[]; renewedPass?: string };
 
 type Slot = { label: string; check: string; take: string; code: string; state: "open" | "seen" | "ready"; seenBy?: string; pass?: string; tries: number; until: number };
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const MAX_TAKE_TRIES = 5;
 const MAX_CODE_MISSES = 5;
+const MAX_RECEIPTS = 20;
+const NONCE_MS = 5 * 60_000;
 
 const cleanLabel = (v: unknown) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 64) : "");
 export const normalizeShortCode = (v: string) => v.toUpperCase().replace(/[\s-]/g, "").replace(/[IL]/g, "1").replace(/O/g, "0");
@@ -66,12 +69,15 @@ function shortCode(): string {
   return out;
 }
 
+const sameRef = (a: Ref, b: Ref) => a.store === b.store && a.id === b.id && a.productId === b.productId;
+
 export function createLoginBilling(config: LoginBillingConfig) {
   const now = config.now ?? Date.now;
   const fetchFn = config.fetch ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
   const kKey = keyBytes(config.kKey);
   if (kKey.length < 32) throw new Error("kKey must be at least 32 bytes");
   const codec = new PassCodec(config.passKeys);
+  for (const k of config.exemptK ?? []) if (!isK(k.toLowerCase())) throw new Error("exemptK must hold K values (lowercase UUIDs)");
   const tokens = new IdTokens(fetchFn, now);
   const lifetimeMs = (config.passLifetimeDays ?? 14) * 86_400_000;
   const renewMs = (config.renewAfterHours ?? 24) * 3_600_000;
@@ -93,34 +99,44 @@ export function createLoginBilling(config: LoginBillingConfig) {
   const product = (store: Store, productId: unknown) => config.products.find((p) => p.store === store && p.productId === productId);
   const deriveK = (provider: Provider, subject: string) => deriveKWith(kKey, provider, subject);
 
-  async function issue(body: Omit<PassBody, "iat" | "ren"> & { iat?: number }): Promise<string> {
-    const t = Math.floor(now() / 1000);
+  function issue(body: Omit<PassBody, "iat" | "ren"> & { iat?: number }): Promise<string> {
+    const t = now();
     return codec.seal({ ...body, iat: body.iat ?? t, ren: t });
   }
 
-  /** Opens the pass and applies refusal and lifetime; does not ask any store. */
+  /** Opens the pass and applies refusal, stop-all-others and lifetime; does not ask any store. */
   async function openValid(token: string): Promise<PassBody> {
     const body = await codec.open(token);
     if (await config.storage.get("refused:" + body.pid)) fail("pass_refused");
     const notBefore = await config.storage.get("notbefore:" + body.k);
     if (notBefore && body.iat < Number(notBefore)) fail("pass_refused");
-    if (now() - body.ren * 1000 > lifetimeMs) fail("pass_expired");
+    if (now() - body.ren > lifetimeMs) fail("pass_expired");
     return body;
   }
 
-  async function entitlementsOf(k: string, refs: Ref[]): Promise<Entitlement[]> {
-    if (billingOff || exempt.has(k)) return exemptEntitlements;
+  /** Only a pass from signIn (a phone with the store receipt) may act for the account. */
+  async function openStore(token: string): Promise<PassBody> {
+    const body = await openValid(token);
+    if (body.kind !== "store") fail("not_store_device");
+    return body;
+  }
+
+  /** Live entitlements, and the refs worth keeping: dead ones and other marks are dropped, unknown ones kept. */
+  async function evaluate(k: string, refs: Ref[]): Promise<{ entitlements: Entitlement[]; kept: Ref[] }> {
+    if (billingOff || exempt.has(k)) return { entitlements: exemptEntitlements, kept: refs };
     const out = new Map<string, Entitlement>();
+    const kept: Ref[] = [];
     for (const ref of refs) {
       const client = stores[ref.store];
       if (!client) continue;
       const a = await answers.ask(client, ref);
       if (a !== "unknown" && (!a.alive || (a.mark && a.mark !== k))) continue;
+      kept.push(ref);
       const e: Entitlement = { productId: ref.productId, kind: ref.kind, store: ref.store, ...(a !== "unknown" && a.expiresAt ? { expiresAt: a.expiresAt } : {}) };
       const prev = out.get(ref.productId);
       if (!prev || (prev.expiresAt && (!e.expiresAt || e.expiresAt > prev.expiresAt))) out.set(ref.productId, e);
     }
-    return [...out.values()];
+    return { entitlements: [...out.values()], kept };
   }
 
   function noteK(k: string, entitlements: Entitlement[]) {
@@ -133,86 +149,110 @@ export function createLoginBilling(config: LoginBillingConfig) {
 
   async function check(token: string): Promise<Checked> {
     const body = await openValid(token);
-    const entitlements = await entitlementsOf(body.k, body.refs);
+    const { entitlements, kept } = await evaluate(body.k, body.refs);
     noteK(body.k, entitlements);
-    const renewedPass = now() - body.ren * 1000 > renewMs ? await issue({ k: body.k, refs: body.refs, pid: body.pid, label: body.label, iat: body.iat }) : undefined;
-    return { k: body.k, pid: body.pid, label: body.label, refs: body.refs, entitlements, ...(renewedPass ? { renewedPass } : {}) };
+    const changed = kept.length !== body.refs.length;
+    const renewedPass = changed || now() - body.ren > renewMs ? await issue({ k: body.k, kind: body.kind, refs: kept, pid: body.pid, label: body.label, iat: body.iat }) : undefined;
+    return { k: body.k, kind: body.kind, pid: body.pid, label: body.label, refs: kept, entitlements, ...(renewedPass ? { renewedPass } : {}) };
   }
 
-  async function credit(k: string, item: Credited) {
-    if (!config.credit) fail("receipt_invalid");
-    await config.credit!(k, item);
+  const verdict = (result: ReceiptResult["result"]) => ({ result });
+
+  /** One receipt: learns which contract it names, asks the store, checks the mark; acknowledges / consumes at Google. Never throws for a receipt. */
+  async function readReceipt(k: string, receipt: Receipt): Promise<{ result: ReceiptResult["result"]; ref?: Ref; credited?: Credited }> {
+    try {
+      return await judge(k, receipt);
+    } catch (error) {
+      if (error instanceof ReceiptInvalid) return verdict("invalid");
+      // Store down, a malformed answer, or the product's credit() failing: the client keeps the receipt and sends it again.
+      if (error instanceof StoreUnreachable || error instanceof LoginBillingError) return verdict("store_unreachable");
+      return verdict("store_unreachable");
+    }
   }
 
-  /** Learns which contract a receipt names, asks the store, checks the mark; acknowledges / consumes at Google. */
-  async function readReceipt(k: string, receipt: Receipt): Promise<{ ref?: Ref; credited?: Credited }> {
-    if (!receipt || typeof receipt !== "object") return fail("bad_request");
+  async function judge(k: string, receipt: Receipt): Promise<{ result: ReceiptResult["result"]; ref?: Ref; credited?: Credited }> {
+    if (!receipt || typeof receipt !== "object") return verdict("invalid");
     if (receipt.store === "apple") {
       const apple = stores.apple as AppleStore | undefined;
-      if (!apple || typeof receipt.transactionId !== "string") return fail("receipt_invalid");
-      const { tx, sandbox } = await apple.transaction(receipt.transactionId).catch(rethrowUnreachable);
+      if (!apple || typeof receipt.transactionId !== "string") return verdict("invalid");
+      const { tx, sandbox } = await apple.transaction(receipt.transactionId);
       const p = product("apple", tx.productId);
-      if (!p || !tx.originalTransactionId || !tx.transactionId) return fail("receipt_invalid");
-      if (tx.appAccountToken && tx.appAccountToken.toLowerCase() !== k) return fail("receipt_other_account");
+      if (!p || !tx.originalTransactionId || !tx.transactionId) return verdict("invalid");
+      if (tx.appAccountToken && tx.appAccountToken.toLowerCase() !== k) return verdict("other_account");
       if (p.kind === "consumable") {
-        if (tx.revocationDate) return fail("receipt_invalid");
+        if (tx.revocationDate || !config.credit) return verdict("invalid");
         const item = { purchaseId: "apple:" + tx.transactionId, productId: p.productId, quantity: tx.quantity ?? 1 };
-        await credit(k, item);
-        return { credited: item };
+        await config.credit(k, item);
+        return { result: "attached", credited: item };
       }
       const ref: Ref = { store: "apple", kind: p.kind, id: tx.originalTransactionId, productId: p.productId, ...(sandbox ? { sandbox: true as const } : {}) };
-      const a = await apple.ask(ref).catch(rethrowUnreachable);
-      if (a.mark && a.mark !== k) return fail("receipt_other_account");
+      const a = await apple.ask(ref);
+      if (a.mark && a.mark !== k) return verdict("other_account");
       answers.remember(ref, a);
-      return a.alive ? { ref } : {};
+      return a.alive ? { result: "attached", ref } : verdict("invalid");
     }
     if (receipt.store === "google") {
       const google = stores.google as GoogleStore | undefined;
       const p = product("google", receipt.productId);
-      if (!google || !p || typeof receipt.purchaseToken !== "string" || !receipt.purchaseToken || receipt.purchaseToken.length > 4096) return fail("receipt_invalid");
+      if (!google || !p || typeof receipt.purchaseToken !== "string" || !receipt.purchaseToken || receipt.purchaseToken.length > 4096) return verdict("invalid");
       const token = receipt.purchaseToken;
       if (p.kind === "subscription") {
-        const sub = await google.subscription(token).catch(rethrowUnreachable);
-        if (!sub || !sub.lineItems?.some((l) => l.productId === p.productId)) return fail("receipt_invalid");
+        const sub = await google.subscription(token);
+        if (!sub || !sub.lineItems?.some((l) => l.productId === p.productId)) return verdict("invalid");
         const a = GoogleStore.subscriptionAnswer(p.productId, sub, now());
-        if (a.mark && a.mark !== k) return fail("receipt_other_account");
-        if (a.alive && sub.acknowledgementState === "ACKNOWLEDGEMENT_STATE_PENDING") await google.acknowledge("subscription", p.productId, token).catch(rethrowUnreachable);
+        if (a.mark && a.mark !== k) return verdict("other_account");
+        if (!a.alive) return verdict("invalid");
+        if (sub.acknowledgementState === "ACKNOWLEDGEMENT_STATE_PENDING") await google.acknowledge("subscription", p.productId, token);
         const ref: Ref = { store: "google", kind: "subscription", id: token, productId: p.productId };
         answers.remember(ref, a);
-        return a.alive ? { ref } : {};
+        return { result: "attached", ref };
       }
-      const purchase = await google.product(p.productId, token).catch(rethrowUnreachable);
-      if (!purchase) return fail("receipt_invalid");
+      const purchase = await google.product(p.productId, token);
+      if (!purchase) return verdict("invalid");
       const a = GoogleStore.productAnswer(p.productId, purchase);
-      if (a.mark && a.mark !== k) return fail("receipt_other_account");
-      if (!a.alive) return p.kind === "consumable" ? fail("receipt_invalid") : {};
+      if (a.mark && a.mark !== k) return verdict("other_account");
+      if (!a.alive) return verdict("invalid");
       if (p.kind === "consumable") {
+        if (!config.credit) return verdict("invalid");
         const item = { purchaseId: "google:" + (purchase.orderId ?? hex(await sha256(utf8(token))).slice(0, 32)), productId: p.productId, quantity: purchase.quantity ?? 1 };
-        await credit(k, item);
-        if (purchase.consumptionState !== 1) await google.consume(p.productId, token).catch(rethrowUnreachable);
-        return { credited: item };
+        await config.credit(k, item);
+        if (purchase.consumptionState !== 1) await google.consume(p.productId, token);
+        return { result: "attached", credited: item };
       }
-      if (purchase.acknowledgementState === 0) await google.acknowledge("one_time", p.productId, token).catch(rethrowUnreachable);
+      if (purchase.acknowledgementState === 0) await google.acknowledge("one_time", p.productId, token);
       const ref: Ref = { store: "google", kind: "one_time", id: token, productId: p.productId };
       answers.remember(ref, a);
-      return { ref };
+      return { result: "attached", ref };
     }
-    return fail("receipt_invalid");
+    return verdict("invalid");
   }
 
   async function readReceipts(k: string, receipts: unknown, refs: Ref[]) {
     if (receipts !== undefined && !Array.isArray(receipts)) fail("bad_request");
     const list = (receipts ?? []) as Receipt[];
-    if (list.length > 20) fail("bad_request");
+    if (list.length > MAX_RECEIPTS) fail("bad_request");
     const credited: Credited[] = [];
+    const receiptResults: ReceiptResult[] = [];
     const merged = [...refs];
-    if (billingOff) return { refs: merged, credited };
     for (const r of list) {
+      if (billingOff) { receiptResults.push(verdict("invalid")); continue; }
       const got = await readReceipt(k, r);
+      receiptResults.push(verdict(got.result));
       if (got.credited) credited.push(got.credited);
-      if (got.ref && !merged.some((x) => x.store === got.ref!.store && x.id === got.ref!.id && x.productId === got.ref!.productId)) merged.push(got.ref);
+      if (got.ref) {
+        const at = merged.findIndex((x) => sameRef(x, got.ref!));
+        if (at >= 0) merged.splice(at, 1);
+        merged.push(got.ref); // newest last: the pass keeps the newest when it must drop refs
+      }
     }
-    return { refs: merged, credited };
+    return { refs: merged, credited, receiptResults };
+  }
+
+  /** A nonce for one sign-in: 5 minutes, single use. */
+  async function signInNonce() {
+    const nonce = b64u(randomBytes(16));
+    await config.storage.put("nonce:" + nonce, "1", NONCE_MS);
+    return { nonce, expiresAt: new Date(now() + NONCE_MS).toISOString() };
   }
 
   async function subjectOf(input: { provider: Provider; idToken?: string; authCode?: string; nonce?: string }): Promise<string> {
@@ -222,26 +262,30 @@ export function createLoginBilling(config: LoginBillingConfig) {
     }
     const audiences = input && (input.provider === "apple" || input.provider === "google") ? config.signIn[input.provider] : undefined;
     if (!audiences?.length || typeof input.idToken !== "string") return fail("signin_invalid");
-    return tokens.subject(input.provider, input.idToken, audiences, typeof input.nonce === "string" ? input.nonce : undefined);
+    if (typeof input.nonce !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(input.nonce)) return fail("signin_invalid");
+    // Single use: the nonce is gone before the token is even looked at.
+    if (!(await config.storage.get("nonce:" + input.nonce))) return fail("signin_invalid");
+    await config.storage.delete("nonce:" + input.nonce);
+    return tokens.subject(input.provider, input.idToken, audiences, input.nonce);
   }
 
   async function signIn(input: { provider: Provider; idToken?: string; authCode?: string; nonce?: string; receipts?: Receipt[]; deviceLabel?: string }) {
     // Only the subject leaves the sign-in check; it is used for K and then goes out of scope.
     const k = await deriveK(input.provider, await subjectOf(input));
-    const { refs, credited } = await readReceipts(k, input.receipts, []);
-    const pass = await issue({ k, refs, pid: await newPassId(kKey, k), label: cleanLabel(input.deviceLabel) });
-    const entitlements = await entitlementsOf(k, refs);
+    const { refs, credited, receiptResults } = await readReceipts(k, input.receipts, []);
+    const { entitlements, kept } = await evaluate(k, refs);
+    const pass = await issue({ k, kind: "store", refs: kept, pid: await newPassId(kKey, k), label: cleanLabel(input.deviceLabel) });
     noteK(k, entitlements);
-    return { pass, k, purchaseMark: k, entitlements, credited };
+    return { pass, k, purchaseMark: k, entitlements, credited, receiptResults };
   }
 
   async function attachReceipt(token: string, receipts: Receipt[]) {
-    const body = await openValid(token);
-    const { refs, credited } = await readReceipts(body.k, receipts, body.refs);
-    const pass = await issue({ k: body.k, refs, pid: body.pid, label: body.label, iat: body.iat });
-    const entitlements = await entitlementsOf(body.k, refs);
+    const body = await openStore(token);
+    const { refs, credited, receiptResults } = await readReceipts(body.k, receipts, body.refs);
+    const { entitlements, kept } = await evaluate(body.k, refs);
+    const pass = await issue({ k: body.k, kind: body.kind, refs: kept, pid: body.pid, label: body.label, iat: body.iat });
     noteK(body.k, entitlements);
-    return { pass, entitlements, credited };
+    return { pass, entitlements, credited, receiptResults };
   }
 
   const slotKey = (id: string) => "slot:" + id;
@@ -273,7 +317,9 @@ export function createLoginBilling(config: LoginBillingConfig) {
     return { slotId, qrPayload: "lbq1:" + slotId, shortCode: code.slice(0, 4) + "-" + code.slice(4), takeSecret, checkNumber, expiresAt: new Date(until).toISOString() };
   }
 
+  /** A store pass with a live entitlement (or exempt K). */
   async function entitledStoreDevice(token: string): Promise<Checked> {
+    await openStore(token);
     const c = await check(token);
     if (!c.entitlements.length) fail("no_entitlement");
     return c;
@@ -305,7 +351,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
     const slot = await readSlot(input?.slotId);
     if (!slot || slot.state !== "seen" || slot.seenBy !== c.pid) return fail("slot_gone");
     const pid = await newPassId(kKey, c.k);
-    const pass = await issue({ k: c.k, refs: c.refs, pid, label: slot.label });
+    const pass = await issue({ k: c.k, kind: "handoff", refs: c.refs, pid, label: slot.label });
     await writeSlot(input.slotId!, { ...slot, state: "ready", pass });
     return { issuedPassId: pid, ...(c.renewedPass ? { renewedPass: c.renewedPass } : {}) };
   }
@@ -328,7 +374,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
   }
 
   async function refuse(token: string, passId: string) {
-    const body = await openValid(token);
+    const body = await openStore(token);
     if (typeof passId !== "string" || !(await passIdBelongsTo(kKey, body.k, passId))) fail("bad_request");
     await config.storage.put("refused:" + passId, "1", lifetimeMs);
     return { ok: true as const };
@@ -336,11 +382,11 @@ export function createLoginBilling(config: LoginBillingConfig) {
 
   /** Lost or stolen device: refuses every pass of this K whose login started before now; the caller's own pass is re-issued and survives. */
   async function stopAllOthers(token: string) {
-    const body = await openValid(token);
-    const t = Math.floor(now() / 1000);
-    const previous = Number((await config.storage.get("notbefore:" + body.k)) ?? 0);
-    await config.storage.put("notbefore:" + body.k, String(Math.max(t, previous)), lifetimeMs);
-    const pass = await issue({ k: body.k, refs: body.refs, pid: body.pid, label: body.label, iat: Math.max(t, previous) });
+    const body = await openStore(token);
+    const t = now();
+    const notBefore = Math.max(t, Number((await config.storage.get("notbefore:" + body.k)) ?? 0));
+    await config.storage.put("notbefore:" + body.k, String(notBefore), lifetimeMs);
+    const pass = await issue({ k: body.k, kind: body.kind, refs: body.refs, pid: body.pid, label: body.label, iat: notBefore });
     return { ok: true as const, pass };
   }
 
@@ -351,6 +397,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
   }
 
   return {
+    signInNonce,
     signIn,
     attachReceipt,
     check,
@@ -369,11 +416,4 @@ export function createLoginBilling(config: LoginBillingConfig) {
 }
 
 export type LoginBilling = ReturnType<typeof createLoginBilling>;
-
-function rethrowUnreachable(error: unknown): never {
-  if (error instanceof LoginBillingError) throw error;
-  // Store unreachable while reading a new receipt: the client retries (refresh); nothing is guessed.
-  throw new LoginBillingError("internal");
-}
-
 export type { Answer };

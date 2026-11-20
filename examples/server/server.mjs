@@ -17,7 +17,12 @@ const lb = createLoginBilling({
   billing: "off",
   storage: new MemoryStorage(),
 });
-if (demo) console.log("demo phone pass: " + (await lb.signIn({ provider: "apple", idToken: await demo.token("dev.example.app"), deviceLabel: "Demo phone" })).pass);
+if (demo) {
+  // Demo only, localhost only: printing a pass is never done outside this example.
+  if (!/^http:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(origin)) throw new Error("DEMO_PHONE needs a localhost ORIGIN");
+  const { nonce } = await lb.signInNonce();
+  console.log("demo phone pass: " + (await lb.signIn({ provider: "apple", idToken: await demo.token("dev.example.app", nonce), nonce, deviceLabel: "Demo phone" })).pass);
+}
 
 async function demoIdentity() {
   const { generateKeyPairSync, createSign } = await import("node:crypto");
@@ -26,8 +31,9 @@ async function demoIdentity() {
   const b64 = (v) => Buffer.from(JSON.stringify(v)).toString("base64url");
   return {
     fetch: async (url, init) => String(url).startsWith("https://appleid.apple.com/auth/keys") ? Response.json({ keys: [jwk] }) : fetch(url, init),
-    token: async (aud) => {
-      const input = b64({ alg: "RS256", kid: "demo" }) + "." + b64({ iss: "https://appleid.apple.com", aud, sub: "demo-subject", exp: Math.floor(Date.now() / 1000) + 600 });
+    token: async (aud, nonce) => {
+      const { createHash } = await import("node:crypto");
+      const input = b64({ alg: "RS256", kid: "demo" }) + "." + b64({ iss: "https://appleid.apple.com", aud, sub: "demo-subject", exp: Math.floor(Date.now() / 1000) + 600, nonce: createHash("sha256").update(nonce).digest("hex") });
       return input + "." + createSign("RSA-SHA256").update(input).sign(privateKey).toString("base64url");
     },
   };
@@ -37,7 +43,12 @@ const lbHttp = createHandler(lb, { prefix: "/auth/v1", origins: [origin], cookie
 
 async function toRequest(req) {
   const chunks = [];
-  for await (const c of req) chunks.push(c);
+  let size = 0;
+  for await (const c of req) {
+    size += c.length;
+    if (size > 65_536) throw new Error("body too large");
+    chunks.push(c);
+  }
   const body = chunks.length ? Buffer.concat(chunks) : undefined;
   return new Request(new URL(req.url, origin), { method: req.method, headers: req.headers, body: req.method === "GET" || req.method === "HEAD" ? undefined : body });
 }
@@ -49,7 +60,10 @@ async function send(res, response) {
   res.end(Buffer.from(await response.arrayBuffer()));
 }
 
-createServer(async (req, res) => {
+createServer((req, res) => serve(req, res).catch(() => { if (!res.headersSent) res.writeHead(500); res.end(); }))
+  .listen(Number(new URL(origin).port || 8787), () => console.log("example server on " + origin));
+
+async function serve(req, res) {
   const request = await toRequest(req);
   const handled = await lbHttp.handle(request);
   if (handled) return send(res, handled);
@@ -62,7 +76,7 @@ createServer(async (req, res) => {
       headers.set("content-type", "application/json");
       return send(res, new Response(JSON.stringify({ k: me.k, entitlements: me.entitlements }), { headers }));
     } catch (error) {
-      return send(res, lbHttp.errorResponse(error instanceof LoginBillingError ? error.code : "internal"));
+      return send(res, lbHttp.errorResponse(error instanceof LoginBillingError ? error.code : "internal", request));
     }
   }
   if (url.pathname === "/" || url.pathname === "/index.html") {
@@ -81,4 +95,4 @@ createServer(async (req, res) => {
     return res.end(await readFile(new URL("../../js/dist/web/index.js", import.meta.url)));
   }
   res.writeHead(404).end();
-}).listen(8787, () => console.log("example server on " + origin));
+}

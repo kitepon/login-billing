@@ -1,38 +1,48 @@
-# Wire contract v1
+# Wire contract v1 (library 0.2.0, contract 1.5)
 
 Mounted by the product under one prefix (for example `/auth/v1`). All methods are POST with JSON bodies and answers. Status codes are fixed here (contract section 4).
 
 ## Carrying the pass
-- Native and desktop clients: `Authorization: Bearer <pass>`. A renewed pass comes back in the `Login-Billing-Pass` response header; the client stores it.
-- Browsers: cookie (default name `lb_pass`, HttpOnly, Secure, SameSite=Strict, Path configurable, default "/"), set on handoff/take and on renewal. Every cookie-authenticated request must carry an `Origin` header listed in the product's allowed origins, or it gets 403 origin_refused. Browsers send no Origin on same-origin GET/HEAD; such a request passes only with `Sec-Fetch-Site: same-origin` and when the request's own origin is an allowed origin.
+- Native and desktop clients: `Authorization: Bearer <pass>` (scheme matched case-insensitively). A renewed pass comes back in the `Login-Billing-Pass` response header, and the client stores it. Clients send the pass only to the configured base origin, over https (localhost, 127.0.0.1 and [::1] excepted).
+- Browsers: cookie (default name `lb_pass`, HttpOnly, Secure, SameSite=Strict, Path configurable, default "/"), set on handoff/take, on renewal and on stop-all-others. Every cookie-authenticated request must carry an `Origin` header listed in the product's allowed origins, or it gets 403 origin_refused. Browsers send no Origin on same-origin GET/HEAD; such a request passes only with `Sec-Fetch-Site: same-origin` and when the request's own origin is an allowed origin. Whenever the server answers pass_* to a cookie-carried pass, it clears the cookie (Max-Age=0).
+
+## Pass kinds
+A pass is "store" (issued by signin; kept through renewal, receipt and stop-all-others) or "handoff" (issued by handoff/confirm). Only a store pass may call receipt, handoff/approve, handoff/confirm, refuse and stop-all-others; any other pass gets 403 not_store_device. Any pass may be checked and may sign itself out.
 
 ## Paths
 | Path | Pass | Body | Answer |
 |---|---|---|---|
-| signin | - | { provider: "apple" or "google", idToken, nonce?, receipts?: Receipt[], deviceLabel? }, or the Google id-only route (off unless the server configures googleCode): { provider: "google", authCode, receipts?, deviceLabel? } | { pass, k, purchaseMark, entitlements, credited } |
-| receipt | required | { receipts: Receipt[] } | { pass, entitlements, credited } |
+| signin/nonce | - | {} | { nonce, expiresAt }: valid 5 minutes, usable once |
+| signin | - | { provider: "apple" or "google", idToken, nonce, receipts?: Receipt[], deviceLabel? }. The nonce comes from signin/nonce and is required. Apple: the id token's nonce claim is the SHA-256 hex of it, so the app hands Apple sha256hex(nonce). Google: the claim is the nonce itself. Google id-only route (off unless the server configures googleCode): { provider: "google", authCode, receipts?, deviceLabel? }, no nonce | { pass, k, purchaseMark, entitlements, credited, receiptResults } |
+| receipt | store | { receipts: Receipt[] } | { pass, entitlements, credited, receiptResults } |
 | handoff/start | - | { deviceLabel } | { slotId, qrPayload, shortCode, takeSecret, checkNumber, expiresAt } |
-| handoff/approve | required | { slotId } or { shortCode } | { slotId, deviceLabel, checkNumber } |
-| handoff/confirm | required | { slotId } | { issuedPassId } |
+| handoff/approve | store | { slotId } or { shortCode } | { slotId, deviceLabel, checkNumber } |
+| handoff/confirm | store | { slotId } | { issuedPassId } (that pass is a handoff pass) |
 | handoff/take | - | { slotId, takeSecret, carrier?: "bearer" or "cookie" } | { status: "pending" } or { status: "ready", pass? } (no pass in the body when carrier is cookie) |
-| refuse | required | { passId } | { ok: true }; a pass id of another K: 400 bad_request |
-| stop-all-others | required | {} | { ok: true, pass? }: every other pass of the same K whose login started before now is refused; the caller's own pass comes back renewed (body for bearer, cookie for browsers) |
-| signout | required | {} | { ok: true }; the caller's own pass id is refused and the cookie cleared (Max-Age=0) |
+| refuse | store | { passId } | { ok: true }; a pass id of another K: 400 bad_request |
+| stop-all-others | store | {} | { ok: true, pass? }: every other pass of the same K whose login started before now is refused; the caller's own pass comes back re-issued (body for bearer, cookie for browsers) |
+| signout | any | {} | { ok: true }; the caller's own pass id is refused and the cookie cleared (Max-Age=0) |
 
-Receipt: { store: "apple", transactionId } or { store: "google", productId, purchaseToken }.
+Receipt: { store: "apple", transactionId } or { store: "google", productId, purchaseToken }. At most 20 per call (more: 400 bad_request); clients send one per contract and in chunks.
+receiptResults: one { result } per receipt, in the order sent. result is one of:
+- attached: the store confirmed it for this K. The client finishes the transaction.
+- other_account: it carries another K's mark. The client keeps it and does not send it again in this run.
+- invalid: unknown product, revoked, not this app, or billing "off". The client keeps it and does not send it again in this run.
+- store_unreachable: the store could not be asked, or the product's credit() failed. The client keeps it and sends it again later.
+A receipt never fails the call.
 Entitlement: { productId, kind: "subscription" or "one_time", store: "apple" or "google" or "exempt", expiresAt? (ISO 8601) }.
 Credited: { purchaseId, productId, quantity } (consumables the product's credit callback accepted).
-qrPayload: `lbq1:<slotId>`. The product may wrap it in its own link.
-shortCode: 8 characters, Crockford base32, shown as XXXX-XXXX; input is case-insensitive and ignores "-" and spaces.
+qrPayload: `lbq1:<slotId>`. The product may wrap it in its own link; scanners ignore codes without the lbq1: prefix (after unwrapping).
+shortCode: 8 characters, Crockford base32 (no I, L, O, U), shown as XXXX-XXXX; input is case-insensitive and ignores "-" and spaces.
 checkNumber: 2 digits, "00"-"99".
-k and purchaseMark: lowercase UUID string.
+k and purchaseMark: lowercase UUID string. Clients put purchaseMark on purchases.
+deviceLabel: at most 64 characters; the product must not put a person's name in it (use the model, e.g. "iPhone", "Chrome on Windows").
 
 ## Errors
 Answer body: { error: <code> }. No other text.
 | Code | HTTP |
 |---|---|
 | bad_request | 400 |
-| receipt_invalid | 400 |
 | signin_invalid | 401 |
 | signin_email_refused | 401 (id-only route: the grant or the id token showed an e-mail or a name) |
 | pass_invalid | 401 |
@@ -40,7 +50,10 @@ Answer body: { error: <code> }. No other text.
 | pass_refused | 401 |
 | no_entitlement | 402 |
 | origin_refused | 403 |
-| receipt_other_account | 409 |
+| not_store_device | 403 |
 | slot_gone | 410 |
-| rate_limited | 429 |
+| rate_limited | 429 (also: the product's storage is full) |
 | internal | 500 |
+
+## Product duties
+Rate-limit signin/nonce and handoff/start per client: both write to storage without a pass. On workerd, supply a Storage backed by a Durable Object, because handoff slots, nonces, refused ids and notBefore records must be shared by every isolate.

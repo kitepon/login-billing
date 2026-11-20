@@ -4,6 +4,7 @@
   "ivBase64url": "AQEBAQEBAQEBAQEB",
   "body": {
     "k": "bb62b1b8-e171-4686-8657-2eba828db29e",
+    "kind": "store",
     "refs": [
       {
         "store": "apple",
@@ -14,11 +15,27 @@
     ],
     "pid": "AAAAAAAAAAAAAAAAAAAAAAAAAAA",
     "label": "Test Mac",
-    "iat": 1795000000,
-    "ren": 1795000000
+    "iat": 1795000000000,
+    "ren": 1795000000000
   },
-  "pass": "v1.k1.AQEBAQEBAQEBAQEBwlLqRynFqhInfD38h7etdo3y9efR9kX2wYs_oRvsardRGT5kHryPsl9dc8iJyOoD5RUSZcarJkmD54brSHMnrKkC55y_LsaUBTX1cd172FyPaC-BMXv8acGQG9QJ1-M9weMe6UlDAueaSkf6aWlU45eepVzSwTumpXn-qgv4ypQjnYap9hP6wkmh-6_PsD-sO5VM_TeBnHQCIbJr-JakhBXvrboTxNjEM5oiH0155IqCDbdD9G6Ma2G56UKPUQCpeVwTHXJi4o-Ux_k_8ajVkFEvUwuXZ854dqhnyeuG-hxu-nTTcGrvuXKxk8KP_m6ov0OBNGWLNtmETUEdwKGClw",
-  "note": "pass = \"v1.\" + keyId + \".\" + base64url(iv + AES-256-GCM(JSON(body)) + tag), AAD \"lb-pass-v1.\" + keyId. Opaque to clients; only for server implementations.",
+  "sealedJson": {
+    "k": "bb62b1b8-e171-4686-8657-2eba828db29e",
+    "d": "s",
+    "r": [
+      [
+        "a",
+        "s",
+        "2000000123456789",
+        "dev.example.monthly"
+      ]
+    ],
+    "p": "AAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "l": "Test Mac",
+    "i": 1795000000000,
+    "n": 1795000000000
+  },
+  "pass": "v1.k1.AQEBAQEBAQEBAQEBwlLqRynFqhInfD38h7etdo3y9efR9kX2wYs_oRvsardRGT5kHryPsl9dc8iJ3q1ftEQKEp_7dwe3zsGoUH1kr_tCoIyjPJ3NW2Hmecw8mAjLM2TKbS3xY9mcUo4B3rFrhv9DthcHWrvSWimTcH0T-ZSeyD_j8hWDkVvLoi6bsfcGubHG0ira7niM38Dj_X36P9sP_R65wyJSBbcq4JjHrHaU3cxrsKm1QutTbjwIlefhItQ4hBj0HxCr9VDTAFL8JQPNCupi6r3W-jE64dFZYUDx",
+  "note": "pass = \"v1.\" + keyId + \".\" + base64url(iv + AES-256-GCM(JSON(sealedJson)) + tag), AAD \"lb-pass-v1.\" + keyId. sealedJson is the compact form of body (d: s = store, h = handoff; r: [store a|g, kind s|o, id, productId, 1 if sandbox]; i: login start ms; n: renewed ms). Opaque to clients; only for server implementations.",
   "passId": {
     "k": "bb62b1b8-e171-4686-8657-2eba828db29e",
     "randomBase64url": "AwMDAwMDAwMDAwMD",

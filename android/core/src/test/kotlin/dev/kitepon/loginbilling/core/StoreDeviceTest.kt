@@ -15,9 +15,10 @@ import java.time.ZoneOffset
 class StoreDeviceTest : ServerTest() {
     private val passes = MemoryPassStore()
     private val linked = MemoryLinkedDevicesStore()
-    private val device = StoreDevice(wire, passes, linked, Clock.fixed(Instant.parse("2026-11-20T00:00:00Z"), ZoneOffset.UTC))
+    private val account = MemoryAccountStore()
+    private val device = StoreDevice(wire, passes, linked, Clock.fixed(Instant.parse("2026-11-20T00:00:00Z"), ZoneOffset.UTC), account)
     private val entitlement = """{"productId":"pro","kind":"subscription","store":"google","expiresAt":"2026-12-01T00:00:00Z"}"""
-    private val signedIn = """{"pass":"PASS1","k":"11111111-1111-4111-8111-111111111111","purchaseMark":"11111111-1111-4111-8111-111111111111","entitlements":[$entitlement],"credited":[{"purchaseId":"google:o1","productId":"coins","quantity":3}]}"""
+    private val signedIn = """{"pass":"PASS1","k":"11111111-1111-4111-8111-111111111111","purchaseMark":"11111111-1111-4111-8111-111111111111","entitlements":[$entitlement],"credited":[{"purchaseId":"google:o1","productId":"coins","quantity":3}],"receiptResults":[{"result":"attached"},{"result":"other_account"},{"result":"invalid"},{"result":"store_unreachable"},{"result":"whatever"}]}"""
 
     @Test fun signInSendsTheBodyAndKeepsThePass() = runBlocking {
         server.enqueue(reply(200, signedIn))
@@ -37,8 +38,87 @@ class StoreDeviceTest : ServerTest() {
         assertEquals(r.k, r.purchaseMark)
         assertEquals(listOf(Entitlement("pro", "subscription", "google", "2026-12-01T00:00:00Z")), r.entitlements)
         assertEquals(listOf(Credited("google:o1", "coins", 3)), r.credited)
+        assertEquals(
+            listOf(ReceiptOutcome.ATTACHED, ReceiptOutcome.OTHER_ACCOUNT, ReceiptOutcome.INVALID, ReceiptOutcome.STORE_UNREACHABLE, ReceiptOutcome.STORE_UNREACHABLE),
+            r.receiptResults,
+        )
         assertEquals("PASS1", passes.get())
         assertEquals(r.entitlements, device.entitlements)
+        assertEquals(Account(r.k, r.purchaseMark), account.get())
+    }
+
+    @Test fun signInNonceAsksTheServerWithoutAPass() = runBlocking {
+        passes.set("PASS1")
+        server.enqueue(reply(200, """{"nonce":"N-1","expiresAt":"2026-11-20T00:05:00.000Z"}"""))
+        assertEquals("N-1", device.signInNonce())
+        val req = server.takeRequest()
+        assertEquals("/auth/v1/signin/nonce", req.url.encodedPath)
+        assertNull(req.headers["Authorization"])
+        assertEquals("{}", req.body!!.utf8())
+    }
+
+    @Test fun signInSendsAtMostTwentyReceipts() = runBlocking {
+        server.enqueue(reply(200, signedIn))
+        device.signIn(idToken = "T", nonce = "N", receipts = (1..25).map { Receipt("google", productId = "p$it", purchaseToken = "t$it") })
+        assertEquals(20, server.takeRequest().json()["receipts"]!!.jsonArray.size)
+    }
+
+    @Test fun attachReceiptsSendsChunksOfTwentyAndJoinsTheVerdicts() = runBlocking {
+        passes.set("PASS1")
+        val ok = """{"result":"attached"}"""
+        server.enqueue(reply(200, """{"pass":"PASS2","entitlements":[],"credited":[{"purchaseId":"a","productId":"c","quantity":1}],"receiptResults":[${List(20) { ok }.joinToString(",")}]}"""))
+        server.enqueue(reply(200, """{"pass":"PASS3","entitlements":[$entitlement],"credited":[],"receiptResults":[{"result":"invalid"}]}"""))
+        val r = device.attachReceipts((1..21).map { Receipt("google", productId = "p$it", purchaseToken = "t$it") })
+        assertEquals(20, server.takeRequest().json()["receipts"]!!.jsonArray.size)
+        val second = server.takeRequest()
+        assertEquals(1, second.json()["receipts"]!!.jsonArray.size)
+        assertEquals("Bearer PASS2", second.headers["Authorization"])
+        assertEquals("PASS3", passes.get())
+        assertEquals(21, r.receiptResults.size)
+        assertEquals(ReceiptOutcome.INVALID, r.receiptResults.last())
+        assertEquals(1, r.credited.size)
+        assertEquals(1, r.entitlements.size)
+    }
+
+    @Test fun receiptsAreSentAlsoWhenThereIsNoneToAskForEntitlements() = runBlocking {
+        passes.set("PASS1")
+        server.enqueue(reply(200, """{"pass":"PASS2","entitlements":[$entitlement]}"""))
+        assertEquals(1, device.attachReceipts(emptyList()).entitlements.size)
+        assertEquals("[]", server.takeRequest().json()["receipts"]!!.jsonArray.toString())
+    }
+
+    @Test fun purchaseNeedsAPassAndAMark() = runBlocking {
+        assertEquals("pass_invalid", failure { device.requirePurchaseMark() }.code)
+        server.enqueue(reply(200, signedIn))
+        device.signIn(idToken = "T", nonce = "N")
+        assertEquals("11111111-1111-4111-8111-111111111111", device.requirePurchaseMark())
+        passes.delete()
+        assertEquals("pass_invalid", failure { device.requirePurchaseMark() }.code)
+    }
+
+    @Test fun deadPassAnswersDeleteTheStoredPass() = runBlocking {
+        for (code in listOf("pass_invalid", "pass_expired", "pass_refused")) {
+            passes.set("PASS1")
+            server.enqueue(reply(401, """{"error":"$code"}"""))
+            assertEquals(code, failure { device.attachReceipts(emptyList()) }.code)
+            assertNull(passes.get())
+        }
+        passes.set("PASS1")
+        server.enqueue(reply(403, """{"error":"not_store_device"}"""))
+        failure { device.stopAllOthers() }
+        assertEquals("PASS1", passes.get())
+    }
+
+    @Test fun anotherAccountDoesNotInheritTheLinkedDevices() = runBlocking {
+        server.enqueue(reply(200, signedIn))
+        device.signIn(idToken = "T", nonce = "N")
+        linked.add(LinkedDevice("p1", "PC", "t"))
+        server.enqueue(reply(200, signedIn))
+        device.signIn(idToken = "T", nonce = "N2")
+        assertEquals(1, linked.list().size)
+        server.enqueue(reply(200, signedIn.replace("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222")))
+        device.signIn(idToken = "T", nonce = "N3")
+        assertTrue(linked.list().isEmpty())
     }
 
     @Test fun idOnlySignInSendsTheAuthCodeOnly() = runBlocking {
@@ -65,8 +145,8 @@ class StoreDeviceTest : ServerTest() {
 
     @Test fun signInWithoutOptionalFieldsOmitsThem() = runBlocking {
         server.enqueue(reply(200, signedIn))
-        device.signIn(idToken = "T", nonce = null)
-        assertEquals(setOf("provider", "idToken"), server.takeRequest().json().keys)
+        device.signIn(idToken = "T", nonce = "N")
+        assertEquals(setOf("provider", "idToken", "nonce"), server.takeRequest().json().keys)
     }
 
     @Test fun signInErrorKeepsNoPass() = runBlocking {
@@ -154,15 +234,28 @@ class StoreDeviceTest : ServerTest() {
         assertEquals(1, linked.list().size)
     }
 
-    @Test fun signOutDropsThePassOnceTheServerAnswered() = runBlocking {
+    @Test fun signOutClearsEverythingOnceTheServerAnswered() = runBlocking {
         server.enqueue(reply(200, signedIn))
-        device.signIn(idToken = "T", nonce = null)
+        device.signIn(idToken = "T", nonce = "N")
         server.takeRequest()
+        linked.add(LinkedDevice("p1", "PC", "t"))
         server.enqueue(reply(200, """{"ok":true}"""))
         device.signOut()
         assertTrue(device.entitlements.isEmpty())
         assertEquals("/auth/v1/signout", server.takeRequest().url.encodedPath)
         assertNull(passes.get())
+        assertNull(account.get())
+        assertNull(device.purchaseMark)
+        assertTrue(linked.list().isEmpty())
+    }
+
+    @Test fun signOutWithoutAPassStillClearsTheLeftovers() = runBlocking {
+        account.set(Account("k", "m"))
+        linked.add(LinkedDevice("p1", "PC", "t"))
+        device.signOut()
+        assertNull(account.get())
+        assertTrue(linked.list().isEmpty())
+        assertEquals(0, server.requestCount)
     }
 
     @Test fun signOutOfADeadPassStillClears() = runBlocking {
@@ -175,7 +268,11 @@ class StoreDeviceTest : ServerTest() {
     @Test fun signOutFailureKeepsThePassForARetry() = runBlocking {
         passes.set("PASS1")
         server.enqueue(reply(500, """{"error":"internal"}"""))
+        account.set(Account("k", "m"))
+        linked.add(LinkedDevice("p1", "PC", "t"))
         failure { device.signOut() }
         assertEquals("PASS1", passes.get())
+        assertEquals(Account("k", "m"), account.get())
+        assertEquals(1, linked.list().size)
     }
 }

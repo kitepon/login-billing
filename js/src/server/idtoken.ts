@@ -14,11 +14,15 @@ type Jwk = JsonWebKey & { kid?: string };
 
 export class IdTokens {
   private readonly cache = new Map<Provider, { keys: Jwk[]; at: number }>();
+  private static readonly MIN_REFETCH_MS = 60_000;
   constructor(private readonly fetchFn: typeof fetch, private readonly now: () => number) {}
 
   private async keys(provider: Provider, kid: string): Promise<Jwk | undefined> {
     const saved = this.cache.get(provider);
-    if (!saved || this.now() - saved.at > KEYS_TTL_MS || !saved.keys.some((k) => k.kid === kid)) {
+    const stale = !saved || this.now() - saved.at > KEYS_TTL_MS;
+    // An unknown key id refetches at most once a minute, so random kids cannot make us hammer the provider.
+    const unknownKid = !!saved && !saved.keys.some((k) => k.kid === kid) && this.now() - saved.at >= IdTokens.MIN_REFETCH_MS;
+    if (stale || unknownKid) {
       let res: Response;
       try { res = await this.fetchFn(PROVIDERS[provider].keysUrl, { signal: AbortSignal.timeout(10_000) }); } catch { return fail("internal"); }
       if (!res.ok) return fail("internal");
@@ -58,8 +62,11 @@ export class IdTokens {
     if (typeof claims.sub !== "string" || !claims.sub) return fail("signin_invalid");
     // The id-only route promises that no e-mail or name reached the server: refuse a token that carries one.
     if (options.noPersonClaims && PERSON_CLAIMS.some((c) => c in claims)) return fail("signin_email_refused");
-    // The app hands Apple either the raw nonce or its SHA-256 hex; Google gets the raw value.
-    if (nonce !== undefined && claims.nonce !== nonce && claims.nonce !== hex(await sha256(utf8(nonce)))) return fail("signin_invalid");
+    // Apple carries the SHA-256 hex of the server-issued nonce, Google the nonce itself. No other form is accepted.
+    if (nonce !== undefined) {
+      const expected = provider === "apple" ? hex(await sha256(utf8(nonce))) : nonce;
+      if (claims.nonce !== expected) return fail("signin_invalid");
+    }
     return claims.sub;
   }
 }

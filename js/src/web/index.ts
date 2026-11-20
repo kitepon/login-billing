@@ -42,7 +42,19 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, 
   signal?.addEventListener("abort", () => { clearTimeout(t); reject(signal.reason ?? new Error("aborted")); }, { once: true });
 });
 
+const LOCAL = new Set(["localhost", "127.0.0.1", "[::1]"]);
+/** https only; http only for this machine. */
+function checkedBase(url: string): URL {
+  const u = new URL(url);
+  if (u.protocol !== "https:" && !(u.protocol === "http:" && LOCAL.has(u.hostname))) throw new Error("baseUrl must be https (http only for localhost)");
+  return u;
+}
+
+/** Errors worth another try while the slot lives: no answer, a server error, or too many requests. */
+const transient = (e: unknown) => !(e instanceof LoginBillingClientError) || e.status >= 500 || e.status === 429 || e.status === 0;
+
 export function createWebClient(options: WebClientOptions) {
+  const baseOrigin = checkedBase(options.baseUrl).origin;
   const base = options.baseUrl.replace(/\/+$/, "");
   const carrier = options.carrier ?? "cookie";
   const store = options.store;
@@ -62,10 +74,16 @@ export function createWebClient(options: WebClientOptions) {
     if (renewed && carrier === "bearer") await store!.set(renewed);
   }
 
-  async function post(path: string, body: unknown, withPass: boolean): Promise<Record<string, unknown>> {
+  async function post(path: string, body: unknown, withPass: boolean, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const headers = new Headers({ "content-type": "application/json" });
     if (withPass) await auth(headers);
-    const response = await f(base + "/" + path, { method: "POST", headers, body: JSON.stringify(body), credentials: carrier === "cookie" ? "include" : "omit" });
+    let response: Response;
+    try {
+      response = await f(base + "/" + path, { method: "POST", headers, body: JSON.stringify(body), credentials: carrier === "cookie" ? "include" : "omit", ...(signal ? { signal } : {}) });
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      throw new LoginBillingClientError("unreachable", 0);
+    }
     await keepRenewed(response);
     const json = (await response.json().catch(() => ({}))) as Record<string, unknown>;
     if (!response.ok) throw new LoginBillingClientError(typeof json.error === "string" ? json.error : "internal", response.status);
@@ -80,14 +98,25 @@ export function createWebClient(options: WebClientOptions) {
       return { qrPayload: r.qrPayload, shortCode: r.shortCode, checkNumber: r.checkNumber, expiresAt: r.expiresAt };
     },
 
-    /** Polls until the phone approves (true) or the slot ends (throws slot_gone). */
+    /**
+     * Polls until the phone approves (true) or the slot ends (throws slot_gone). Transient errors (no answer, 5xx, 429) keep
+     * polling until expiresAt; an abort stops at once and nothing is stored after it.
+     */
     async waitForPass(signal?: AbortSignal): Promise<true> {
       if (!slot) throw new LoginBillingClientError("slot_gone", 410);
       const s = slot;
       for (;;) {
+        signal?.throwIfAborted();
         if (Date.now() > s.expiresAt) { slot = undefined; throw new LoginBillingClientError("slot_gone", 410); }
-        const r = await post("handoff/take", { slotId: s.slotId, takeSecret: s.takeSecret, carrier }, false).catch((e) => { slot = undefined; throw e; });
-        if (r.status === "ready") {
+        let r: Record<string, unknown> | undefined;
+        try {
+          r = await post("handoff/take", { slotId: s.slotId, takeSecret: s.takeSecret, carrier }, false, signal);
+        } catch (e) {
+          signal?.throwIfAborted();
+          if (!transient(e)) { slot = undefined; throw e; }
+        }
+        signal?.throwIfAborted();
+        if (r?.status === "ready") {
           slot = undefined;
           if (carrier === "bearer" && typeof r.pass === "string") await store!.set(r.pass);
           return true;
@@ -101,19 +130,26 @@ export function createWebClient(options: WebClientOptions) {
       return carrier === "bearer" ? store!.get() : undefined;
     },
 
-    /** fetch with the pass attached; picks up a renewed pass. */
+    /** fetch with the pass attached (base origin only); picks up a renewed pass. Other origins: bad_request, nothing sent. */
     async authorizedRequest(input: string | URL, init: RequestInit = {}): Promise<Response> {
+      const target = new URL(input, base + "/");
+      if (target.origin !== baseOrigin) throw new LoginBillingClientError("bad_request", 0);
       const headers = new Headers(init.headers);
       await auth(headers);
-      const response = await f(input, { ...init, headers, credentials: carrier === "cookie" ? "include" : "omit" });
+      const response = await f(target, { ...init, headers, credentials: carrier === "cookie" ? "include" : "omit" });
       await keepRenewed(response);
       return response;
     },
 
-    /** Refuses this device's own pass on the server and forgets it here. */
+    /** Refuses this device's own pass on the server and forgets it here. When the call did not reach the server, the pass is kept so sign-out can be retried. */
     async signOut(): Promise<void> {
-      try { await post("signout", {}, true); }
-      finally { if (carrier === "bearer") await store!.delete(); }
+      try {
+        await post("signout", {}, true);
+      } catch (e) {
+        const dead = e instanceof LoginBillingClientError && e.code.startsWith("pass_");
+        if (!dead) throw e;
+      }
+      if (carrier === "bearer") await store!.delete();
     },
   };
 }

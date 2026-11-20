@@ -10,7 +10,9 @@ async function setup() {
   const f = fakeFetch([(u) => u.host === "appleid.apple.com" ? json({ keys: [{ ...rsa.jwk, kid: "kid1" }] }) : undefined]);
   const lb = createLoginBilling({ signIn: { apple: ["b"] }, products: [{ productId: "m", store: "apple", kind: "subscription" }], kKey: new Uint8Array(32).fill(1), passKeys: { current: { id: "k1", key: new Uint8Array(32).fill(2) } }, storage: new MemoryStorage(), billing: "off", fetch: f.fetch });
   const h = createHandler(lb, { prefix: "/auth/v1", origins: ["https://app.example"] });
-  const phone = await lb.signIn({ provider: "apple", idToken: await idToken(rsa.pair.privateKey, { iss: "https://appleid.apple.com", aud: "b", sub: SUB, exp: Math.floor(Date.now() / 1000) + 600 }) });
+  const { nonce } = await lb.signInNonce();
+  const hashed = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(nonce))).toString("hex");
+  const phone = await lb.signIn({ provider: "apple", idToken: await idToken(rsa.pair.privateKey, { iss: "https://appleid.apple.com", aud: "b", sub: SUB, exp: Math.floor(Date.now() / 1000) + 600, nonce: hashed }), nonce });
   // A tiny browser: keeps cookies for the API origin and sends Origin like a page on app.example would.
   const jar = new Map<string, string>();
   const browserFetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -68,4 +70,49 @@ test("desktop: bearer pass kept in the product's store; slot end is reported", a
   assert.equal(saved, undefined);
   await assert.rejects(app.waitForPass(), (e: unknown) => e instanceof LoginBillingClientError && e.code === "slot_gone");
   assert.throws(() => createWebClient({ baseUrl: "x", carrier: "bearer" }));
+});
+
+test("web client: https only, base origin only, abort, transient errors, offline sign-out keeps the pass", async () => {
+  assert.throws(() => createWebClient({ baseUrl: "http://api.example/auth/v1" }));
+  assert.ok(createWebClient({ baseUrl: "http://localhost:8787/auth/v1" }));
+  const { lb, phone, h } = await setup();
+  let saved: string | undefined = "PASS";
+  const store: PassStore = { get: async () => saved, set: async (p) => { saved = p; }, delete: async () => { saved = undefined; } };
+  const sent: string[] = [];
+  let failNext = 0;
+  let offline = false;
+  const desktopFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = new Request(input, init);
+    sent.push(new URL(req.url).origin);
+    if (offline) throw new TypeError("network down");
+    if (failNext > 0) { failNext--; return new Response('{"error":"internal"}', { status: 500 }); }
+    return (await h.handle(req)) ?? new Response("{}", { status: 200 });
+  }) as typeof fetch;
+  const app = createWebClient({ baseUrl: "https://api.example/auth/v1", carrier: "bearer", store, fetch: desktopFetch, pollMs: 2 });
+  await assert.rejects(app.authorizedRequest("https://evil.example/steal"), (e: unknown) => e instanceof LoginBillingClientError && e.code === "bad_request");
+  assert.ok(!sent.includes("https://evil.example"), "nothing sent to another origin");
+  await app.authorizedRequest("/api/me");
+  const s = await app.startLogin("Desktop");
+  failNext = 2;
+  const waiting = app.waitForPass();
+  await new Promise((r) => setTimeout(r, 20));
+  await lb.handoffApprove(phone.pass, { shortCode: s.shortCode });
+  await lb.handoffConfirm(phone.pass, { slotId: slotIdFromQr(s.qrPayload)! });
+  assert.equal(await waiting, true, "two 500s did not drop the slot");
+  const own = saved!;
+  offline = true;
+  await assert.rejects(app.signOut());
+  assert.equal(saved, own, "offline sign-out keeps the pass");
+  offline = false;
+  await app.signOut();
+  assert.equal(saved, undefined);
+  const s2 = await app.startLogin("Desktop");
+  const ctl = new AbortController();
+  const w2 = app.waitForPass(ctl.signal);
+  ctl.abort();
+  await assert.rejects(w2);
+  await lb.handoffApprove(phone.pass, { shortCode: s2.shortCode });
+  await lb.handoffConfirm(phone.pass, { slotId: slotIdFromQr(s2.qrPayload)! });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(saved, undefined, "nothing stored after the abort");
 });

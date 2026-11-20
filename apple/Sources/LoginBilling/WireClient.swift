@@ -47,8 +47,11 @@ struct SigninBody: Encodable {
     let receipts: [Receipt]?
     let deviceLabel: String?
 }
-struct SigninAnswer: Decodable { let pass: String; let k: String; let purchaseMark: String; let entitlements: [Entitlement]; let credited: [Credited] }
-struct ReceiptAnswer: Decodable { let pass: String; let entitlements: [Entitlement]; let credited: [Credited] }
+/// One per receipt sent, in order: "attached", "other_account", "invalid" or "store_unreachable".
+struct ReceiptResult: Decodable, Equatable { let result: String }
+struct NonceAnswer: Decodable { let nonce: String }
+struct SigninAnswer: Decodable { let pass: String; let k: String; let purchaseMark: String; let entitlements: [Entitlement]; let credited: [Credited]; let receiptResults: [ReceiptResult]? }
+struct ReceiptAnswer: Decodable { let pass: String; let entitlements: [Entitlement]; let credited: [Credited]; let receiptResults: [ReceiptResult]? }
 struct ApproveAnswer: Decodable { let slotId: String; let deviceLabel: String; let checkNumber: String }
 struct ConfirmAnswer: Decodable { let issuedPassId: String }
 struct OkAnswer: Decodable { let ok: Bool }
@@ -56,20 +59,28 @@ struct StopAllAnswer: Decodable { let ok: Bool; let pass: String? }
 private struct ErrorBody: Decodable { let error: String }
 private struct Empty: Encodable {}
 
-/// Speaks wire v1 (docs/wire-v1.md). The pass for authenticated paths comes from the PassStore;
-/// a renewed pass in the Login-Billing-Pass header goes back into it.
+/// The pass goes to the base origin only: a redirect is never followed.
+private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+/// Speaks wire v1 (docs/wire-v1.md). The pass for authenticated paths comes from the PassSlot;
+/// a renewed pass in the Login-Billing-Pass header goes back into it only while the pass sent is still the current one.
 final class WireClient: Sendable {
     static let renewedPassHeader = "Login-Billing-Pass"
     private let baseURL: URL
     private let session: URLSession
-    private let passes: PassStore
+    private let passes: PassSlot
 
-    init(baseURL: URL, passes: PassStore, configuration: URLSessionConfiguration) {
+    init(baseURL: URL, passes: PassSlot, configuration: URLSessionConfiguration) {
         self.baseURL = baseURL
         self.passes = passes
-        self.session = URLSession(configuration: configuration)
+        self.session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
     }
 
+    func signinNonce() async throws -> NonceAnswer { try await post("signin/nonce", Empty(), authed: false) }
     func signin(_ body: SigninBody) async throws -> SigninAnswer { try await post("signin", body, authed: false) }
     func receipt(_ receipts: [Receipt]) async throws -> ReceiptAnswer { try await post("receipt", ["receipts": receipts]) }
     func approve(slotId: String) async throws -> ApproveAnswer { try await post("handoff/approve", ["slotId": slotId]) }
@@ -81,10 +92,12 @@ final class WireClient: Sendable {
 
     private func post<B: Encodable, R: Decodable>(_ path: String, _ body: B, authed: Bool = true) async throws -> R {
         var request = URLRequest(url: baseURL.appending(path: path))
+        var sent: String?
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if authed {
-            guard let pass = passes.readString(Account.pass) else { throw LoginBillingError(code: "pass_invalid", status: 401) }
+            guard let pass = passes.current() else { throw LoginBillingError(code: "pass_invalid", status: 401) }
+            sent = pass
             request.setValue("Bearer " + pass, forHTTPHeaderField: "Authorization")
         }
         request.httpBody = try JSONEncoder().encode(body)
@@ -97,9 +110,7 @@ final class WireClient: Sendable {
             let code = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error ?? "internal"
             throw LoginBillingError(code: code, status: http.statusCode)
         }
-        if let renewed = http.value(forHTTPHeaderField: Self.renewedPassHeader), !renewed.isEmpty {
-            try passes.writeString(Account.pass, renewed)
-        }
+        if let renewed = http.value(forHTTPHeaderField: Self.renewedPassHeader), !renewed.isEmpty, let sent { passes.renew(renewed, ifCurrent: sent) }
         do { return try JSONDecoder().decode(R.self, from: data) } catch { throw LoginBillingError(code: "bad_response", status: http.statusCode) }
     }
 }

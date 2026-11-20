@@ -15,6 +15,7 @@ import com.android.billingclient.api.queryProductDetails
 import com.android.billingclient.api.queryPurchasesAsync
 import dev.kitepon.loginbilling.core.LoginBillingException
 import dev.kitepon.loginbilling.core.Receipt
+import dev.kitepon.loginbilling.core.ReceiptOutcome
 import dev.kitepon.loginbilling.core.ReceiptResult
 import dev.kitepon.loginbilling.core.StoreDevice
 import kotlinx.coroutines.CompletableDeferred
@@ -38,6 +39,25 @@ fun receiptsOf(purchases: List<PurchaseInfo>): List<Receipt> =
         .flatMap { p -> p.productIds.map { Receipt("google", productId = it, purchaseToken = p.purchaseToken) } }
         .distinct()
 
+/**
+ * Sends receipts and remembers, for this process run only, the ones the server will never take
+ * (other_account, invalid) so they are not sent again. The server acknowledges and consumes; nothing here does.
+ */
+internal class ReceiptDelivery(private val attach: suspend (List<Receipt>) -> ReceiptResult) {
+    private val refused = HashSet<Receipt>()
+
+    @Synchronized fun fresh(receipts: List<Receipt>) = receipts.filter { it !in refused }
+
+    @Synchronized fun record(sent: List<Receipt>, results: List<ReceiptOutcome>) {
+        sent.zip(results).forEach { (r, o) -> if (o == ReceiptOutcome.OTHER_ACCOUNT || o == ReceiptOutcome.INVALID) refused += r }
+    }
+
+    suspend fun send(receipts: List<Receipt>): ReceiptResult = attach(receipts).also { record(receipts, it.receiptResults) }
+
+    /** Every PURCHASED purchase not refused before goes to the server, whether or not a purchase() call is waiting. Null: nothing to send. */
+    suspend fun deliver(purchases: List<PurchaseInfo>): ReceiptResult? = fresh(receiptsOf(purchases)).takeIf { it.isNotEmpty() }?.let { send(it) }
+}
+
 internal fun Purchase.info() = PurchaseInfo(products, purchaseToken, purchaseState == Purchase.PurchaseState.PURCHASED)
 
 /**
@@ -51,6 +71,7 @@ class PlayBilling(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
     @Volatile private var pending: CompletableDeferred<ReceiptResult?>? = null
+    private val delivery = ReceiptDelivery(device::attachReceipts)
     private val connecting = Mutex()
     private val client = BillingClient.newBuilder(context.applicationContext)
         .setListener { result, purchases -> onUpdated(result, purchases.orEmpty()) }
@@ -79,15 +100,17 @@ class PlayBilling(
     }
 
     /**
-     * Opens the Play purchase screen with [k] as the obfuscated account id (the mark), then sends the receipt.
-     * Returns the server's answer, or null when nothing was bought yet (user cancelled, or the purchase is pending: refresh() picks it up later).
+     * Opens the Play purchase screen with the purchase mark from sign-in as the obfuscated account id, then sends the receipt.
+     * Throws pass_invalid before anything is launched when there is no pass: a purchase the server cannot acknowledge is refunded after 3 days.
+     * Returns the server's answer, or null when nothing was bought yet (user cancelled, or the purchase is pending: the listener sends it when it completes).
      * A subscription needs an offer; without [offerToken] the first offer is used.
      */
-    suspend fun purchase(activity: Activity, productDetails: ProductDetails, k: String, offerToken: String? = null): ReceiptResult? {
+    suspend fun purchase(activity: Activity, productDetails: ProductDetails, offerToken: String? = null): ReceiptResult? {
+        val mark = device.requirePurchaseMark()
         connect()
         val offer = offerToken ?: productDetails.subscriptionOfferDetails?.firstOrNull()?.offerToken
         val item = BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(productDetails).apply { offer?.let { setOfferToken(it) } }.build()
-        val params = BillingFlowParams.newBuilder().setProductDetailsParamsList(listOf(item)).setObfuscatedAccountId(k).build()
+        val params = BillingFlowParams.newBuilder().setProductDetailsParamsList(listOf(item)).setObfuscatedAccountId(mark).build()
         val waiter = CompletableDeferred<ReceiptResult?>()
         pending = waiter
         if (client.launchBillingFlow(activity, params).responseCode != BillingClient.BillingResponseCode.OK) {
@@ -97,7 +120,8 @@ class PlayBilling(
         return waiter.await()
     }
 
-    // Also runs for purchases that finish later (pending ones), when nobody is waiting.
+    // Also runs for purchases that finish later (pending ones) or outside the app: they are sent although nobody is waiting.
+    // If sending fails with nobody waiting, start() or refresh() sends them again.
     private fun onUpdated(result: BillingResult, purchases: List<Purchase>) {
         val waiter = pending
         pending = null
@@ -105,8 +129,7 @@ class PlayBilling(
             try {
                 when (result.responseCode) {
                     BillingClient.BillingResponseCode.OK -> {
-                        val receipts = receiptsOf(purchases.map { it.info() })
-                        waiter?.complete(if (receipts.isEmpty()) null else device.attachReceipts(receipts))
+                        waiter?.complete(delivery.deliver(purchases.map { it.info() }))
                     }
                     BillingClient.BillingResponseCode.USER_CANCELED -> waiter?.complete(null)
                     else -> waiter?.completeExceptionally(LoginBillingException("purchase_failed"))
@@ -117,7 +140,7 @@ class PlayBilling(
         }
     }
 
-    /** The receipts of every purchase Play still holds for this account (subscriptions and one-time products). */
+    /** The receipts of every purchase Play still holds for this account (subscriptions and one-time products), minus those refused in this run. */
     suspend fun receipts(): List<Receipt> {
         connect()
         val all = listOf(BillingClient.ProductType.SUBS, BillingClient.ProductType.INAPP).flatMap { type ->
@@ -125,9 +148,14 @@ class PlayBilling(
             if (r.billingResult.responseCode != BillingClient.BillingResponseCode.OK) throw LoginBillingException("billing_unavailable")
             r.purchasesList.map { it.info() }
         }
-        return receiptsOf(all)
+        return delivery.fresh(receiptsOf(all))
     }
 
+    internal suspend fun send(receipts: List<Receipt>) = delivery.send(receipts)
+
+    /** For a sign-in that carried [sent] itself. */
+    internal fun record(sent: List<Receipt>, results: List<ReceiptOutcome>) = delivery.record(sent, results)
+
     /** Sends every current purchase to the server (restore, renewals, pending ones that completed). Entitlements come back even with none. */
-    suspend fun refresh(): ReceiptResult = device.attachReceipts(receipts())
+    suspend fun refresh(): ReceiptResult = send(receipts())
 }
