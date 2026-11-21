@@ -10,7 +10,13 @@ export const STATUS = {
   origin_refused: 403,
   not_store_device: 403,
   account_mismatch: 409,
+  return_refused: 400,
+  provider_unknown: 400,
+  ticket_invalid: 401,
+  ticket_ended: 401,
   slot_gone: 410,
+  login_gone: 410,
+  proof_gone: 410,
   rate_limited: 429,
   internal: 500,
 } as const;
