@@ -1,6 +1,6 @@
 # login-billing
 
-Shared login and billing library for kitepon products. It implements Mint's public contract (version 1.15) and the "receipt-on-device login with QR passes" mechanism:
+Shared login and billing library for kitepon products. It implements Mint's public contract (version 1.16) and the "receipt-on-device login with QR passes" mechanism:
 Apple/Google sign-in only, App Store / Google Play only, and nothing about login or billing is written on the server except short-lived handoff slots and refused pass ids.
 
 | Part | Path | Form |
@@ -41,7 +41,7 @@ authorizedRequest is the simple path. A product that keeps its own HTTP stack us
 - On workerd (or any runtime without shared memory), supply a Storage backed by a Durable Object. MemoryStorage is for single-process servers and tests only.
 - deviceLabel must not contain a person's name. Use the model ("iPhone", "Chrome on Windows"), not the device name the user typed.
 - Phone parts: call start() at launch and on foreground, so late purchases reach the server.
-- Lost or stolen phone (contract 1.14): stopAllOthers is a sign-in (Apple or Google sheet) that stops every other login of the account in the same call; a pass alone cannot do it. A confirm screen for a QR login says to approve only a login the person started on a device in front of them that shows the same number; the label is the name that device gave itself.
+- Lost or stolen phone (contract 1.14, 1.16): stopAllOthers is a sign-in (Apple or Google sheet) that stops every other login of the account in the same call; a pass alone cannot do it. On a device that holds an account it stops that account only: another account on the sheet answers account_mismatch and nothing changes (tell the person to sign in with the right account, or sign out first). A confirm screen for a QR login says to approve only a login the person started on a device in front of them that shows the same number; the label is the name that device gave itself.
 - Pass answers (contract 1.15): the phone parts apply an answer only while the sign-in it was sent under is still the device's; an answer of an earlier sign-in answers pass_changed and changes nothing. Two calls of one sign-in never cause pass_changed. With your own HTTP stack always hand noteResponse the Authorization value you sent.
 - Purchases of another account (contract 1.13): purchase() answers the server's word (attached, other account, not yet confirmed, invalid, ended); show other_account as a failure with its cause and the way out, never as bought. otherAccountProducts lists such purchases on the device. Never finish, hide or delete them yourself: they leave when their account signs in on the device or their contract ends. A test server never shares the production kKey and buys only under conformity (a), (b) or (c) of the contract.
 - Phone parts, other OS (contract 1.10): a phone app can also be logged in by a phone of the other store with startLogin(deviceLabel) and waitForPass(), as the web part. Read passKind: with a handoff pass hide buying and the store-device screens (approve, linked devices, stop); those calls refuse with not_store_device. To buy with this phone's own store the person signs out and signs in natively (another account).

@@ -223,7 +223,12 @@ class StoreDevice(
     }
 
     private fun kotlinx.serialization.json.JsonObjectBuilder.signInExtras(stopOthers: Boolean) {
-        if (stopOthers) put("stopOthers", true)
+        if (stopOthers) {
+            put("stopOthers", true)
+            // The stop applies to the account this device holds (contract 1.16); another account on the sheet gets account_mismatch and nothing changes here.
+            // The account record outlives an expired or unreadable pass, so it is read from there, not from the pass.
+            account.get()?.k?.let { put("heldK", it) }
+        }
         passStore.get()?.let { put("replaces", it) }
     }
 

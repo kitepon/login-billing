@@ -51,6 +51,8 @@ struct SigninBody: Encodable {
     /// Contract 1.14: stop every older login of the account in this call (SEC-058); the pass this device kept until now, refused by the server (SEC-061).
     var stopOthers: Bool? = nil
     var replaces: String? = nil
+    /// Contract 1.16: with stopOthers, the account this device holds; another account on the sheet gets account_mismatch before any write.
+    var heldK: String? = nil
 }
 /// One per receipt sent, in order: "attached", "other_account", "invalid" or "store_unreachable".
 struct ReceiptResult: Decodable, Equatable { let result: String }

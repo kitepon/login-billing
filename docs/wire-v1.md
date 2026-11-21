@@ -19,7 +19,7 @@ A pass is "store" (issued by signin; kept through renewal and receipt) or "hando
 | Path | Pass | Body | Answer |
 |---|---|---|---|
 | signin/nonce | - | {} | { nonce, expiresAt }: valid 5 minutes, usable once |
-| signin | - | { provider: "apple" or "google", idToken, nonce, receipts?: Receipt[], deviceLabel?, stopOthers?: true, replaces?: pass } (1.14). stopOthers: in this call every pass of the same K whose login started before now is refused and the pass returned starts now; it is the only way to stop all others (SEC-058). replaces: the pass this device kept until now; its pass id is refused in the same call; a replaced pass that cannot be refused (unreadable, expired, storage full) never fails the sign-in (SEC-061). The nonce comes from signin/nonce and is required. Apple: the id token's nonce claim is the SHA-256 hex of it, so the app hands Apple sha256hex(nonce). Google: the claim is the nonce itself. Google id-only route (off unless the server configures googleCode): { provider: "google", authCode, receipts?, deviceLabel?, stopOthers?, replaces? }, no nonce | { pass, k, purchaseMark, entitlements, credited, receiptResults } |
+| signin | - | { provider: "apple" or "google", idToken, nonce, receipts?: Receipt[], deviceLabel?, stopOthers?: true, replaces?: pass, heldK?: K } (1.14; heldK 1.16). stopOthers: in this call every pass of the same K whose login started before now is refused and the pass returned starts now; it is the only way to stop all others (SEC-058). heldK (1.16): the account number the device holds, sent by the phone parts with stopOthers; when it is present and the sign-in is another account the answer is 409 account_mismatch before any write (no notBefore, the replaced pass not refused, no pass issued; the nonce is spent). A device with no account sends none and stops the others of whoever signs in. replaces: the pass this device kept until now; its pass id is refused in the same call; a replaced pass that cannot be refused (unreadable, expired, storage full) never fails the sign-in (SEC-061). The nonce comes from signin/nonce and is required. Apple: the id token's nonce claim is the SHA-256 hex of it, so the app hands Apple sha256hex(nonce). Google: the claim is the nonce itself. Google id-only route (off unless the server configures googleCode): { provider: "google", authCode, receipts?, deviceLabel?, stopOthers?, replaces?, heldK? }, no nonce | { pass, k, purchaseMark, entitlements, credited, receiptResults } |
 | receipt | store | { receipts: Receipt[] } | { pass, entitlements, credited, receiptResults } |
 | handoff/start | - | { deviceLabel } | { slotId, qrPayload, shortCode, takeSecret, checkNumber, expiresAt } |
 | handoff/approve | store | { slotId } or { shortCode } | { slotId, deviceLabel, checkNumber } |
@@ -57,6 +57,7 @@ Answer body: { error: <code> }. No other text.
 | no_entitlement | 402 |
 | origin_refused | 403 |
 | not_store_device | 403 |
+| account_mismatch | 409 (signin with heldK of another account, 1.16) |
 | slot_gone | 410 |
 | rate_limited | 429 (also: the product's storage is full) |
 | internal | 500 |

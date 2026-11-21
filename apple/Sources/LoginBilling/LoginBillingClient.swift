@@ -147,13 +147,14 @@ public actor LoginBillingClient {
 
     /// The part after the Apple sheet. The first 20 receipts go with the sign-in, the rest in further receipt calls.
     func signIn(idToken: String, nonce: String, pending: [PendingReceipt] = [], deviceLabel: String? = nil, stopOthers: Bool = false) async throws {
-        // Another account may own what was refused before: a sign-in sends everything StoreKit holds.
-        skipped = []
-        otherAccount = [:]
-        let todo = unsent(pending)
+        // Another account may own what was refused before: a sign-in sends everything StoreKit holds. Nothing is cleared before the answer,
+        // so a refused sign-in (account_mismatch, contract 1.16) changes nothing on the device.
+        let todo = pending
         let first = Array(todo.prefix(Self.chunkSize))
         let kept = slot.current()
-        let a = try await wire.signin(SigninBody(idToken: idToken, nonce: nonce, receipts: first.isEmpty ? nil : first.map(\.receipt), deviceLabel: deviceLabel, stopOthers: stopOthers ? true : nil, replaces: kept))
+        // The stop applies to the account this device holds; K outlives an expired or unreadable pass, so it is read from K, not from the pass.
+        let held = stopOthers ? k : nil
+        let a = try await wire.signin(SigninBody(idToken: idToken, nonce: nonce, receipts: first.isEmpty ? nil : first.map(\.receipt), deviceLabel: deviceLabel, stopOthers: stopOthers ? true : nil, replaces: kept, heldK: held))
         // SEC-061: the kept pass goes first (the server refused it in this call), then K and the mark, then the new pass.
         // An interrupted sign-in leaves no pass, never the kept one beside another account's K.
         try slot.delete()

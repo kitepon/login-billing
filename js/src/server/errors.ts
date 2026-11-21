@@ -9,6 +9,7 @@ export const STATUS = {
   no_entitlement: 402,
   origin_refused: 403,
   not_store_device: 403,
+  account_mismatch: 409,
   slot_gone: 410,
   rate_limited: 429,
   internal: 500,

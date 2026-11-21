@@ -45,8 +45,8 @@ class AndroidLoginBilling(
     val passKind: PassKind get() = device.passKind
 
     /** Without Play Billing (no Play Store, connection trouble) the sign-in goes on with no receipts: the pass then has no contract. */
-    private suspend fun heldReceipts(): List<Receipt> =
-        try { billing.receipts() } catch (e: LoginBillingException) { if (e.code == "billing_unavailable") emptyList() else throw e }
+    private suspend fun heldReceipts(all: Boolean = false): List<Receipt> =
+        try { billing.receipts(all) } catch (e: LoginBillingException) { if (e.code == "billing_unavailable") emptyList() else throw e }
 
     /**
      * Gets a server nonce, signs in with Google (Credential Manager gets the same nonce), then the pass.
@@ -63,8 +63,8 @@ class AndroidLoginBilling(
      * only this sign-in's answers (an answer for the previous pass is dropped as pass_changed; contract 1.14, O1).
      */
     private suspend fun signedIn(withPurchases: Boolean, call: suspend (List<Receipt>, (SignInResult) -> Unit) -> SignInResult): SignInResult {
-        billing.forget()
-        val receipts = if (withPurchases) heldReceipts() else emptyList()
+        // Everything Play holds, without forgetting anything first: a refused sign-in (account_mismatch, 1.16) changes nothing here.
+        val receipts = if (withPurchases) heldReceipts(all = true) else emptyList()
         // Recorded under the device's sign-in guard, together with the new pass (contract 1.15, R1).
         return call(receipts) {
             billing.forget()

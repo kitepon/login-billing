@@ -493,6 +493,35 @@ test("SEC-058 N1 (contract 1.15): a confirm opened before a stopOthers sign-in a
   assert.equal((await lb.check(fresh)).k, K, "a device the new sign-in approves lives");
 });
 
+test("1.16: a stop from a device that holds an account applies to that account only; a device with none stops whoever signs in", async () => {
+  const lb = make();
+  const meant = await signApple(lb); // the account the person means (K)
+  const other = await signGoogle(lb); // another account (GK) with its own device
+  clock += 1000;
+  await assert.rejects(signGoogle(lb, { stopOthers: true, replaces: meant.pass, heldK: K }), code("account_mismatch"), "the sheet answered with another account");
+  assert.equal((await lb.check(meant.pass)).k, K, "the held account's pass is not refused");
+  assert.equal((await lb.check(other.pass)).k, GK, "the other account's devices are not stopped");
+  assert.equal(await storage.get("notbefore:" + GK), undefined, "no notBefore written");
+  assert.equal(await storage.get("notbefore:" + K), undefined);
+  for (const forged of [GK.toUpperCase().replace(/./, "0"), "x", 7, {}]) {
+    await assert.rejects(signGoogle(lb, { stopOthers: true, heldK: forged }), code("account_mismatch"), "a forged number only refuses the caller's own stop");
+  }
+  assert.equal((await lb.check(other.pass)).k, GK);
+  const n = await lb.signInNonce();
+  await assert.rejects(lb.signIn({ provider: "apple", idToken: await appleToken({ nonce: await sha(n.nonce) }), nonce: n.nonce, stopOthers: true, heldK: GK }), code("account_mismatch"));
+  await assert.rejects(lb.signIn({ provider: "apple", idToken: await appleToken({ nonce: await sha(n.nonce) }), nonce: n.nonce }), code("signin_invalid"), "the nonce is spent as usual");
+  const r = await signApple(lb, { stopOthers: true, replaces: meant.pass, heldK: K.toUpperCase() });
+  await assert.rejects(lb.check(meant.pass), code("pass_refused"), "the matching stop stops the held account's older passes");
+  assert.equal((await lb.check(r.pass)).k, K);
+  assert.equal((await lb.check(other.pass)).k, GK, "another account is never touched");
+  clock += 1000;
+  const lost = await signGoogle(lb, { stopOthers: true }); // a new phone holds no account: the lost-phone case
+  await assert.rejects(lb.check(other.pass), code("pass_refused"));
+  assert.equal((await lb.check(lost.pass)).k, GK);
+  const switched = await signGoogle(lb, { replaces: r.pass, heldK: undefined });
+  assert.equal(switched.k, GK, "a plain sign-in over another account's pass stays an account switch");
+});
+
 test("SEC-061: signIn refuses the replaced pass in the same call; one that cannot be refused never fails the sign-in", async () => {
   const lb = make();
   const a = await signApple(lb);
