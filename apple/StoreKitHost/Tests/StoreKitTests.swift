@@ -56,7 +56,7 @@ import Testing
         let stub = serverStub()
         let client = try await signedInClient(stub)
 
-        #expect(try await client.purchase("unlock") == .purchased)
+        #expect(try await client.purchase("unlock") == .attached)
 
         let t = try #require(await current().first { $0.productID == "unlock" })
         #expect(t.appAccountToken == UUID(uuidString: testMark))
@@ -141,7 +141,7 @@ import Testing
         let stub = serverStub { $0.path == "receipt" ? .init(body: receiptJSON(results: resultsJSON($0, result.value))) : nil }
         let client = try await signedInClient(stub)
 
-        #expect(try await client.purchase("coins") == .purchased)
+        #expect(try await client.purchase("coins") == .notConfirmed)
         let t = try #require(await unfinished().first { $0.productID == "coins" })
         #expect(receiptCalls(stub, with: String(t.id)) == 1)
 
@@ -158,12 +158,14 @@ import Testing
         let stub = serverStub { $0.path == "receipt" ? .init(body: receiptJSON(results: resultsJSON($0, "other_account"))) : nil }
         let client = try await signedInClient(stub)
 
-        _ = try await client.purchase("coins")
+        #expect(try await client.purchase("coins") == .otherAccount, "the server's word, no error (contract 1.13)")
+        #expect(await client.otherAccountProducts == ["coins"])
         let t = try #require(await unfinished().first { $0.productID == "coins" })
         try await client.refresh()
         try await client.refresh()
         #expect(receiptCalls(stub, with: String(t.id)) == 1)
         #expect(await unfinished().contains { $0.id == t.id })
+        #expect(await client.otherAccountProducts == ["coins"], "still held, still another account's")
     }
 
     /// A purchase made outside purchase() arrives through Transaction.updates, once, however often start() runs.

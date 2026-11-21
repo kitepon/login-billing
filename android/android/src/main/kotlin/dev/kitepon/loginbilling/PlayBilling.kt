@@ -41,22 +41,41 @@ fun receiptsOf(purchases: List<PurchaseInfo>): List<Receipt> =
         .distinct()
 
 /**
- * Sends receipts and remembers, for this process run only, the ones the server will never take
- * (other_account, invalid) so they are not sent again. The server acknowledges and consumes; nothing here does.
+ * Sends receipts and remembers, for this process run only, the ones not to send again: other_account and invalid
+ * (kept for a later run) and ended (Google has nothing to finish). The server acknowledges and consumes; nothing here does.
+ * Also keeps the receipts answered other_account, for otherAccountProducts (contract 1.13).
  */
 internal class ReceiptDelivery(private val attach: suspend (List<Receipt>) -> ReceiptResult) {
     private val refused = HashSet<Receipt>()
+    private val otherAccount = HashSet<Receipt>()
 
     @Synchronized fun fresh(receipts: List<Receipt>) = receipts.filter { it !in refused }
 
     @Synchronized fun record(sent: List<Receipt>, results: List<ReceiptOutcome>) {
-        sent.zip(results).forEach { (r, o) -> if (o == ReceiptOutcome.OTHER_ACCOUNT || o == ReceiptOutcome.INVALID) refused += r }
+        sent.zip(results).forEach { (r, o) ->
+            if (o == ReceiptOutcome.OTHER_ACCOUNT || o == ReceiptOutcome.INVALID || o == ReceiptOutcome.ENDED) refused += r
+            if (o == ReceiptOutcome.OTHER_ACCOUNT) otherAccount += r else otherAccount -= r
+        }
     }
+
+    /** [all] is every purchase Play holds now: an other_account purchase Play no longer lists is no longer on this device. */
+    @Synchronized fun held(all: List<Receipt>) { otherAccount.retainAll(all.toSet()) }
+
+    /** A sign-in or sign-out: another account may own what was refused. */
+    @Synchronized fun reset() { refused.clear(); otherAccount.clear() }
+
+    @Synchronized fun otherAccountProducts(): List<String> = otherAccount.mapNotNull { it.productId }.distinct().sorted()
 
     suspend fun send(receipts: List<Receipt>): ReceiptResult = attach(receipts).also { record(receipts, it.receiptResults) }
 
-    /** Every PURCHASED purchase not refused before goes to the server, whether or not a purchase() call is waiting. Null: nothing to send. */
-    suspend fun deliver(purchases: List<PurchaseInfo>): ReceiptResult? = fresh(receiptsOf(purchases)).takeIf { it.isNotEmpty() }?.let { send(it) }
+    /**
+     * Every PURCHASED purchase not refused before goes to the server, whether or not a purchase() call is waiting.
+     * Answers the server's word per product id; null: nothing to send.
+     */
+    suspend fun deliver(purchases: List<PurchaseInfo>): Map<String, ReceiptOutcome>? =
+        fresh(receiptsOf(purchases)).takeIf { it.isNotEmpty() }?.let { sent ->
+            sent.zip(send(sent).receiptResults).associate { (r, o) -> r.productId.orEmpty() to o }
+        }
 }
 
 internal enum class Update { OK, CANCELED, FAILED }
@@ -66,7 +85,7 @@ internal enum class Update { OK, CANCELED, FAILED }
  * completes later, or one made outside the app, is sent although no purchase() call waits. Pending ones are not sent
  * (receiptsOf). A failure with nobody waiting stays quiet; start() or refresh() sends the purchase again.
  */
-internal suspend fun onPurchasesUpdated(update: Update, purchases: List<PurchaseInfo>, waiter: CompletableDeferred<ReceiptResult?>?, delivery: ReceiptDelivery) {
+internal suspend fun onPurchasesUpdated(update: Update, purchases: List<PurchaseInfo>, waiter: CompletableDeferred<Map<String, ReceiptOutcome>?>?, delivery: ReceiptDelivery) {
     try {
         when (update) {
             Update.OK -> {
@@ -95,7 +114,7 @@ class PlayBilling(
     private val device: StoreDevice,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
-    @Volatile private var pending: CompletableDeferred<ReceiptResult?>? = null
+    @Volatile private var pending: CompletableDeferred<Map<String, ReceiptOutcome>?>? = null
     private val delivery = ReceiptDelivery(device::attachReceipts)
     private val connecting = Mutex()
     private val client = BillingClient.newBuilder(context.applicationContext)
@@ -127,22 +146,25 @@ class PlayBilling(
     /**
      * Opens the Play purchase screen with the purchase mark from sign-in as the obfuscated account id, then sends the receipt.
      * Throws pass_invalid before anything is launched when there is no pass: a purchase the server cannot acknowledge is refunded after 3 days.
-     * Returns the server's answer, or null when nothing was bought yet (user cancelled, or the purchase is pending: the listener sends it when it completes).
+     * Returns the server's word on that purchase (contract 1.13): ATTACHED, OTHER_ACCOUNT (it is shown as a failure, never as bought),
+     * STORE_UNREACHABLE (not yet confirmed; sent again), INVALID or ENDED. No error is raised for a refused purchase.
+     * Null when nothing was bought yet (user cancelled, or the purchase is pending: the listener sends it when it completes).
      * A subscription needs an offer; without [offerToken] the first offer is used.
      */
-    suspend fun purchase(activity: Activity, productDetails: ProductDetails, offerToken: String? = null): ReceiptResult? {
+    suspend fun purchase(activity: Activity, productDetails: ProductDetails, offerToken: String? = null): ReceiptOutcome? {
         val mark = device.requirePurchaseMark()
         connect()
         val offer = offerToken ?: productDetails.subscriptionOfferDetails?.firstOrNull()?.offerToken
         val item = BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(productDetails).apply { offer?.let { setOfferToken(it) } }.build()
         val params = BillingFlowParams.newBuilder().setProductDetailsParamsList(listOf(item)).setObfuscatedAccountId(mark).build()
-        val waiter = CompletableDeferred<ReceiptResult?>()
+        val waiter = CompletableDeferred<Map<String, ReceiptOutcome>?>()
         pending = waiter
         if (client.launchBillingFlow(activity, params).responseCode != BillingClient.BillingResponseCode.OK) {
             pending = null
             throw LoginBillingException("purchase_failed")
         }
-        return waiter.await()
+        // A delivery that did not carry this product (an earlier verdict kept it back) is not confirmed for it.
+        return waiter.await()?.let { it[productDetails.productId] ?: ReceiptOutcome.STORE_UNREACHABLE }
     }
 
     // Also runs for purchases that finish later (pending ones) or outside the app: see onPurchasesUpdated.
@@ -166,8 +188,16 @@ class PlayBilling(
             if (r.billingResult.responseCode != BillingClient.BillingResponseCode.OK) throw LoginBillingException("billing_unavailable")
             r.purchasesList.map { it.info() }
         }
-        return delivery.fresh(receiptsOf(all))
+        val held = receiptsOf(all)
+        delivery.held(held)
+        return delivery.fresh(held)
     }
+
+    /** Product ids of purchases on this device the server answered other_account (contract 1.13); empty when none. */
+    val otherAccountProducts: List<String> get() = delivery.otherAccountProducts()
+
+    /** A sign-in or sign-out sends everything Play holds again. */
+    internal fun forget() = delivery.reset()
 
     internal suspend fun send(receipts: List<Receipt>) = delivery.send(receipts)
 

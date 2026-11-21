@@ -1,20 +1,31 @@
 import Foundation
 import StoreKit
 
-public enum PurchaseResult: Sendable { case purchased, cancelled, pending }
+/// What purchase() answers (contract 1.13). The first five are the server's word on that transaction; a refused purchase is never an error.
+/// - attached: bought for this account; finished.
+/// - otherAccount: it carries another account's mark (this store account bought for another account of the app). Kept unfinished; show it as a failure, never as bought.
+/// - notConfirmed: the server could not ask the store yet (store_unreachable); kept and sent again.
+/// - invalid: the server will not take it (unknown product, not this app, not alive). Kept unfinished.
+/// - ended: the store says it is already over (refunded, revoked, expired); finished.
+/// - cancelled, pending: StoreKit's own answer; nothing reached the server.
+public enum PurchaseResult: Sendable, Equatable { case attached, otherAccount, notConfirmed, invalid, ended, cancelled, pending }
 
 /// A receipt to send and the StoreKit transaction to finish once the server answered OK.
 struct PendingReceipt: Sendable {
     let receipt: Receipt
+    /// Kept on the device only (otherAccountProducts); never sent.
+    let productId: String
     let finish: @Sendable () async -> Void
 
-    init(receipt: Receipt, finish: @escaping @Sendable () async -> Void) {
+    init(receipt: Receipt, productId: String = "", finish: @escaping @Sendable () async -> Void) {
         self.receipt = receipt
+        self.productId = productId
         self.finish = finish
     }
 
     init(_ transaction: Transaction) {
         receipt = Receipt(transactionId: String(transaction.id))
+        productId = transaction.productID
         finish = { await transaction.finish() }
     }
 }
@@ -43,7 +54,7 @@ enum StoreKitReceipts {
         }
     }
 
-    /// nil: the user cancelled or the purchase waits for approval (it arrives as an unfinished transaction later).
+    /// A receipt to send (answered .notConfirmed until the server spoke), or none: the user cancelled or the purchase waits for approval (it arrives as an unfinished transaction later).
     static func buy(_ productId: String, mark: UUID) async throws -> (PurchaseResult, PendingReceipt?) {
         // StoreKit's own errors can carry text about the purchase; only a code leaves.
         let products: [Product]
@@ -52,7 +63,7 @@ enum StoreKitReceipts {
         let outcome: Product.PurchaseResult
         do { outcome = try await product.purchase(options: [.appAccountToken(mark)]) } catch { throw LoginBillingError(code: "purchase_failed") }
         switch outcome {
-        case .success(.verified(let transaction)): return (.purchased, PendingReceipt(transaction))
+        case .success(.verified(let transaction)): return (.notConfirmed, PendingReceipt(transaction))
         case .success(.unverified): throw LoginBillingError(code: "purchase_unverified")
         case .userCancelled: return (.cancelled, nil)
         case .pending: return (.pending, nil)

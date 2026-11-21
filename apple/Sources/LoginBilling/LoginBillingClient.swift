@@ -24,6 +24,10 @@ public actor LoginBillingClient {
     public private(set) var credited: [Credited] = []
     /// Transaction ids the server called other_account or invalid: kept unfinished and not sent again in this run.
     private var skipped = Set<String>()
+    /// Transaction id -> product id of those the server called other_account (contract 1.13).
+    private var otherAccount: [String: String] = [:]
+    /// Product ids of purchases on this device the server answered other_account; empty when none. Never an error.
+    public var otherAccountProducts: [String] { Set(otherAccount.values).sorted() }
     private var listener: Task<Void, Never>?
     /// The open handoff slot of startLogin; the take secret never leaves the actor.
     private var handoff: (slotId: String, takeSecret: String, expiresAt: Date)?
@@ -126,6 +130,9 @@ public actor LoginBillingClient {
 
     /// The part after the Apple sheet. The first 20 receipts go with the sign-in, the rest in further receipt calls.
     func signIn(idToken: String, nonce: String, pending: [PendingReceipt] = [], deviceLabel: String? = nil) async throws {
+        // Another account may own what was refused before: a sign-in sends everything StoreKit holds.
+        skipped = []
+        otherAccount = [:]
         let todo = unsent(pending)
         let first = Array(todo.prefix(Self.chunkSize))
         let a = try await wire.signin(SigninBody(idToken: idToken, nonce: nonce, receipts: first.isEmpty ? nil : first.map(\.receipt), deviceLabel: deviceLabel))
@@ -163,25 +170,37 @@ public actor LoginBillingClient {
         try await wire.authorized(request)
     }
 
-    /// Buys with the purchase mark as appAccountToken, sends the receipt, and finishes the transaction when the server says attached.
-    /// A pending purchase (Ask to Buy) that completes later arrives through the listener of start().
+    /// Buys with the purchase mark as appAccountToken, sends the receipt, and answers the server's word on it (PurchaseResult).
+    /// The transaction is finished only on attached or ended. A pending purchase (Ask to Buy) that completes later arrives through the listener of start().
     public func purchase(_ productId: String) async throws -> PurchaseResult {
         try requireStoreDevice()
         guard pass != nil, let mark = purchaseMark.flatMap(UUID.init(uuidString:)) else { throw LoginBillingError(code: "not_signed_in") }
         let (result, pending) = try await StoreKitReceipts.buy(productId, mark: mark)
-        if let pending { try await send([pending]) }
-        return result
+        guard let pending else { return result }
+        switch try await send([pending])[pending.receipt.transactionId] {
+        case "attached": return .attached
+        case "other_account": return .otherAccount
+        case "invalid": return .invalid
+        case "ended": return .ended
+        default: return .notConfirmed // store_unreachable, a word this version does not know, or kept back by an earlier answer
+        }
     }
 
     /// Sends the receipts StoreKit holds (also those an earlier send left unfinished) and renews entitlements. A handoff pass: nothing.
     public func refresh() async throws {
         if passKind == .handoff { return }
-        try await send(await StoreKitReceipts.pending())
+        let pending = await StoreKitReceipts.pending()
+        // A transaction StoreKit no longer holds is no longer on this device.
+        let held = Set(pending.map(\.receipt.transactionId))
+        otherAccount = otherAccount.filter { held.contains($0.key) }
+        try await send(pending)
     }
 
-    /// In chunks of 20; at least one call, so entitlements renew even with nothing to send.
-    func send(_ pending: [PendingReceipt]) async throws {
-        if passKind == .handoff { return }
+    /// In chunks of 20; at least one call, so entitlements renew even with nothing to send. Answers the server's word per transaction id.
+    @discardableResult
+    func send(_ pending: [PendingReceipt]) async throws -> [String: String] {
+        if passKind == .handoff { return [:] }
+        var words: [String: String] = [:]
         let todo = unsent(pending)
         let chunks = todo.isEmpty ? [[]] : stride(from: 0, to: todo.count, by: Self.chunkSize).map { Array(todo[$0..<min($0 + Self.chunkSize, todo.count)]) }
         for (i, chunk) in chunks.enumerated() {
@@ -191,19 +210,23 @@ public actor LoginBillingClient {
             entitlements = a.entitlements
             credited = i == 0 ? a.credited : credited + a.credited
             await settle(chunk, a.receiptResults)
+            for (p, r) in zip(chunk, a.receiptResults ?? []) { words[p.receipt.transactionId] = r.result }
         }
+        return words
     }
 
     private func unsent(_ pending: [PendingReceipt]) -> [PendingReceipt] {
         pending.filter { !skipped.contains($0.receipt.transactionId) }
     }
 
-    /// attached: finish. other_account, invalid: keep unfinished and do not send again in this run. store_unreachable (or anything else): keep, the next refresh sends it.
+    /// attached, ended: finish. other_account, invalid: keep unfinished and do not send again in this run. store_unreachable (or anything else): keep, the next refresh sends it.
     private func settle(_ sent: [PendingReceipt], _ results: [ReceiptResult]?) async {
         for (p, r) in zip(sent, results ?? []) {
+            let id = p.receipt.transactionId
+            otherAccount[id] = r.result == "other_account" ? p.productId : nil
             switch r.result {
-            case "attached": await p.finish()
-            case "other_account", "invalid": skipped.insert(p.receipt.transactionId)
+            case "attached", "ended": await p.finish()
+            case "other_account", "invalid": skipped.insert(id)
             default: break
             }
         }
@@ -265,6 +288,7 @@ public actor LoginBillingClient {
         entitlements = []
         credited = []
         skipped = []
+        otherAccount = [:]
     }
 
     enum HandoffTarget: Equatable { case slot(String), code(String) }

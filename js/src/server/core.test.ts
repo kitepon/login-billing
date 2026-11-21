@@ -191,6 +191,81 @@ test("Google subscription and one-time: acknowledged after the mark check; anoth
   await assert.rejects(lb.check(r.pass), code("pass_expired"));
 });
 
+const OTHER = "11111111-1111-4111-8111-111111111111";
+
+test("ended (contract 1.13): Apple expired or revoked is ended before the mark; billing retry and grace are not; a live foreign purchase stays other_account", async () => {
+  const lb = make();
+  const one = async (id: string) => results(await signApple(lb, { receipts: [{ store: "apple", transactionId: id }] }))[0];
+  assert.equal(await one("1004"), "other_account", "alive, another K");
+  for (const [status, want] of [[3, "other_account"], [4, "other_account"], [2, "ended"], [5, "ended"]] as const) {
+    kit.apple.status["1004"] = status;
+    assert.equal(await one("1004"), want, "foreign subscription, status " + status);
+  }
+  kit.apple.status["1001"] = 2;
+  assert.equal(await one("1001"), "ended", "own K, expired");
+  kit.apple.status["1001"] = 3;
+  assert.equal(await one("1001"), "invalid", "own K, billing retry: not alive, not over");
+  kit.apple.status["1001"] = 1;
+  kit.apple.transactions["1001"]!.revocationDate = clock;
+  assert.equal(await one("1001"), "ended", "a revocation date on an active status");
+  kit.apple.transactions["1002"]!.revocationDate = clock;
+  kit.apple.transactions["1002"]!.appAccountToken = OTHER;
+  assert.equal(await one("1002"), "ended", "one-time refunded, another K");
+  kit.apple.transactions["1003"]!.appAccountToken = OTHER;
+  assert.equal(await one("1003"), "other_account", "a consumable not refunded waits for its account");
+  kit.apple.transactions["1003"]!.revocationDate = clock;
+  assert.equal(await one("1003"), "ended", "a refunded consumable is over");
+  assert.deepEqual(credits, [], "nothing credited for another account or an ended purchase");
+});
+
+test("ended (contract 1.13): Google EXPIRED, CANCELED past expiry and a refunded product are ended before the mark; ON_HOLD, PAUSED, PENDING are not; nothing acknowledged", async () => {
+  const lb = make();
+  const sub = kit.google.subscriptions["gtok-sub"]!;
+  sub.externalAccountIdentifiers = { obfuscatedExternalAccountId: OTHER };
+  const one = async (productId: string, purchaseToken: string) => results(await signGoogle(lb, { receipts: [{ store: "google", productId, purchaseToken }] }))[0];
+  assert.equal(await one("monthly", "gtok-sub"), "other_account");
+  for (const [state, want] of [["SUBSCRIPTION_STATE_ON_HOLD", "other_account"], ["SUBSCRIPTION_STATE_PAUSED", "other_account"], ["SUBSCRIPTION_STATE_PENDING", "other_account"], ["SUBSCRIPTION_STATE_CANCELED", "other_account"], ["SUBSCRIPTION_STATE_EXPIRED", "ended"]] as const) {
+    sub.subscriptionState = state;
+    assert.equal(await one("monthly", "gtok-sub"), want, state);
+  }
+  sub.subscriptionState = "SUBSCRIPTION_STATE_CANCELED";
+  sub.lineItems = [{ productId: "monthly", expiryTime: new Date(clock - 1000).toISOString() }];
+  assert.equal(await one("monthly", "gtok-sub"), "ended", "canceled, expiry past");
+  sub.lineItems = [{ productId: "monthly" }];
+  assert.equal(await one("monthly", "gtok-sub"), "other_account", "canceled with no stated expiry is not ended");
+  assert.equal(sub.acknowledgementState, "ACKNOWLEDGEMENT_STATE_PENDING");
+  const unlock = kit.google.products["gtok-unlock"]!;
+  unlock.obfuscatedExternalAccountId = OTHER;
+  unlock.purchaseState = 2;
+  assert.equal(await one("unlock", "gtok-unlock"), "other_account", "pending is not over");
+  unlock.purchaseState = 1;
+  assert.equal(await one("unlock", "gtok-unlock"), "ended", "refunded or voided");
+  unlock.obfuscatedExternalAccountId = GK;
+  assert.equal(await one("unlock", "gtok-unlock"), "ended", "own K, refunded");
+  assert.equal(unlock.acknowledgementState, 0, "an ended purchase is never acknowledged");
+  kit.google.products["gtok-coins"]!.purchaseState = 1;
+  assert.equal(await one("coins", "gtok-coins"), "ended");
+  assert.deepEqual(credits, []);
+});
+
+test("ended (contract 1.13) only from a state the store stated: a subscription missing from the status list, a 404, a partial body or an outage is never ended", async () => {
+  kit.apple.status["1004"] = 2; // would be ended if Apple listed it
+  const missing = make({ fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const u = new URL(String(input));
+    return u.pathname.startsWith("/inApps/v1/subscriptions/") ? json({ data: [{ subscriptionGroupIdentifier: "lb-test", lastTransactions: [] }] }) : kit.fetch(input, init);
+  }) as typeof fetch });
+  assert.deepEqual(results(await signApple(missing, { receipts: [{ store: "apple", transactionId: "1004" }, { store: "apple", transactionId: "1001" }] })), ["other_account", "invalid"]);
+  const partial = make({ fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const u = new URL(String(input));
+    return u.pathname.includes("subscriptionsv2") ? json({ lineItems: [{ productId: "monthly" }] }) : kit.fetch(input, init);
+  }) as typeof fetch });
+  assert.deepEqual(results(await signGoogle(partial, { receipts: [{ store: "google", productId: "monthly", purchaseToken: "gtok-sub" }] })), ["invalid"], "no state in the body");
+  const lb = make();
+  assert.deepEqual(results(await signGoogle(lb, { receipts: [{ store: "google", productId: "monthly", purchaseToken: "unknown-token" }, { store: "google", productId: "unlock", purchaseToken: "unknown-token" }] })), ["invalid", "invalid"], "404");
+  kit.down = true;
+  assert.deepEqual(results(await signApple(make(), { receipts: [{ store: "apple", transactionId: "1004" }] })), ["store_unreachable"]);
+});
+
 test("dead refs are dropped from the pass; at most 10 refs; the sealed pass stays under 3500 bytes", async () => {
   const lb = make();
   const r = await signApple(lb, { receipts: [{ store: "apple", transactionId: "1001" }, { store: "apple", transactionId: "1002" }] });

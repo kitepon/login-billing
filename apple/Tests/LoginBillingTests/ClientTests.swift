@@ -189,7 +189,7 @@ import Testing
     // MARK: receiptResults
 
     func resultsByName(_ seen: Stub.Seen) -> String {
-        let table = ["a": "attached", "o": "other_account", "i": "invalid", "u": "store_unreachable"]
+        let table = ["a": "attached", "o": "other_account", "i": "invalid", "u": "store_unreachable", "e": "ended"]
         return resultsJSON(receiptIds(seen).map { table[$0] ?? "attached" })
     }
 
@@ -207,6 +207,33 @@ import Testing
         // a (a subscription stays in currentEntitlements) and u go again; other_account and invalid do not.
         #expect(receiptIds(stub.seen.last!) == ["a", "u"])
         #expect(finished.value == ["a", "a"])
+    }
+
+    @Test func anEndedTransactionIsFinishedAndAStandingRefusalIsNoError() async throws {
+        let stub = serverStub { $0.path == "receipt" ? .init(body: receiptJSON(results: self.resultsByName($0))) : nil }
+        let client = try await signedInClient(stub)
+        let finished = Locked<[String]>([])
+        let words = try await client.send(pendingReceipts(["e", "o", "i"], finished: finished))
+        #expect(finished.value == ["e"], "ended is finished; other_account and invalid stay")
+        #expect(words == ["e": "ended", "o": "other_account", "i": "invalid"])
+    }
+
+    @Test func otherAccountProductsFollowTheAnswersAndAreClearedBySignInAndSignOut() async throws {
+        let words = Locked(["1": "other_account", "2": "other_account", "3": "other_account"])
+        let stub = serverStub { $0.path == "receipt" ? .init(body: receiptJSON(results: resultsJSON(receiptIds($0).map { words.value[$0] ?? "attached" }))) : nil }
+        let client = try await signedInClient(stub)
+        #expect(await client.otherAccountProducts.isEmpty)
+        let receipts = [("1", "monthly"), ("2", "coins"), ("3", "monthly")].map { id, product in PendingReceipt(receipt: Receipt(transactionId: id), productId: product, finish: {}) }
+        try await client.send(receipts)
+        #expect(await client.otherAccountProducts == ["coins", "monthly"])
+        try await client.signIn(idToken: "id-token", nonce: "raw-nonce")
+        #expect(await client.otherAccountProducts.isEmpty, "a sign-in sends everything again")
+        words.value["2"] = "ended"
+        try await client.send(receipts)
+        #expect(stub.seen.last.map(receiptIds) == ["1", "2", "3"], "nothing skipped after the sign-in")
+        #expect(await client.otherAccountProducts == ["monthly"], "its contract ended")
+        try await client.signOut()
+        #expect(await client.otherAccountProducts.isEmpty)
     }
 
     @Test func signInFinishesOnlyAttachedAndSendsTheRestInChunks() async throws {
