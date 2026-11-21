@@ -120,6 +120,13 @@ class PlayBillingTest {
         assertEquals(mapOf("pro" to OTHER_ACCOUNT), waiter.await())
     }
 
+    @Test fun anAnswerForAPassThatIsNoLongerCurrentLeavesTheRunsMemoryAlone() = runBlocking {
+        val stale = ReceiptDelivery { throw LoginBillingException("pass_changed") } // the core refused to apply it (contract 1.14, O1)
+        assertEquals("pass_changed", runCatching { stale.send(listOf(g("pro", "A"))) }.exceptionOrNull()?.message)
+        assertEquals(listOf(g("pro", "A")), stale.fresh(listOf(g("pro", "A"))))
+        assertEquals(emptyList<String>(), stale.otherAccountProducts())
+    }
+
     @Test fun aSignInThatCarriedReceiptsRecordsTheirVerdicts() {
         val d = delivery(mutableListOf())
         d.record(listOf(r("a"), r("b")), listOf(INVALID, ATTACHED))

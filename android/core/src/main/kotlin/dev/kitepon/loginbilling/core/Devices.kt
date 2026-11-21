@@ -18,28 +18,41 @@ internal val DEAD_PASS = setOf("pass_invalid", "pass_expired", "pass_refused")
 /** The wire accepts at most 20 receipts per call (docs/wire-v1.md). */
 const val MAX_RECEIPTS_PER_CALL = 20
 
-/** Pass handling shared by both devices: Bearer on every call, renewals kept, a dead pass dropped, sign-out. */
+/**
+ * Pass handling shared by both devices: Bearer on every call, renewals kept, a dead pass dropped, sign-out.
+ * One rule for every answer (contract 1.14, SEC-061): it is applied only while the pass its request carried is still the
+ * current pass, under the pass store's lock (every writer of that store takes it). Otherwise nothing is written.
+ */
 abstract class PassSession internal constructor(protected val wire: WireClient, protected val passStore: PassStore) {
     val pass: String? get() = passStore.get()
 
-    protected suspend fun <T> authed(path: String, body: JsonElement, serializer: DeserializationStrategy<T>): T {
-        val current = passStore.get() ?: throw LoginBillingException("pass_invalid")
+    /** Runs [write] only while [sent] is still the current pass; false when another sign-in, sign-out or renewal came in between. */
+    protected fun ifCurrent(sent: String, write: () -> Unit): Boolean = synchronized(passStore) {
+        if (passStore.get() != sent) return false
+        write()
+        true
+    }
+
+    /** [apply] writes what the answer means for the device; it runs with the renewal, only while the pass sent is current, else pass_changed. */
+    protected suspend fun <T> authed(path: String, body: JsonElement, serializer: DeserializationStrategy<T>, apply: (T) -> Unit = {}): T {
+        val sent = passStore.get() ?: throw LoginBillingException("pass_invalid")
         val r = try {
-            wire.call(path, body, serializer, current)
+            wire.call(path, body, serializer, sent)
         } catch (e: LoginBillingException) {
-            if (e.code in DEAD_PASS) passStore.delete()
+            if (e.code in DEAD_PASS) ifCurrent(sent) { passStore.delete() }
             throw e
         }
-        r.renewedPass?.let(passStore::set)
+        if (!ifCurrent(sent) { r.renewedPass?.let(passStore::set); apply(r.value) }) throw LoginBillingException("pass_changed")
         return r.value
     }
 
     /** Both devices (contract 1.7): a call to the product's own route with the Bearer pass; a renewed pass is kept. Answers of any status come back as they are. */
     suspend fun authorizedRequest(url: String, method: String = "GET", body: String? = null, contentType: String = "application/json"): WireClient.HttpResult {
-        val current = passStore.get() ?: throw LoginBillingException("pass_invalid")
-        val r = wire.request(url, method, body, current, contentType)
-        if (r.status == 401 && errorCodeOf(r.body) in DEAD_PASS) passStore.delete()
-        r.renewedPass?.let(passStore::set)
+        val sent = passStore.get() ?: throw LoginBillingException("pass_invalid")
+        val r = wire.request(url, method, body, sent, contentType)
+        ifCurrent(sent) {
+            if (r.status == 401 && errorCodeOf(r.body) in DEAD_PASS) passStore.delete() else r.renewedPass?.let(passStore::set)
+        }
         return r
     }
 
@@ -48,24 +61,34 @@ abstract class PassSession internal constructor(protected val wire: WireClient, 
 
     /**
      * After the product's own call: keeps a renewed pass from Login-Billing-Pass, drops the pass on a pass_* [errorCode].
-     * Only for the base origin; with [sent] (the Authorization value that went out) only while that pass is still current.
+     * Only for the base origin and only while [sent] (the Authorization value that went out) is still the current pass; without it, nothing.
      */
     fun noteResponse(url: String, status: Int, header: (String) -> String?, errorCode: String? = null, sent: String? = null) {
-        if (!wire.isBaseOrigin(url)) return
-        val current = passStore.get() ?: return
-        if (sent != null && sent.removePrefix("Bearer ") != current) return
-        if (errorCode in DEAD_PASS) { passStore.delete(); return }
-        if (status in 200..399) header(RENEWED_PASS_HEADER)?.takeIf { it.isNotEmpty() }?.let(passStore::set)
+        if (!wire.isBaseOrigin(url) || sent == null) return
+        ifCurrent(sent.removePrefix("Bearer ")) {
+            if (errorCode in DEAD_PASS) passStore.delete()
+            else if (status in 200..399) header(RENEWED_PASS_HEADER)?.takeIf { it.isNotEmpty() }?.let(passStore::set)
+        }
     }
 
     /** The pass is dropped once the server refused it or said it was already dead; a network failure keeps it so sign-out can be retried. */
-    open suspend fun signOut() {
-        try {
-            authed("signout", buildJsonObject {}, JsonObject.serializer())
-        } catch (e: LoginBillingException) {
-            if (!e.code.startsWith("pass_")) throw e
+    open suspend fun signOut() = signOutThen {}
+
+    /** [forget] removes the rest of the account with the pass; a sign-in that came in meanwhile is left as it is. */
+    protected suspend fun signOutThen(forget: () -> Unit) {
+        val sent = passStore.get()
+        if (sent != null) {
+            try {
+                wire.call("signout", buildJsonObject {}, JsonObject.serializer(), sent)
+            } catch (e: LoginBillingException) {
+                if (!e.code.startsWith("pass_")) throw e
+            }
         }
-        passStore.delete()
+        synchronized(passStore) {
+            if (passStore.get() != sent) return
+            passStore.delete()
+            forget()
+        }
     }
 }
 
@@ -168,8 +191,12 @@ class StoreDevice(
     /** A fresh server-issued nonce (valid 5 minutes, used once) for [signIn]. */
     suspend fun signInNonce(): String = wire.call("signin/nonce", buildJsonObject {}, NonceReply.serializer()).value.nonce
 
+    /**
+     * [stopOthers] (contract 1.14, SEC-058): in this one call every older pass of the account is refused and the returned pass starts now;
+     * it is how a lost or stolen phone is stopped. The pass kept until now goes as replaces and is refused by the server in the same call.
+     */
     // shortcut: signin carries at most MAX_RECEIPTS_PER_CALL receipts and the rest are not sent; the next attachReceipts (start/refresh) sends them. Upgrade if a product can own more than 20.
-    suspend fun signIn(provider: String = "google", idToken: String, nonce: String, receipts: List<Receipt> = emptyList(), deviceLabel: String? = null): SignInResult {
+    suspend fun signIn(provider: String = "google", idToken: String, nonce: String, receipts: List<Receipt> = emptyList(), deviceLabel: String? = null, stopOthers: Boolean = false): SignInResult {
         val sent = receipts.take(MAX_RECEIPTS_PER_CALL)
         val body = buildJsonObject {
             put("provider", provider)
@@ -177,29 +204,37 @@ class StoreDevice(
             put("nonce", nonce)
             if (sent.isNotEmpty()) put("receipts", receiptsJson(sent))
             deviceLabel?.let { put("deviceLabel", it) }
+            signInExtras(stopOthers)
         }
-        return signedIn(wire.call("signin", body, SignInReply.serializer()).value)
+        return signedIn(wire.call("signin", body, SignInReply.serializer()).value, stopOthers)
     }
 
-    private fun signedIn(r: SignInReply): SignInResult {
-        // Another account on this phone must not inherit the previous one's linked devices.
-        if (account.get()?.k != r.k) linked.clear()
+    private fun kotlinx.serialization.json.JsonObjectBuilder.signInExtras(stopOthers: Boolean) {
+        if (stopOthers) put("stopOthers", true)
+        passStore.get()?.let { put("replaces", it) }
+    }
+
+    private fun signedIn(r: SignInReply, stopOthers: Boolean): SignInResult = synchronized(passStore) {
+        // SEC-061: the kept pass goes first, then the account, then the new pass; an interrupted sign-in leaves no pass.
+        passStore.delete()
+        // Another account must not inherit the previous one's linked devices; after stopping all others none of them lives.
+        if (stopOthers || account.get()?.k != r.k) linked.clear()
         account.set(Account(r.k, r.purchaseMark))
-        // The pass last: an interrupted write leaves no new pass, never a store pass that reads as handoff.
         passStore.set(r.pass)
         entitlements = r.entitlements
-        return SignInResult(r.k, r.purchaseMark, r.entitlements, r.credited, outcomes(r.receiptResults))
+        SignInResult(r.k, r.purchaseMark, r.entitlements, r.credited, outcomes(r.receiptResults))
     }
 
     /** Google id-only route (switch, off by default): a serverAuthCode for scope "openid" only; the server exchanges it. */
-    suspend fun signInWithAuthCode(authCode: String, receipts: List<Receipt> = emptyList(), deviceLabel: String? = null): SignInResult {
+    suspend fun signInWithAuthCode(authCode: String, receipts: List<Receipt> = emptyList(), deviceLabel: String? = null, stopOthers: Boolean = false): SignInResult {
         val body = buildJsonObject {
             put("provider", "google")
             put("authCode", authCode)
             if (receipts.isNotEmpty()) put("receipts", receiptsJson(receipts.take(MAX_RECEIPTS_PER_CALL)))
             deviceLabel?.let { put("deviceLabel", it) }
+            signInExtras(stopOthers)
         }
-        return signedIn(wire.call("signin", body, SignInReply.serializer()).value)
+        return signedIn(wire.call("signin", body, SignInReply.serializer()).value, stopOthers)
     }
 
     /**
@@ -211,9 +246,10 @@ class StoreDevice(
         var credited = emptyList<Credited>()
         var results = emptyList<ReceiptOutcome>()
         for (chunk in receipts.chunked(MAX_RECEIPTS_PER_CALL).ifEmpty { listOf(emptyList()) }) {
-            val r = authed("receipt", buildJsonObject { put("receipts", receiptsJson(chunk)) }, ReceiptReply.serializer())
-            passStore.set(r.pass)
-            entitlements = r.entitlements
+            val r = authed("receipt", buildJsonObject { put("receipts", receiptsJson(chunk)) }, ReceiptReply.serializer()) {
+                passStore.set(it.pass)
+                entitlements = it.entitlements
+            }
             credited = credited + r.credited
             results = results + outcomes(r.receiptResults)
         }
@@ -232,35 +268,21 @@ class StoreDevice(
         }
         val seen = authed("handoff/approve", body, SeenReply.serializer())
         if (!confirm(seen.deviceLabel, seen.checkNumber)) return null
-        val issued = authed("handoff/confirm", buildJsonObject { put("slotId", seen.slotId) }, IssuedReply.serializer()).issuedPassId
-        linked.add(LinkedDevice(issued, seen.deviceLabel, clock.instant().toString()))
-        return issued
+        // The record goes to this account's list only while its pass is still the device's (the list is not kept per K).
+        return authed("handoff/confirm", buildJsonObject { put("slotId", seen.slotId) }, IssuedReply.serializer()) {
+            linked.add(LinkedDevice(it.issuedPassId, seen.deviceLabel, clock.instant().toString()))
+        }.issuedPassId
     }
 
     /** Everything of this account leaves the device: pass, k, purchase mark, linked-device list. A call that did not reach the server keeps it all, so sign-out can be retried. */
-    override suspend fun signOut() {
-        super.signOut()
-        forgetAccount()
-    }
+    override suspend fun signOut() = signOutThen(::forgetAccount)
 
     /** Stops one device this phone logged in. */
     suspend fun stop(passId: String) {
         checkStoreDevice()
-        authed("refuse", buildJsonObject { put("passId", passId) }, JsonObject.serializer())
-        linked.remove(passId)
-    }
-
-    /** Lost or stolen device: every other pass of this account that logged in before now stops; this device's pass is re-issued and kept. */
-    suspend fun stopAllOthers() {
-        checkStoreDevice()
-        val r = authed("stop-all-others", buildJsonObject {}, StopAllReply.serializer())
-        r.pass?.let(passStore::set)
-        linked.clear()
+        authed("refuse", buildJsonObject { put("passId", passId) }, JsonObject.serializer()) { linked.remove(passId) }
     }
 }
-
-@Serializable
-private class StopAllReply(val ok: Boolean = false, val pass: String? = null)
 
 class LoginStart(val qrPayload: String, val shortCode: String, val checkNumber: String, val expiresAt: String)
 
@@ -305,8 +327,10 @@ class OtherDevice(
             if (t?.status == "ready") {
                 val pass = t.pass ?: throw LoginBillingException("internal")
                 forgetSlot()
-                beforeKeep()
-                passStore.set(pass)
+                synchronized(passStore) {
+                    beforeKeep()
+                    passStore.set(pass)
+                }
                 return
             }
             if (!clock.instant().isBefore(until)) { forgetSlot(); throw LoginBillingException("slot_gone") }

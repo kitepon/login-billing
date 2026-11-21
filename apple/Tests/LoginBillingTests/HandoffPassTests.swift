@@ -99,7 +99,7 @@ import Testing
         await #expect(throws: refused) { _ = try await client.approveQr("lbq1:" + slot) { _, _ in true } }
         await #expect(throws: refused) { _ = try await client.linkedDevices() }
         await #expect(throws: refused) { try await client.stop(passId: "pid") }
-        await #expect(throws: refused) { try await client.stopAllOthers() }
+        await #expect(throws: refused) { try await client.stopAllOthers(authorize: { _ in "id-token" }, receipts: { [] }) }
         try await client.refresh()
         try await client.send(pendingReceipts(["5"], finished: Locked([])))
         #expect(stub.seen.count == before)

@@ -1,5 +1,5 @@
 // Runs the bundled server part under workerd (miniflare): K vector, sign-in with a server nonce (RS256 + AES-GCM pass),
-// a full QR handoff to a cookie pass with the Origin check, stop-all-others and sign-out.
+// a full QR handoff to a cookie pass with the Origin check, stop all others as a sign-in (1.14) and sign-out.
 import { build } from "esbuild";
 import { Miniflare } from "miniflare";
 import assert from "node:assert/strict";
@@ -28,7 +28,10 @@ try {
   const cookie = take.headers.get("set-cookie").split(";")[0];
   assert.match(cookie, /^lb_pass=v1\./);
   assert.equal((await post("handoff/approve", { slotId: s.slotId }, { cookie, origin: "https://app.example" })).status, 403, "a handoff pass is not a store device");
-  assert.equal((await post("stop-all-others", {}, bearer)).status, 200);
+  const n2 = (await (await post("signin/nonce", {})).json()).nonce;
+  const t2 = (await (await mf.dispatchFetch("https://x/demo-token?nonce=" + n2)).json()).idToken;
+  assert.equal((await post("signin", { provider: "apple", idToken: t2, nonce: n2, stopOthers: true, replaces: phone })).status, 200, "stop all others is a sign-in");
+  assert.equal((await post("stop-all-others", {}, bearer)).status, 404, "the pass-authenticated route is gone");
   const dead = await post("signout", {}, { cookie, origin: "https://app.example" });
   assert.equal(dead.status, 401);
   assert.match(dead.headers.get("set-cookie") ?? "", /Max-Age=0/);

@@ -108,7 +108,7 @@ class StoreDeviceTest : ServerTest() {
         }
         storePass()
         server.enqueue(reply(403, """{"error":"not_store_device"}"""))
-        failure { device.stopAllOthers() }
+        failure { device.stop("pid") }
         assertEquals("PASS1", passes.get())
     }
 
@@ -134,16 +134,19 @@ class StoreDeviceTest : ServerTest() {
         assertEquals("11111111-1111-4111-8111-111111111111", r.k)
     }
 
-    @Test fun stopAllOthersKeepsTheReissuedPassAndClearsTheList() = runBlocking {
-        storePass()
+    @Test fun stopAllOthersIsASignInThatSendsStopOthersAndTheKeptPassAndClearsTheList() = runBlocking {
+        account.set(Account("11111111-1111-4111-8111-111111111111", "m"))
+        passes.set("PASS0")
         linked.add(LinkedDevice("p1", "PC", "2026-11-20T00:00:00Z"))
-        server.enqueue(reply(200, """{"ok":true,"pass":"PASS2"}"""))
-        device.stopAllOthers()
+        server.enqueue(reply(200, signedIn))
+        device.signIn(idToken = "T", nonce = "N", stopOthers = true)
         val req = server.takeRequest()
-        assertEquals("/auth/v1/stop-all-others", req.url.encodedPath)
-        assertEquals("Bearer PASS1", req.headers["Authorization"])
-        assertEquals("PASS2", passes.get())
-        assertTrue(linked.list().isEmpty())
+        assertEquals("/auth/v1/signin", req.url.encodedPath)
+        assertNull("no pass authenticates a stop (SEC-058)", req.headers["Authorization"])
+        assertEquals("true", req.json()["stopOthers"]!!.jsonPrimitive.content)
+        assertEquals("PASS0", req.json()["replaces"]!!.jsonPrimitive.content)
+        assertEquals("PASS1", passes.get())
+        assertTrue("same K, but every other login is stopped", linked.list().isEmpty())
     }
 
     @Test fun storeDeviceAuthorizedRequestKeepsARenewal() = runBlocking {

@@ -15,7 +15,10 @@ interface PassStore {
 
 /** A device this store device logged in; kept on the store device only (never on the server). */
 @Serializable
-data class LinkedDevice(val passId: String, val label: String, val linkedAt: String)
+data class LinkedDevice(val passId: String, val label: String, val linkedAt: String) {
+    // A pass id is never printed (a product that logs this object logs no pass id).
+    override fun toString() = "LinkedDevice(label=$label, linkedAt=$linkedAt)"
+}
 
 interface LinkedDevicesStore {
     fun list(): List<LinkedDevice>
@@ -26,7 +29,10 @@ interface LinkedDevicesStore {
 
 /** What sign-in handed out for this account: [purchaseMark] goes on every purchase. Neither is a secret, but both are removed at sign-out. */
 @Serializable
-data class Account(val k: String, val purchaseMark: String)
+data class Account(val k: String, val purchaseMark: String) {
+    // K is the account number: never printed (contract 1.14).
+    override fun toString() = "Account(…)"
+}
 
 interface AccountStore {
     fun get(): Account?

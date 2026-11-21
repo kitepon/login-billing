@@ -76,7 +76,6 @@ class HandoffPassTest : ServerTest() {
         assertEquals("not_store_device", failure { device.approve("lbq1:$SLOT") { _, _ -> true } }.code)
         assertEquals("not_store_device", failure { device.linkedDevices() }.code)
         assertEquals("not_store_device", failure { device.stop("pid") }.code)
-        assertEquals("not_store_device", failure { device.stopAllOthers() }.code)
         assertEquals(before, server.requestCount)
         assertEquals("HANDOFF-PASS", passes.get())
     }

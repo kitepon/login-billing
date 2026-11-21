@@ -30,6 +30,7 @@ function make(extra: Partial<LoginBillingConfig> = {}) {
     stores: { apple: kit.appleStore(BUNDLE), google: kit.googleStore("dev.example.app") },
     products: [
       { productId: "monthly", store: "apple", kind: "subscription" },
+      { productId: "yearly", store: "apple", kind: "subscription" },
       { productId: "unlock", store: "apple", kind: "one_time" },
       { productId: "coins", store: "apple", kind: "consumable" },
       { productId: "monthly", store: "google", kind: "subscription" },
@@ -324,7 +325,7 @@ test("only a store pass may approve, confirm, refuse, stop all others or attach 
   const s2 = await lb.handoffStart({ deviceLabel: "attacker" });
   await assert.rejects(lb.handoffApprove(web, { slotId: s2.slotId }), code("not_store_device"));
   await assert.rejects(lb.handoffConfirm(web, { slotId: s2.slotId }), code("not_store_device"));
-  await assert.rejects(lb.stopAllOthers(web), code("not_store_device"));
+  assert.equal((lb as Record<string, unknown>).stopAllOthers, undefined, "no pass-authenticated stop (SEC-058)");
   await assert.rejects(lb.refuse(web, (await lb.check(phone.pass)).pid), code("not_store_device"));
   await assert.rejects(lb.attachReceipt(web, [{ store: "apple", transactionId: "1001" }]), code("not_store_device"));
   assert.equal((await lb.check(phone.pass)).k, K, "the owner is not locked out");
@@ -335,7 +336,7 @@ test("only a store pass may approve, confirm, refuse, stop all others or attach 
 test("billing off and exempt K: entitlements without any store call", async () => {
   const off = make({ billing: "off", stores: {} });
   const r = await signApple(off, {receipts: [{ store: "apple", transactionId: "1001" }] });
-  assert.deepEqual(r.entitlements.map((e) => [e.productId, e.store]).sort(), [["monthly", "exempt"], ["unlock", "exempt"]]);
+  assert.deepEqual(r.entitlements.map((e) => [e.productId, e.store]).sort(), [["monthly", "exempt"], ["unlock", "exempt"], ["yearly", "exempt"]]);
   const ex = make({ exemptK: [K], exemptProducts: ["monthly"] });
   const before = calls.length;
   const e = await signApple(ex);
@@ -430,16 +431,73 @@ test("stop all others: older passes of the same K refused, the caller and newer 
   const pc = (await lb.handoffTake({ slotId: s.slotId, takeSecret: s.takeSecret })) as { pass: string };
   const stranger = await signGoogle(lb);
   clock += 2000;
-  const r = await lb.stopAllOthers(lost.pass);
+  const r = await signApple(lb, { stopOthers: true });
   await assert.rejects(lb.check(phone.pass), code("pass_refused"), "the stolen phone's pass (older login)");
+  await assert.rejects(lb.check(lost.pass), code("pass_refused"), "every older pass, also on the caller's device");
   await assert.rejects(lb.check(pc.pass), code("pass_refused"));
-  assert.equal((await lb.check(r.pass)).k, K, "the caller's re-issued pass survives");
+  assert.equal((await lb.check(r.pass)).k, K, "the pass of the stopping sign-in survives");
   assert.equal((await lb.check(stranger.pass)).k, GK, "other K untouched");
   clock += 25 * 3600_000;
   const renewed = (await lb.check(r.pass)).renewedPass!;
   assert.equal((await lb.check(renewed)).k, K, "renewal keeps the login start");
   const later = await signApple(lb);
   assert.equal((await lb.check(later.pass)).k, K, "a new login after the stop works");
+});
+
+test("SEC-058: a stop raced by an older pass: a copied store pass cannot re-date itself, and the stopping sign-in wins whatever the copy does", async () => {
+  const lb = make();
+  const stolen = await signApple(lb, { receipts: [{ store: "apple", transactionId: "1001" }] });
+  clock += 25 * 3600_000;
+  const renewed = (await lb.check(stolen.pass)).renewedPass!; // the thief keeps it fresh
+  clock += 1000;
+  const mine = await signApple(lb, { stopOthers: true });
+  for (const p of [stolen.pass, renewed]) {
+    await assert.rejects(lb.check(p), code("pass_refused"));
+    await assert.rejects(lb.attachReceipt(p, []), code("pass_refused"));
+  }
+  clock += 1;
+  assert.equal((await lb.check(mine.pass)).k, K, "nothing the old pass did moved notBefore past this sign-in");
+  clock += 25 * 3600_000;
+  const r2 = (await lb.check(mine.pass)).renewedPass!;
+  assert.equal((await lb.check(r2)).k, K);
+});
+
+test("SEC-061: signIn refuses the replaced pass in the same call; one that cannot be refused never fails the sign-in", async () => {
+  const lb = make();
+  const a = await signApple(lb);
+  const b = await signGoogle(lb, { replaces: a.pass });
+  await assert.rejects(lb.check(a.pass), code("pass_refused"), "the kept pass of another account is refused");
+  assert.equal((await lb.check(b.pass)).k, GK);
+  for (const junk of ["not-a-pass", "v1.x.y", a.pass, 42, "x".repeat(9000)]) {
+    assert.equal((await signApple(lb, { replaces: junk })).k, K, "sign-in stands: " + String(junk).slice(0, 12));
+  }
+  clock += 15 * 86400_000;
+  assert.equal((await signApple(lb, { replaces: b.pass })).k, K, "an expired replaced pass");
+  const full = new MemoryStorage(now, 2);
+  const tight = make({ storage: full });
+  const n1 = await tight.signInNonce();
+  const first = await tight.signIn({ provider: "apple", idToken: await appleToken({ nonce: await sha(n1.nonce) }), nonce: n1.nonce });
+  const n2 = await tight.signInNonce();
+  await full.put("filler", "1", 60_000);
+  const second = await tight.signIn({ provider: "apple", idToken: await appleToken({ nonce: await sha(n2.nonce) }), nonce: n2.nonce, replaces: first.pass });
+  assert.equal(second.k, K, "storage full: the replaced pass is not refused, the sign-in stands");
+});
+
+test("SEC-060: an Apple change of product inside a group lists the product the store states now; a ref is one per store and id; an unknown product is not listed", async () => {
+  const lb = make();
+  const r = await signApple(lb, { receipts: [{ store: "apple", transactionId: "1001" }] });
+  assert.deepEqual(r.entitlements.map((e) => e.productId), ["monthly"]);
+  kit.apple.transactions["1001"]!.productId = "yearly"; // upgraded: same originalTransactionId, the latest transaction is the new product
+  clock += 11 * 60_000;
+  assert.deepEqual((await lb.check(r.pass)).entitlements.map((e) => e.productId), ["yearly"], "not the product written in the pass");
+  kit.apple.transactions["1005"] = { transactionId: "1005", originalTransactionId: "1001", productId: "yearly", bundleId: BUNDLE, expiresDate: clock + 365 * 86400_000, appAccountToken: K } as never;
+  const again = await lb.attachReceipt(r.pass, [{ store: "apple", transactionId: "1005" }]);
+  assert.deepEqual(again.entitlements.map((e) => e.productId), ["yearly"]);
+  assert.equal((await lb.check(again.pass)).refs.length, 1, "the new receipt replaced the ref of the same contract");
+  kit.apple.transactions["1001"]!.productId = "platinum"; // a product this configuration does not sell
+  delete kit.apple.transactions["1005"];
+  clock += 11 * 60_000;
+  assert.deepEqual((await lb.check(again.pass)).entitlements, [], "an unknown product is not listed");
 });
 
 test("JWKS: an unknown key id refetches at most once a minute", async () => {
@@ -469,7 +527,7 @@ test("storage full: anonymous writes answer rate_limited; notBefore is compared 
   clock += 400;
   const b = await signApple(lb2);
   clock += 200;
-  const kept = await lb2.stopAllOthers(b.pass);
+  const kept = await signApple(lb2, { stopOthers: true });
   await assert.rejects(lb2.check(a.pass), code("pass_refused"));
   clock += 1;
   const c = await signApple(lb2);
@@ -536,7 +594,8 @@ test("handler: wire paths, cookie carrier with Origin check, renewal header, sig
   const so = await post("signout", {}, { cookie, origin: "https://app.example" });
   assert.match(so!.headers.get("set-cookie")!, /Max-Age=0/);
   await assert.rejects(h.authenticate(own), code("pass_refused"));
-  const dead = await post("stop-all-others", {}, { cookie, origin: "https://app.example" });
+  assert.equal(await post("stop-all-others", {}, bearer), undefined, "the pass-authenticated route is gone (SEC-058)");
+  const dead = await post("refuse", { passId: "x" }, { cookie, origin: "https://app.example" });
   assert.deepEqual([dead!.status, await dead!.json()], [401, { error: "pass_refused" }]);
   assert.match(dead!.headers.get("set-cookie")!, /^lb_pass=; .*Max-Age=0/, "a dead cookie pass is cleared");
   assert.match(h.errorResponse("pass_expired", own).headers.get("set-cookie") ?? "", /Max-Age=0/, "products clear it through errorResponse too");

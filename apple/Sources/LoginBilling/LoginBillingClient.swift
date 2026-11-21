@@ -118,28 +118,47 @@ public actor LoginBillingClient {
     }
 
     /// Sign in with Apple (with the nonce the server issued), then sign in to the server with the receipts StoreKit already holds.
-    public func signIn(anchor: @escaping @MainActor () -> ASPresentationAnchor, deviceLabel: String? = nil) async throws {
-        try await signIn(deviceLabel: deviceLabel, authorize: { try await AppleSignIn.authorize(anchor: anchor, nonce: $0) }, receipts: StoreKitReceipts.pending)
+    /// stopOthers (contract 1.14, SEC-058): in the same call every older login of the account stops; only this device's new pass survives.
+    public func signIn(anchor: @escaping @MainActor () -> ASPresentationAnchor, deviceLabel: String? = nil, stopOthers: Bool = false) async throws {
+        try await signIn(deviceLabel: deviceLabel, stopOthers: stopOthers, authorize: { try await AppleSignIn.authorize(anchor: anchor, nonce: $0) }, receipts: StoreKitReceipts.pending)
     }
 
-    func signIn(deviceLabel: String? = nil, authorize: (String) async throws -> String, receipts: () async -> [PendingReceipt]) async throws {
+    func signIn(deviceLabel: String? = nil, stopOthers: Bool = false, authorize: (String) async throws -> String, receipts: () async -> [PendingReceipt]) async throws {
         let nonce = try await wire.signinNonce().nonce
         let idToken = try await authorize(nonce)
-        try await signIn(idToken: idToken, nonce: nonce, pending: await receipts(), deviceLabel: deviceLabel)
+        try await signIn(idToken: idToken, nonce: nonce, pending: await receipts(), deviceLabel: deviceLabel, stopOthers: stopOthers)
+    }
+
+    /// Lost or stolen device (contract 1.14, SEC-058): Sign in with Apple once, and that sign-in stops every other login of the account.
+    /// The list of devices this one logged in is cleared: none of them lives on. A pass alone can no longer stop the others.
+    public func stopAllOthers(anchor: @escaping @MainActor () -> ASPresentationAnchor, deviceLabel: String? = nil) async throws {
+        try await stopAllOthers(deviceLabel: deviceLabel, authorize: { try await AppleSignIn.authorize(anchor: anchor, nonce: $0) }, receipts: StoreKitReceipts.pending)
+    }
+
+    func stopAllOthers(deviceLabel: String? = nil, authorize: (String) async throws -> String, receipts: () async -> [PendingReceipt]) async throws {
+        try requireStoreDevice()
+        try await signIn(deviceLabel: deviceLabel, stopOthers: true, authorize: authorize, receipts: receipts)
     }
 
     /// The part after the Apple sheet. The first 20 receipts go with the sign-in, the rest in further receipt calls.
-    func signIn(idToken: String, nonce: String, pending: [PendingReceipt] = [], deviceLabel: String? = nil) async throws {
+    func signIn(idToken: String, nonce: String, pending: [PendingReceipt] = [], deviceLabel: String? = nil, stopOthers: Bool = false) async throws {
         // Another account may own what was refused before: a sign-in sends everything StoreKit holds.
         skipped = []
         otherAccount = [:]
         let todo = unsent(pending)
         let first = Array(todo.prefix(Self.chunkSize))
-        let a = try await wire.signin(SigninBody(idToken: idToken, nonce: nonce, receipts: first.isEmpty ? nil : first.map(\.receipt), deviceLabel: deviceLabel))
-        // The pass last: a failed write leaves no pass, so the person is simply still signed out.
+        let kept = slot.current()
+        let a = try await wire.signin(SigninBody(idToken: idToken, nonce: nonce, receipts: first.isEmpty ? nil : first.map(\.receipt), deviceLabel: deviceLabel, stopOthers: stopOthers ? true : nil, replaces: kept))
+        // SEC-061: the kept pass goes first (the server refused it in this call), then K and the mark, then the new pass.
+        // An interrupted sign-in leaves no pass, never the kept one beside another account's K.
+        try slot.delete()
         try store.writeString(Account.k, a.k)
         try store.writeString(Account.purchaseMark, a.purchaseMark)
+        if stopOthers { try? LinkedDevices(store: store, k: a.k).clear() }
         try slot.set(a.pass)
+        // An answer of the previous pass that landed during this call is not this sign-in's (O1).
+        skipped = []
+        otherAccount = [:]
         entitlements = a.entitlements
         credited = a.credited
         await settle(first, a.receiptResults)
@@ -153,11 +172,11 @@ public actor LoginBillingClient {
         return "Bearer " + pass
     }
 
-    /// After the product's own call: keeps a renewed pass, drops the pass on a pass_* errorCode. Only for the base origin;
-    /// with sent (the Authorization value that went out) only while that pass is still current.
+    /// After the product's own call: keeps a renewed pass, drops the pass on a pass_* errorCode. Only for the base origin and
+    /// only while sent (the Authorization value that went out) is still the current pass; without sent, nothing (SEC-061).
     public func noteResponse(_ response: HTTPURLResponse, errorCode: String? = nil, sent: String? = nil) {
-        guard let url = response.url, wire.isBase(url), let current = slot.current() else { return }
-        let pass = sent.map { $0.hasPrefix("Bearer ") ? String($0.dropFirst(7)) : $0 } ?? current
+        guard let url = response.url, wire.isBase(url), let sent else { return }
+        let pass = sent.hasPrefix("Bearer ") ? String(sent.dropFirst(7)) : sent
         if let errorCode, ["pass_invalid", "pass_expired", "pass_refused"].contains(errorCode) { slot.drop(ifCurrent: pass); return }
         if (200..<400).contains(response.statusCode), let renewed = response.value(forHTTPHeaderField: WireClient.renewedPassHeader), !renewed.isEmpty {
             slot.renew(renewed, ifCurrent: pass)
@@ -206,7 +225,9 @@ public actor LoginBillingClient {
         for (i, chunk) in chunks.enumerated() {
             let sent = pass
             let a = try await wire.receipt(chunk.map(\.receipt))
-            if let sent { slot.renew(a.pass, ifCurrent: sent) }
+            // SEC-061: an answer for a pass that is no longer the device's changes nothing here.
+            guard let sent, slot.current() == sent else { throw LoginBillingError(code: "pass_changed") }
+            slot.renew(a.pass, ifCurrent: sent)
             entitlements = a.entitlements
             credited = i == 0 ? a.credited : credited + a.credited
             await settle(chunk, a.receiptResults)
@@ -221,15 +242,18 @@ public actor LoginBillingClient {
 
     /// attached, ended: finish. other_account, invalid: keep unfinished and do not send again in this run. store_unreachable (or anything else): keep, the next refresh sends it.
     private func settle(_ sent: [PendingReceipt], _ results: [ReceiptResult]?) async {
+        // The run's memory is written before the first await, so a sign-in cannot come in between (SEC-061, O1).
+        var done: [PendingReceipt] = []
         for (p, r) in zip(sent, results ?? []) {
             let id = p.receipt.transactionId
             otherAccount[id] = r.result == "other_account" ? p.productId : nil
             switch r.result {
-            case "attached", "ended": await p.finish()
+            case "attached", "ended": done.append(p)
             case "other_account", "invalid": skipped.insert(id)
             default: break
             }
         }
+        for p in done { await p.finish() }
     }
 
     /// Approves another device's QR payload ("lbq1:<slotId>") or short code, asks the product's screen, and only on true confirms.
@@ -268,18 +292,13 @@ public actor LoginBillingClient {
         try linkedDeviceList()?.remove(passId: passId)
     }
 
-    /// Refuses every other pass of this account issued before now; this device keeps the re-issued pass and forgets its linked-device list.
-    public func stopAllOthers() async throws {
-        try requireStoreDevice()
-        let a = try await wire.stopAllOthers()
-        if let pass = a.pass { try slot.set(pass) }
-        try linkedDeviceList()?.clear()
-    }
-
     /// Refuses this device's pass, then removes all library data of the account from the device (pass, k, purchase mark, linked devices).
     /// A pass the server already refuses is just removed; when the call did not reach the server (network error, 5xx) everything stays so the user can retry.
     public func signOut() async throws {
+        let sent = slot.current()
         do { try await wire.signout() } catch let error as LoginBillingError where error.status == 401 {}
+        // A sign-in that came in while this was on its way stays as it is (SEC-061).
+        if sent != nil, slot.current() != sent { return }
         // The pass and K go last: if one removal fails, a retry still finds K to clear the list.
         try linkedDeviceList()?.clear()
         try store.delete(Account.purchaseMark)
