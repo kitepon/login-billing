@@ -28,7 +28,7 @@ import Testing
 
     static func loggedIn(_ client: LoginBillingClient) async throws {
         await client.setPoll(1_000_000)
-        let s = try await client.startLogin(deviceLabel: "iPhone")
+        let s = try await client.startLogin(deviceLabel: "iPhone")!
         #expect(s.qrPayload == "lbq1:" + slot && s.shortCode == "ABCD-2345" && s.checkNumber == "42")
         try await client.waitForPass()
     }
@@ -69,11 +69,11 @@ import Testing
         let stub = Self.receiverStub()
         let store = InMemoryPassStore()
         let signedIn = try await signedInClient(stub, store: store)
-        await #expect(throws: LoginBillingError(code: "signed_in")) { _ = try await signedIn.startLogin(deviceLabel: "iPhone") }
+        await #expect(throws: LoginBillingError(code: "signed_in")) { _ = try await signedIn.startLogin(deviceLabel: "iPhone")! }
         let handoff = try Self.receiver(stub)
         try await Self.loggedIn(handoff)
         let before = stub.seen.count
-        await #expect(throws: LoginBillingError(code: "signed_in")) { _ = try await handoff.startLogin(deviceLabel: "iPhone") }
+        await #expect(throws: LoginBillingError(code: "signed_in")) { _ = try await handoff.startLogin(deviceLabel: "iPhone")! }
         #expect(stub.seen.count == before)
         #expect(store.readString(Account.pass) == "pass-1")
     }
@@ -122,7 +122,7 @@ import Testing
         let stub = Self.receiverStub(pending: 0)
         let client = try Self.receiver(stub, store: store)
         await client.setPoll(1_000_000)
-        _ = try await client.startLogin(deviceLabel: "iPhone")
+        _ = try await client.startLogin(deviceLabel: "iPhone")!
         try store.writeString(Account.k, testK) // the person signed in on this device meanwhile
         try store.writeString(Account.purchaseMark, testMark)
         try store.writeString(Account.pass, "pass-1")

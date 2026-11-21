@@ -1,8 +1,25 @@
 import AuthenticationServices
+import CryptoKit
 import Foundation
 
-/// What this device holds (contract 1.10): no pass, a pass from its own sign-in, or a pass a phone of the other store approved by QR.
-public enum PassKind: String, Sendable { case none, store, handoff }
+/// What this device holds: no pass, a pass from its own native sign-in, a pass a phone of the other store approved by QR (1.10),
+/// or a pass from a web sign-in (1.20, signed: it never buys; it receives the contract from the person's phone).
+public enum PassKind: String, Sendable { case none, store, handoff, signed }
+
+/// What an approval came to (contract 1.20): the device logged in, declined, or nothing to hand over (the other device already has access).
+public enum ApproveResult: Sendable, Equatable {
+    case approved(LinkedDevice)
+    case declined
+    case notNeeded
+}
+
+/// The public face of the kept pass (contract 1.18; POST check from 1.20). k and passId are the account number and the login id: never log them.
+public struct PassCheck: Sendable, Equatable {
+    public let k: String
+    public let kind: PassKind
+    public let passId: String
+    public let entitlements: [Entitlement]
+}
 
 /// What a phone of the other store needs to log this device in: show qrPayload as a QR, the short code and the check number.
 /// A checked handoff (contract 1.17) carries its one-time secret in qrPayload and shortCode: they stay out of every description.
@@ -35,7 +52,8 @@ public actor LoginBillingClient {
     public var otherAccountProducts: [String] { Set(otherAccount.values).sorted() }
     private var listener: Task<Void, Never>?
     /// The open handoff slot of startLogin; the take secret never leaves the actor.
-    private var handoff: (slotId: String, takeSecret: String, expiresAt: Date, check: Binding.Check?)?
+    private var handoff: (slotId: String, takeSecret: String, expiresAt: Date, check: Binding.Check?, signed: Bool)?
+    private let webReturn: WebSignInReturn?
     var pollNanoseconds: UInt64 = 2_000_000_000
     /// The monotonic clock of the checked wait (seconds); injectable for tests.
     var monotonicNow: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
@@ -45,12 +63,14 @@ public actor LoginBillingClient {
     private var receiptLine: Task<Void, Never>?
 
     /// Throws bad_base_url unless baseURL is https (http only for localhost, 127.0.0.1, [::1]): the pass goes only to this base.
-    public init(baseURL: URL, store: PassStore = KeychainPassStore(), configuration: URLSessionConfiguration = .ephemeral) throws {
+    /// webReturn (contract 1.20): where the operator sends the browser back after signInWeb; nil when the app does not sign in by the web way.
+    public init(baseURL: URL, store: PassStore = KeychainPassStore(), configuration: URLSessionConfiguration = .ephemeral, webReturn: WebSignInReturn? = nil) throws {
         let host = baseURL.host?.lowercased() ?? ""
         let local = ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
         let scheme = baseURL.scheme?.lowercased()
         guard !host.isEmpty, scheme == "https" || (scheme == "http" && local) else { throw LoginBillingError(code: "bad_base_url") }
         self.store = store
+        self.webReturn = webReturn
         slot = PassSlot(store)
         wire = WireClient(baseURL: baseURL, passes: slot, configuration: configuration)
     }
@@ -63,28 +83,91 @@ public actor LoginBillingClient {
     public var k: String? { store.readString(Account.k) }
     /// What a purchase carries (appAccountToken); nil when signed out.
     public var purchaseMark: String? { store.readString(Account.purchaseMark) }
-    /// Only signIn writes K, so a pass without K is a handoff pass.
-    public var passKind: PassKind { pass == nil ? .none : k != nil ? .store : .handoff }
+    /// Only a sign-in writes K (a web sign-in also writes kind "signed"), so a pass without K is a handoff pass.
+    public var passKind: PassKind {
+        guard pass != nil else { return .none }
+        if store.readString(Account.kind) == "signed" { return .signed }
+        return k != nil ? .store : .handoff
+    }
 
     /// Refuses before any request what only a store pass may do (the server would answer not_store_device).
     private func requireStoreDevice() throws {
+        if passKind == .handoff || passKind == .signed { throw LoginBillingError(code: "not_store_device") }
+    }
+
+    /// Contract 1.20: signs in with Google (the provider this part has no sheet for) in ASWebAuthenticationSession, through webReturn.
+    /// The person's cancel is signin_cancelled; no return before the login's end is return_not_received. Nothing can be typed in.
+    public func signInWeb(provider: String = "google", anchor: @escaping @MainActor () -> ASPresentationAnchor, stopOthers: Bool = false) async throws {
+        guard let chosen = webReturn?.choose() else { throw LoginBillingError(code: "bad_request") }
+        try await signInWeb(provider: provider, stopOthers: stopOthers, address: chosen.address) { url in
+            try await WebAuthSession.run(url: url, callback: chosen.callback, anchor: anchor)
+        }
+    }
+
+    func signInWeb(provider: String, stopOthers: Bool, address: String, open: (URL) async throws -> URL) async throws {
+        // The secret stays in memory; only its hash goes to the start, the secret itself only to the take.
+        let secret = Binding.b64u(Data((0..<32).map { _ in UInt8.random(in: 0...255) }))
+        let hash = SHA256.hash(data: Data(secret.utf8)).map { String(format: "%02x", $0) }.joined()
+        let started = try await wire.webSignInStart(WebStartBody(provider: provider, return: address, secretHash: hash, stopOthers: stopOthers ? true : nil, heldK: stopOthers ? k : nil))
+        guard let url = URL(string: started.providerUrl) else { throw LoginBillingError(code: "bad_response") }
+        let back = try await open(url)
+        // Only this login's return address counts.
+        guard back.absoluteString.split(separator: "?", maxSplits: 1).first.map(String.init) == address.split(separator: "?", maxSplits: 1).first.map(String.init) else {
+            throw LoginBillingError(code: "signin_failed")
+        }
+        let items = URLComponents(url: back, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        if let e = items.first(where: { $0.name == "error" })?.value { throw LoginBillingError(code: e == "signin_cancelled" ? e : "signin_failed") }
+        guard let result = items.first(where: { $0.name == "result" })?.value else { throw LoginBillingError(code: "signin_failed") }
+        let previousK = k
+        let a = try await wire.webSignInTake(WebTakeBody(loginId: started.loginId, secret: secret, resultCode: result, replaces: slot.current()))
+        // SEC-061 order: the kept pass first, then the account (kind signed), then the new pass.
+        try slot.delete()
+        try store.writeString(Account.k, a.k)
+        try store.delete(Account.purchaseMark)
+        try store.writeString(Account.kind, "signed")
+        if stopOthers || previousK != a.k { try? LinkedDevices(store: store, k: a.k).clear() }
+        try slot.set(a.pass)
+        signInCount += 1
+        skipped = []
+        otherAccount = [:]
+        entitlements = a.entitlements
+        credited = []
+    }
+
+    /// Contract 1.20: a one-use code for the user's own server at audience (scheme://host[:port], the address this app connects to).
+    /// A handoff pass is refused before any request.
+    public func proveStart(audience: String, nonce: String, ticketFor: String? = nil) async throws -> String {
         if passKind == .handoff { throw LoginBillingError(code: "not_store_device") }
+        return try await wire.proveStart(ProveBody(audience: audience, nonce: nonce, ticketFor: ticketFor)).code
+    }
+
+    /// Contract 1.20 (POST check): the kept pass as the server sees it now; entitlements are kept.
+    public func check() async throws -> PassCheck {
+        let c = try await wire.check()
+        entitlements = c.entitlements
+        return PassCheck(k: c.k, kind: PassKind(rawValue: c.kind) ?? .handoff, passId: c.passId, entitlements: c.entitlements)
     }
 
     /// Being logged in by a phone of the other store (QR or short code; contract 1.10). One pass per device: refused with signed_in while a pass is kept.
     /// With a payload (at most 1024 bytes, an empty one included; contract 1.17) the handoff is checked end to end: the QR and the typed code
     /// carry a one-time secret the server never sees, and waitForPass returns the approving device's payload.
-    public func startLogin(deviceLabel: String, payload: Data? = nil) async throws -> LoginStart {
-        guard pass == nil else { throw LoginBillingError(code: "signed_in") }
+    /// 1.20: a signed device receives the contract into its own pass; nil when it already has access (nothing to receive).
+    public func startLogin(deviceLabel: String, payload: Data? = nil) async throws -> LoginStart? {
+        let signed = pass != nil && passKind == .signed
+        guard pass == nil || signed else { throw LoginBillingError(code: "signed_in") }
+        if signed {
+            let current = entitlements.isEmpty ? try await check().entitlements : entitlements
+            if !current.isEmpty { return nil }
+        }
         guard (payload?.count ?? 0) <= Binding.maxPayload else { throw LoginBillingError(code: "bad_request") }
         let secret = Binding.newSecret()
-        let a = try await wire.handoffStart(deviceLabel: deviceLabel, payload: payload.map(Binding.b64u), tag: payload.map { Binding.tag(secret, Binding.starterInput($0)) })
+        let a = try await wire.handoffStart(deviceLabel: deviceLabel, payload: payload.map(Binding.b64u), tag: payload.map { Binding.tag(secret, Binding.starterInput($0)) }, withPass: signed)
         guard let expiresAt = parseDate(a.expiresAt) else { throw LoginBillingError(code: "bad_response") }
         guard let payload else {
-            handoff = (a.slotId, a.takeSecret, expiresAt, nil)
+            handoff = (a.slotId, a.takeSecret, expiresAt, nil, signed)
             return LoginStart(qrPayload: a.qrPayload, shortCode: a.shortCode, checkNumber: a.checkNumber, expiresAt: expiresAt)
         }
-        handoff = (a.slotId, a.takeSecret, expiresAt, Binding.Check(secret: secret, payload: payload, until: monotonicNow() + Binding.checkedWait))
+        handoff = (a.slotId, a.takeSecret, expiresAt, Binding.Check(secret: secret, payload: payload, until: monotonicNow() + Binding.checkedWait), signed)
         return LoginStart(qrPayload: "lbq2:" + a.slotId + "." + Binding.crockford(secret), shortCode: Binding.typedForm(serverCode: a.shortCode, secret: secret), checkNumber: a.checkNumber, expiresAt: expiresAt)
     }
 
@@ -102,7 +185,7 @@ public actor LoginBillingClient {
             guard Date() <= h.expiresAt, h.check.map({ monotonicNow() <= $0.until }) ?? true else { throw LoginBillingError(code: "slot_gone") }
             var answer: TakeAnswer?
             do {
-                answer = try await wire.handoffTake(slotId: h.slotId, takeSecret: h.takeSecret)
+                answer = try await wire.handoffTake(slotId: h.slotId, takeSecret: h.takeSecret, withPass: h.signed)
             } catch let error as LoginBillingError where error.code == "network" || error.status >= 500 || error.status == 429 {
             }
             try Task.checkCancellation()
@@ -119,11 +202,19 @@ public actor LoginBillingClient {
                     }
                     theirs = payload
                 }
+                if h.signed {
+                    // The same login re-issued with the phone's contracts (1.20): it replaces the kept pass while that login is still here.
+                    guard slot.current() != nil, passKind == .signed else { throw LoginBillingError(code: "pass_changed") }
+                    try slot.set(pass)
+                    entitlements = []
+                    return theirs
+                }
                 // A sign-in while the QR was open keeps its pass and account; the taken pass is dropped (contract 1.11).
                 guard slot.current() == nil else { throw LoginBillingError(code: "signed_in") }
                 // What an earlier sign-in left goes first, so the pass is read as a handoff pass.
                 try linkedDeviceList()?.clear()
                 try store.delete(Account.purchaseMark)
+                try store.delete(Account.kind)
                 try store.delete(Account.k)
                 entitlements = []
                 credited = []
@@ -188,6 +279,7 @@ public actor LoginBillingClient {
         try slot.delete()
         try store.writeString(Account.k, a.k)
         try store.writeString(Account.purchaseMark, a.purchaseMark)
+        try store.delete(Account.kind)
         if stopOthers { try? LinkedDevices(store: store, k: a.k).clear() }
         try slot.set(a.pass)
         signInCount += 1
@@ -305,14 +397,24 @@ public actor LoginBillingClient {
 
     /// Approves another device's QR payload ("lbq1:<slotId>") or short code, asks the product's screen, and only on true confirms.
     /// Returns the linked device, or nil when the user declined (the slot just expires). Unchecked handoffs only (see the overload with a payload).
+    @available(*, deprecated, message: "Use approve(_:payload:confirm:), which also answers notNeeded (contract 1.20)")
     public func approveQr(_ input: String, confirm: @Sendable (_ deviceLabel: String, _ checkNumber: String) async -> Bool) async throws -> LinkedDevice? {
-        try await approveQr(input, payload: nil) { label, number, _ in await confirm(label, number) }
+        if case .approved(let d) = try await approve(input, payload: nil, confirm: { label, number, _ in await confirm(label, number) }) { return d }
+        return nil
+    }
+
+    @available(*, deprecated, message: "Use approve(_:payload:confirm:), which also answers notNeeded (contract 1.20)")
+    public func approveQr(_ input: String, payload: Data?, confirm: @Sendable (_ deviceLabel: String, _ checkNumber: String, _ starterPayload: Data?) async -> Bool) async throws -> LinkedDevice? {
+        if case .approved(let d) = try await approve(input, payload: payload, confirm: confirm) { return d }
+        return nil
     }
 
     /// As approveQr(_:confirm:), and also for a checked handoff (contract 1.17: "lbq2:<slotId>.<secret>" or the 24-character typed form).
     /// The starter's payload is verified before confirm sees it; a missing or wrong tag, another slot than the QR's, or a payload given for an
     /// unchecked handoff throws binding_failed before the confirm screen. The payload (empty when nil) goes to the starter with this device's tag.
-    public func approveQr(_ input: String, payload: Data?, confirm: @Sendable (_ deviceLabel: String, _ checkNumber: String, _ starterPayload: Data?) async -> Bool) async throws -> LinkedDevice? {
+    /// Contract 1.20: a code of another account is account_mismatch (thrown, nothing shown); a starter already entitled answers notNeeded
+    /// (show it as "already has access", never as a failure).
+    public func approve(_ input: String, payload: Data? = nil, confirm: @Sendable (_ deviceLabel: String, _ checkNumber: String, _ starterPayload: Data?) async -> Bool) async throws -> ApproveResult {
         try requireStoreDevice()
         let target = try Self.parseHandoffInput(input)
         guard (payload?.count ?? 0) <= Binding.maxPayload else { throw LoginBillingError(code: "bad_request") }
@@ -324,25 +426,27 @@ public actor LoginBillingClient {
         case .slot(let id), .checkedSlot(let id, _): shown = try await wire.approve(slotId: id)
         case .code(let code), .checkedCode(let code, _): shown = try await wire.approve(shortCode: code)
         }
+        if shown.outcome == "not_needed" { return .notNeeded }
+        guard let shownSlot = shown.slotId, let shownLabel = shown.deviceLabel, let shownNumber = shown.checkNumber else { throw LoginBillingError(code: "bad_response") }
         var starterPayload: Data?
         var confirmation: (payload: String, tag: String)?
         if let secret {
-            if case .checkedSlot(let id, _) = target, shown.slotId != id { throw LoginBillingError(code: "binding_failed") }
+            if case .checkedSlot(let id, _) = target, shownSlot != id { throw LoginBillingError(code: "binding_failed") }
             guard let ps = shown.payload.flatMap(Binding.fromB64u), ps.count <= Binding.maxPayload, Binding.verify(secret, Binding.starterInput(ps), tag: shown.tag) else {
                 throw LoginBillingError(code: "binding_failed")
             }
             let pa = payload ?? Data()
             starterPayload = ps
-            confirmation = (Binding.b64u(pa), Binding.tag(secret, try Binding.approverInput(slotId: shown.slotId, payloadS: ps, payloadA: pa)))
+            confirmation = (Binding.b64u(pa), Binding.tag(secret, try Binding.approverInput(slotId: shownSlot, payloadS: ps, payloadA: pa)))
         } else if shown.payload != nil || shown.tag != nil {
             throw LoginBillingError(code: "binding_failed")
         }
-        guard await confirm(shown.deviceLabel, shown.checkNumber, starterPayload) else { return nil }
-        let issued = try await wire.confirm(slotId: shown.slotId, payload: confirmation?.payload, tag: confirmation?.tag)
+        guard await confirm(shownLabel, shownNumber, starterPayload) else { return .declined }
+        let issued = try await wire.confirm(slotId: shownSlot, payload: confirmation?.payload, tag: confirmation?.tag)
         // Recorded first: the other device already holds its pass, and only this record lets the person stop it alone.
-        let device = LinkedDevice(passId: issued.issuedPassId, deviceLabel: shown.deviceLabel, date: Date())
+        let device = LinkedDevice(passId: issued.issuedPassId, deviceLabel: shownLabel, date: Date())
         try devices?.add(device)
-        return device
+        return .approved(device)
     }
 
     /// Throws when the list cannot be read; an empty list is only ever "nothing stored".
@@ -372,6 +476,7 @@ public actor LoginBillingClient {
         // The pass and K go last: if one removal fails, a retry still finds K to clear the list.
         try linkedDeviceList()?.clear()
         try store.delete(Account.purchaseMark)
+        try store.delete(Account.kind)
         try slot.delete()
         try store.delete(Account.k)
         entitlements = []

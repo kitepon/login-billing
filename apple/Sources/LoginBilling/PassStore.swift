@@ -12,6 +12,8 @@ enum Account {
     static let pass = "pass"
     static let k = "k"
     static let purchaseMark = "purchaseMark"
+    /// Contract 1.20: "signed" after a web sign-in; absent after a native sign-in and on an install from before 1.20.
+    static let kind = "kind"
     static func devices(_ k: String) -> String { "devices:" + k }
 }
 

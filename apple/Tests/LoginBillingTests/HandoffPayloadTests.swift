@@ -106,7 +106,7 @@ import Testing
         let ready = Locked<Ready?>(nil)
         let stub = Self.starterStub(ready)
         let client = try await Self.starter(stub)
-        let start = try await client.startLogin(deviceLabel: "iPhone", payload: Self.enc("starter key"))
+        let start = try await client.startLogin(deviceLabel: "iPhone", payload: Self.enc("starter key"))!
         let secret = try Self.secret(of: start)
         #expect(start.qrPayload == "lbq2:" + slot + "." + Binding.crockford(secret))
         #expect(start.shortCode == "ABCD-2345 " + Binding.crockford(secret).enumerated().map { ($0.offset > 0 && $0.offset % 4 == 0 ? "-" : "") + String($0.element) }.joined())
@@ -128,7 +128,7 @@ import Testing
     @Test func anEmptyApproverPayloadIsStillChecked() async throws {
         let ready = Locked<Ready?>(nil)
         let client = try await Self.starter(Self.starterStub(ready))
-        let start = try await client.startLogin(deviceLabel: "iPhone", payload: Data())
+        let start = try await client.startLogin(deviceLabel: "iPhone", payload: Data())!
         ready.value = try Self.approverAnswer(Self.secret(of: start), starter: Data(), payload: Data())
         #expect(try await client.waitForPass() == Data())
     }
@@ -147,7 +147,7 @@ import Testing
             let ready = Locked<Ready?>(nil)
             let stub = Self.starterStub(ready)
             let client = try await Self.starter(stub)
-            let start = try await client.startLogin(deviceLabel: "iPhone", payload: Self.enc("starter key"))
+            let start = try await client.startLogin(deviceLabel: "iPhone", payload: Self.enc("starter key"))!
             ready.value = try make(Self.secret(of: start))
             await #expect(throws: LoginBillingError(code: "binding_failed"), "\(name)") { try await client.waitForPass() }
             #expect(await client.pass == nil, "\(name)")
@@ -169,7 +169,7 @@ import Testing
             }
         }
         let client = try await Self.starter(stub)
-        _ = try await client.startLogin(deviceLabel: "iPhone", payload: Data())
+        _ = try await client.startLogin(deviceLabel: "iPhone", payload: Data())!
         ready.value = Ready()
         await #expect(throws: LoginBillingError(code: "binding_failed")) { try await client.waitForPass() }
         #expect(await client.pass == nil)
@@ -178,15 +178,15 @@ import Testing
     @Test func payloadOverTheLimitIsBadRequestBeforeAnyRequest() async throws {
         let stub = Self.starterStub(Locked(nil))
         let client = try await Self.starter(stub)
-        await #expect(throws: LoginBillingError(code: "bad_request")) { _ = try await client.startLogin(deviceLabel: "iPhone", payload: Data(count: 1025)) }
+        await #expect(throws: LoginBillingError(code: "bad_request")) { _ = try await client.startLogin(deviceLabel: "iPhone", payload: Data(count: 1025))! }
         #expect(stub.seen.isEmpty)
-        _ = try await client.startLogin(deviceLabel: "iPhone", payload: Data(count: 1024))
+        _ = try await client.startLogin(deviceLabel: "iPhone", payload: Data(count: 1024))!
     }
 
     @Test func aStartWithoutPayloadIsAsBefore() async throws {
         let stub = Self.starterStub(Locked(nil))
         let client = try await Self.starter(stub)
-        let start = try await client.startLogin(deviceLabel: "iPhone")
+        let start = try await client.startLogin(deviceLabel: "iPhone")!
         #expect(start.qrPayload == "lbq1:" + slot && start.shortCode == "ABCD-2345")
         #expect(stub.seen[0].rawBody == #"{"deviceLabel":"iPhone"}"#)
     }
@@ -199,7 +199,7 @@ import Testing
         let client = try await Self.starter(stub)
         let now = Locked<TimeInterval>(1000)
         await client.setClock { now.value }
-        let start = try await client.startLogin(deviceLabel: "iPhone", payload: Self.enc("starter key"))
+        let start = try await client.startLogin(deviceLabel: "iPhone", payload: Self.enc("starter key"))!
         now.value = 1000 + 300 + 1
         ready.value = try Self.approverAnswer(Self.secret(of: start), starter: Self.enc("starter key"), payload: Data())
         await #expect(throws: LoginBillingError(code: "slot_gone")) { try await client.waitForPass() }
@@ -212,7 +212,7 @@ import Testing
         let client = try await Self.starter(Self.starterStub(ready))
         let now = Locked<TimeInterval>(1000)
         await client.setClock { now.value }
-        let start = try await client.startLogin(deviceLabel: "iPhone", payload: Data())
+        let start = try await client.startLogin(deviceLabel: "iPhone", payload: Data())!
         now.value = 1000 + 299
         ready.value = try Self.approverAnswer(Self.secret(of: start), starter: Data(), payload: Data())
         #expect(try await client.waitForPass() == Data())
@@ -380,7 +380,7 @@ import Testing
         let ready = Locked<Ready?>(nil)
         let starterStub = Self.starterStub(ready)
         let starter = try await Self.starter(starterStub)
-        let start = try await starter.startLogin(deviceLabel: "iPhone", payload: Self.enc("starter key"))
+        let start = try await starter.startLogin(deviceLabel: "iPhone", payload: Self.enc("starter key"))!
         let sent = try #require(starterStub.seen.first { $0.path == "handoff/start" }).json
         // The server copies the genuine payload and tag into a slot of its own and routes the typed code there.
         let approverStub = Self.approverStub(slotId: Self.otherSlot, payload: sent["payload"] as? String, tag: sent["tag"] as? String)
@@ -409,7 +409,7 @@ import Testing
     @Test func theSecretIsInNoDescriptionOfTheStartOrOfAnError() async throws {
         let ready = Locked<Ready?>(nil)
         let client = try await Self.starter(Self.starterStub(ready))
-        let start = try await client.startLogin(deviceLabel: "iPhone", payload: Self.enc("starter key"))
+        let start = try await client.startLogin(deviceLabel: "iPhone", payload: Self.enc("starter key"))!
         let secret = try Self.secret(of: start)
         let texts = [Binding.crockford(secret), Binding.b64u(secret), start.shortCode, start.qrPayload]
         var shown = [String(describing: start), String(reflecting: start), "\(start)"]
