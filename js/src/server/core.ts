@@ -431,6 +431,54 @@ export function createLoginBilling(config: LoginBillingConfig) {
     return { pass, k: rec.k, entitlements };
   }
 
+  /** An exact origin: scheme://host[:port], lowercase host, default port dropped, no path (1.20). */
+  function exactOrigin(a: unknown): a is string {
+    if (typeof a !== "string" || a.length > 512) return false;
+    try {
+      const u = new URL(a);
+      return (u.protocol === "https:" || u.protocol === "http:") && u.origin === a;
+    } catch { return false; }
+  }
+
+  type Proof = { k: string; pid: string; ent: Entitlement[]; refs: Ref[]; iat: number; aud: string; n: string; tf?: string };
+
+  /**
+   * 1.20 proof to a user's own server, step 1: keeps what check answers for this pass now, with the audience the app is connecting to.
+   * A handoff pass never proved its account, so it may not prove one to a server (Mint's ruling).
+   */
+  async function proveStart(token: string, input: { audience?: unknown; nonce?: unknown; ticketFor?: unknown }) {
+    const body = await openValid(token);
+    if (body.kind === "handoff") return fail("not_store_device");
+    if (!exactOrigin(input?.audience)) return fail("bad_request");
+    if (typeof input.nonce !== "string" || input.nonce.length < 8 || input.nonce.length > 256) return fail("bad_request");
+    if (input.ticketFor !== undefined && (typeof input.ticketFor !== "string" || utf8(input.ticketFor).length > 64)) return fail("bad_request");
+    const c = await check(token);
+    const code = b64u(randomBytes(16));
+    const proof: Proof = { k: c.k, pid: c.pid, ent: c.entitlements, refs: c.refs, iat: body.iat, aud: input.audience, n: input.nonce, ...(typeof input.ticketFor === "string" ? { tf: input.ticketFor } : {}) };
+    await config.storage.put("proof:" + code, JSON.stringify(proof), proofMs);
+    return { code, ...(c.renewedPass ? { renewedPass: c.renewedPass } : {}) };
+  }
+
+  /** 1.20 proof, step 4 (the user's server, anonymous): the code is taken before the comparison, so a wrong audience or nonce has spent it. */
+  async function proveTake(input: { code?: unknown; audience?: unknown; nonce?: unknown }) {
+    if (typeof input?.code !== "string" || !ID22.test(input.code)) return fail("proof_gone");
+    const raw = await config.storage.take("proof:" + input.code);
+    const p = raw ? (JSON.parse(raw) as Proof) : undefined;
+    if (!p || p.aud !== input.audience || p.n !== input.nonce) return fail("proof_gone");
+    const ticket = p.tf !== undefined ? await tickets.seal({ k: p.k, pid: p.pid, iat: p.iat, refs: p.refs, value: p.tf, t: now() }) : undefined;
+    return { k: p.k, passId: p.pid, entitlements: p.ent, ...(ticket ? { ticket } : {}) };
+  }
+
+  /** 1.20 ticket: its one power. Ended with its login (refused pass id, notBefore after its start) or after ticketDays; else asks as check does. */
+  async function ticketCheck(input: { ticket?: unknown }) {
+    const t = await tickets.open(input?.ticket as string);
+    if (await config.storage.get("refused:" + t.pid)) return fail("ticket_ended");
+    const notBefore = await config.storage.get("notbefore:" + t.k);
+    if ((notBefore && t.iat < Number(notBefore)) || now() - t.t > ticketMs) return fail("ticket_ended");
+    const { entitlements } = await evaluate(t.k, t.refs);
+    return { entitlements, value: t.value };
+  }
+
   async function signIn(input: { provider: Provider; idToken?: string; authCode?: string; nonce?: string; receipts?: Receipt[]; deviceLabel?: string; stopOthers?: boolean; replaces?: string; heldK?: string }) {
     // Only the subject leaves the sign-in check; it is used for K and then goes out of scope.
     const k = await deriveK(input.provider, await subjectOf(input));
@@ -623,6 +671,9 @@ export function createLoginBilling(config: LoginBillingConfig) {
     webSignInStart,
     webSignInCallback,
     webSignInTake,
+    proveStart,
+    proveTake,
+    ticketCheck,
     signInNonce,
     signIn,
     attachReceipt,

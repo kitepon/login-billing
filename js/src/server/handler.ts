@@ -97,6 +97,17 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
         return json(200, await lb.webSignInStart((await readBody(request)) as never, prefix + "/websignin/callback"));
       case "websignin/take":
         return json(200, await lb.webSignInTake((await readBody(request)) as never));
+      case "prove/start": {
+        const c = carried(request);
+        const { renewedPass, ...r } = await lb.proveStart(c.token, (await readBody(request)) as never);
+        const headers = new Headers();
+        passHeaders(headers, c.carrier, renewedPass);
+        return json(200, r, headers);
+      }
+      case "prove/take":
+        return json(200, await lb.proveTake((await readBody(request)) as never));
+      case "ticket/check":
+        return json(200, await lb.ticketCheck((await readBody(request)) as never));
       case "signin/nonce":
         return json(200, await lb.signInNonce());
       case "signin": {

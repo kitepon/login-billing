@@ -309,3 +309,115 @@ test("1.20 handler: handoff/start and handoff/take carry the signed device's Bea
   assert.equal(t.status, "ready");
   assert.equal((await lb.check(t.pass)).kind, "signed");
 });
+
+// ---- Proof to a user's own server, and the ticket (1.20 section 2; design-reading3.md 4.2, 4.6) ----
+const AUD = "https://home.example:8443";
+const NONCE = "server-nonce-12345";
+
+test("1.20 proof: one use; a wrong audience or nonce spends the code; it expires after 60 s; a handoff pass may not prove", async () => {
+  const lb = make(webConfig());
+  const pc = await signedDevice(lb);
+  const phone = await paidPhone(lb);
+  const { code: c1 } = await lb.proveStart(phone.pass, { audience: AUD, nonce: NONCE });
+  const r = await lb.proveTake({ code: c1, audience: AUD, nonce: NONCE });
+  assert.equal(r.k, phone.k);
+  assert.equal(r.passId, (await lb.check(phone.pass)).passId);
+  assert.deepEqual(r.entitlements.map((e) => e.productId), ["monthly"]);
+  await assert.rejects(lb.proveTake({ code: c1, audience: AUD, nonce: NONCE }), code("proof_gone"), "one use");
+  const { code: c2 } = await lb.proveStart(pc.pass, { audience: AUD, nonce: NONCE });
+  await assert.rejects(lb.proveTake({ code: c2, audience: "https://lure.example", nonce: NONCE }), code("proof_gone"));
+  await assert.rejects(lb.proveTake({ code: c2, audience: AUD, nonce: NONCE }), code("proof_gone"), "the wrong audience spent it");
+  const { code: c3 } = await lb.proveStart(pc.pass, { audience: AUD, nonce: NONCE });
+  await assert.rejects(lb.proveTake({ code: c3, audience: AUD, nonce: "another-nonce" }), code("proof_gone"));
+  await assert.rejects(lb.proveTake({ code: c3, audience: AUD, nonce: NONCE }), code("proof_gone"), "the wrong nonce spent it");
+  const { code: c4 } = await lb.proveStart(pc.pass, { audience: AUD, nonce: NONCE });
+  clock += 61_000;
+  await assert.rejects(lb.proveTake({ code: c4, audience: AUD, nonce: NONCE }), code("proof_gone"), "expired");
+  for (const audience of ["https://home.example:8443/", "https://Home.example:8443", "https://home.example:443", "ftp://home.example", "home.example", undefined]) {
+    await assert.rejects(lb.proveStart(phone.pass, { audience, nonce: NONCE }), code("bad_request"), String(audience));
+  }
+  await assert.rejects(lb.proveStart(phone.pass, { audience: AUD, nonce: "short" }), code("bad_request"));
+  await assert.rejects(lb.proveStart(phone.pass, { audience: AUD, nonce: NONCE, ticketFor: "x".repeat(65) }), code("bad_request"));
+  const old = await lb.handoffStart({ deviceLabel: "old" });
+  await lb.handoffApprove(phone.pass, { slotId: old.slotId });
+  await lb.handoffConfirm(phone.pass, { slotId: old.slotId });
+  const handoffPass = ((await lb.handoffTake({ slotId: old.slotId, takeSecret: old.takeSecret })) as { pass: string }).pass;
+  await assert.rejects(lb.proveStart(handoffPass, { audience: AUD, nonce: NONCE }), code("not_store_device"));
+});
+
+test("1.20 one use: of two parallel takes of one proof code exactly one passes", async () => {
+  const lb = make(webConfig());
+  const phone = await paidPhone(lb);
+  const { code: c } = await lb.proveStart(phone.pass, { audience: AUD, nonce: NONCE });
+  const take = () => lb.proveTake({ code: c, audience: AUD, nonce: NONCE });
+  assert.equal(await race(take, take), 1);
+});
+
+test("1.20 ticket: answered with the proof, never a pass nor a pass a ticket; ended by refuse, by notBefore and after ticketDays", async () => {
+  const lb = make(webConfig());
+  const phone = await paidPhone(lb);
+  const ticketOf = async (pass: string) => {
+    const { code: c } = await lb.proveStart(pass, { audience: AUD, nonce: NONCE, ticketFor: "push-hash" });
+    return (await lb.proveTake({ code: c, audience: AUD, nonce: NONCE })).ticket!;
+  };
+  const t = await ticketOf(phone.pass);
+  assert.deepEqual(await lb.ticketCheck({ ticket: t }), { entitlements: (await lb.check(phone.pass)).entitlements, value: "push-hash" });
+  await assert.rejects(lb.check(t), code("pass_invalid"), "a ticket is never a pass");
+  await assert.rejects(lb.handoffStart({ deviceLabel: "x" }, t), code("pass_invalid"));
+  await assert.rejects(lb.ticketCheck({ ticket: phone.pass }), code("ticket_invalid"), "a pass is never a ticket");
+  await assert.rejects(lb.ticketCheck({ ticket: 7 }), code("ticket_invalid"));
+  // Ended with its login: a stop of that pass id.
+  const pc = await signedDevice(lb);
+  const tpc = await ticketOf(pc.pass);
+  await lb.refuse(phone.pass, (await lb.check(pc.pass)).passId);
+  await assert.rejects(lb.ticketCheck({ ticket: tpc }), code("ticket_ended"));
+  // Ended by stop-all-others (notBefore after its login start).
+  clock += 1000;
+  const { nonce } = await lb.signInNonce();
+  await lb.signIn({ provider: "apple", idToken: await appleToken({ nonce: await sha(nonce) }), nonce, stopOthers: true });
+  await assert.rejects(lb.ticketCheck({ ticket: t }), code("ticket_ended"));
+  // After ticketDays.
+  const fresh = await signedDevice(lb);
+  const tf = await ticketOf(fresh.pass);
+  assert.ok(await lb.ticketCheck({ ticket: tf }));
+  clock += 14 * 86_400_000 + 1;
+  await assert.rejects(lb.ticketCheck({ ticket: tf }), code("ticket_ended"));
+});
+
+test("1.20 handler: prove/start with the pass, prove/take and ticket/check anonymous", async () => {
+  const lb = make(webConfig());
+  const h = createHandler(lb, { prefix: "/auth/v1" });
+  const phone = await paidPhone(lb);
+  const post = (path: string, body: unknown, pass?: string) => h.handle(new Request(ORIGIN + "/auth/v1/" + path, { method: "POST", body: JSON.stringify(body), headers: pass ? { authorization: "Bearer " + pass } : {} }));
+  const { code: c } = (await (await post("prove/start", { audience: AUD, nonce: NONCE, ticketFor: "v" }, phone.pass))!.json()) as { code: string };
+  const r = (await (await post("prove/take", { code: c, audience: AUD, nonce: NONCE }))!.json()) as { ticket: string; k: string };
+  assert.equal(r.k, phone.k);
+  const tc = await post("ticket/check", { ticket: r.ticket });
+  assert.equal(tc!.status, 200);
+  assert.equal((await post("prove/take", { code: c, audience: AUD, nonce: NONCE }))!.status, 410);
+  assert.equal((await post("ticket/check", { ticket: phone.pass }))!.status, 401);
+});
+
+test("1.20 never-log: a provider's unasked e-mail and name, and the subject, appear in no redirect, answer or console line of the web way", async () => {
+  const lb = make(webConfig());
+  const h = createHandler(lb, { prefix: "/auth/v1" });
+  const seen: string[] = [];
+  const saved = { ...console };
+  for (const m of ["log", "info", "warn", "error", "debug", "trace"] as const) console[m] = (...a: unknown[]) => { seen.push(a.map(String).join(" ")); };
+  try {
+    const out: string[] = [];
+    const res = await h.handle(new Request(ORIGIN + "/auth/v1/websignin/start", { method: "POST", body: JSON.stringify({ provider: "google", return: LOOPBACK, secretHash: await sha(SECRET) }) }));
+    const started = (await res!.json()) as Started;
+    const back = new URL(await kit.signInAtProvider(started.providerUrl, { sub: SUB, claims: { email: EMAIL, name: "Taro Example", email_verified: true } }));
+    const cb = await h.handle(new Request(ORIGIN + "/auth/v1/websignin/callback" + back.search));
+    out.push(cb!.headers.get("location")!, await cb!.text());
+    const r = new URL(cb!.headers.get("location")!).searchParams.get("result");
+    const taken = await h.handle(new Request(ORIGIN + "/auth/v1/websignin/take", { method: "POST", body: JSON.stringify({ loginId: started.loginId, secret: SECRET, resultCode: r }) }));
+    out.push(await taken!.text());
+    const all = out.join("\n") + seen.join("\n");
+    for (const secret of [SUB, EMAIL, "Taro Example"]) assert.ok(!all.includes(secret), secret);
+    assert.deepEqual(seen, []);
+  } finally {
+    Object.assign(console, saved);
+  }
+});
