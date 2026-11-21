@@ -12,3 +12,8 @@ xcuserdata/
 android/dotnet/**/bin/
 android/dotnet/**/obj/
 android/dotnet/out/
+desktop/**/bin/
+desktop/**/obj/
+desktop/out/
+desktop/bin/
+desktop/obj/
