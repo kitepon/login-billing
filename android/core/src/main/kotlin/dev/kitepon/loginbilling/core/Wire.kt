@@ -23,7 +23,11 @@ const val RENEWED_PASS_HEADER = "Login-Billing-Pass"
  * [reason] (device side only): the provider's own numeric reason where the platform gives one (Google's 28444 "not registered for OAuth",
  * an Auth Tab result code), so a first run can be read from the error. A number only; never sent to the server, never logged by the library.
  */
-class LoginBillingException(val code: String, val status: Int = 0, val reason: Int? = null) : Exception(code)
+/*
+ * [detail] (the web way, 1.21): why a web sign-in failed, from the server's fixed list (provider_denied, exchange_failed:<OAuth code>,
+ * token_invalid:<check>, internal). Words only; nothing that identifies anyone.
+ */
+class LoginBillingException(val code: String, val status: Int = 0, val reason: Int? = null, val detail: String? = null) : Exception(code)
 
 internal val wireJson = Json { ignoreUnknownKeys = true; explicitNulls = false }
 

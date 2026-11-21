@@ -10,6 +10,7 @@ import { AppleStore, type AppleStoreConfig } from "./stores/apple.js";
 import { GoogleStore, type GoogleStoreConfig } from "./stores/google.js";
 import { ReceiptInvalid, StoreUnreachable, type Answer, type StoreClient } from "./stores/types.js";
 import { CodeExchange, providerUrl, returnAllowed, withParam, type WebSignInConfig } from "./websignin.js";
+import { defaultLog, REASONS, webFailureLine, type LogLine } from "./log.js";
 
 export type Product = { productId: string; store: Store; kind: Kind };
 export type Receipt = { store: "apple"; transactionId: string } | { store: "google"; productId: string; purchaseToken: string };
@@ -53,6 +54,8 @@ export type LoginBillingConfig = {
   /** 1.21: requests per caller and window on the anonymous paths, counted in storage (Storage.hit). Defaults: see LIMITS. */
   limits?: Partial<Record<LimitedPath, { limit: number; windowSeconds: number }>>;
   storage: Storage;
+  /** 1.21: where the server part's one kind of line goes (a failed web sign-in's reason); default console.warn. */
+  log?: LogLine;
   /** Consumables only. Must be safe to call twice with the same purchaseId. */
   credit?: (k: string, item: Credited) => Promise<void>;
   fetch?: typeof fetch;
@@ -420,17 +423,25 @@ export function createLoginBilling(config: LoginBillingConfig) {
     const raw = loginId ? await config.storage.take("weblogin:" + loginId) : undefined;
     const rec = raw ? (JSON.parse(raw) as WebLogin) : undefined;
     if (!loginId || !rec || rec.until <= now() || rec.k) return { page: true };
+    // A failure says why from a fixed list (1.21): in the redirect for the device, and in the one log line for the operator.
+    const failed = (reason: string) => {
+      const r = REASONS.test(reason) ? reason : "internal";
+      try { (config.log ?? defaultLog)(webFailureLine(r)); } catch { /* the product's own log failing never changes the answer */ }
+      return { location: withParam(withParam(rec.ret, "error", "signin_failed"), "reason", r) };
+    };
     if (query.error !== undefined) {
-      return { location: withParam(rec.ret, "error", query.error === "access_denied" || query.error === "user_cancelled_authorize" ? "signin_cancelled" : "signin_failed") };
+      if (query.error === "access_denied" || query.error === "user_cancelled_authorize") return { location: withParam(rec.ret, "error", "signin_cancelled") };
+      return failed("provider_denied");
     }
     let k: string;
     try {
-      if (typeof query.code !== "string") return fail("signin_invalid");
+      if (typeof query.code !== "string") return failed("provider_denied");
       const idToken = await exchange!.idToken(rec.p, query.code, rec.ru, rec.v);
       // Only the subject leaves the check; Apple's claim is the SHA-256 of the nonce, as on the native sheet.
       k = await deriveK(rec.p, await tokens.subject(rec.p, idToken, audiencesFor(rec.p), rec.n));
-    } catch {
-      return { location: withParam(rec.ret, "error", "signin_failed") };
+    } catch (e) {
+      const d = e instanceof LoginBillingError ? e.detail : undefined;
+      return failed(d?.startsWith("exchange:") ? "exchange_failed:" + d.slice(9) : d ? "token_invalid:" + d : "internal");
     }
     const resultCode = b64u(randomBytes(16));
     await config.storage.put("weblogin:" + loginId, JSON.stringify({ ...rec, k, rc: await hashHex(resultCode), rcUntil: now() + resultMs }), resultMs);

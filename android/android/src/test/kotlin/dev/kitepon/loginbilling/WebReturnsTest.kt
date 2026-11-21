@@ -1,5 +1,6 @@
 package dev.kitepon.loginbilling
 
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -40,5 +41,32 @@ class WebReturnsTest {
         assertEquals(28444, providerReason(Exception("[28444] Developer console is not set up correctly.")))
         assertEquals(null, providerReason(Exception("no number here")))
         assertEquals(10, providerReason(RuntimeException("wrapped", com.google.android.gms.common.api.ApiException(com.google.android.gms.common.api.Status(10)))))
+    }
+
+    @Test fun aClosedAuthTabEndsTheWaitAtOnceAsCancelled() = runBlocking {
+        val r = AuthTabReturn("dev.example.app:/lb")
+        val waiting = async { r.await(10 * 60_000L) }
+        authTabResult(r, AUTH_TAB_CANCELED, null) // the tab (or the Custom Tab it fell back to) was closed
+        assertEquals(mapOf("error" to "signin_cancelled"), kotlinx.coroutines.withTimeout(1000) { waiting.await() })
+        val ok = AuthTabReturn("dev.example.app:/lb")
+        authTabResult(ok, AUTH_TAB_OK, "dev.example.app:/lb?result=R")
+        assertEquals(mapOf("result" to "R"), ok.await(1000))
+        val failed = AuthTabReturn("dev.example.app:/lb")
+        authTabResult(failed, 2, null) // RESULT_VERIFICATION_FAILED
+        assertEquals(mapOf("error" to "signin_failed", "lb_reason" to "2"), failed.await(1000))
+    }
+
+    @Test fun theLaunchUsesTheAuthTabWheneverItsLauncherIsThere() {
+        assertEquals(WebLaunch.AUTH_TAB, webLaunch(launcherRegistered = true, https = true, authTabSupported = false))
+        assertEquals(WebLaunch.AUTH_TAB, webLaunch(launcherRegistered = true, https = false, authTabSupported = true))
+        assertEquals(WebLaunch.NONE, webLaunch(launcherRegistered = true, https = false, authTabSupported = false))
+        assertEquals(WebLaunch.CUSTOM_TAB, webLaunch(launcherRegistered = false, https = true, authTabSupported = false))
+        assertEquals(WebLaunch.NONE, webLaunch(launcherRegistered = false, https = false, authTabSupported = true))
+    }
+
+    @Test fun noWayBackEndsAtOnce() = runBlocking {
+        val r = AuthTabReturn("dev.example.app:/lb")
+        assertTrue(r.notReceived())
+        assertEquals(mapOf("error" to "return_not_received"), r.await(1000))
     }
 }

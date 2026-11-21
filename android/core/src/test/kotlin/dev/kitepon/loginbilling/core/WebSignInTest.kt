@@ -182,4 +182,20 @@ class WebSignInTest : ServerTest() {
         assertEquals("Bearer P-KEPT", r.headers["Authorization"])
         assertEquals(1, server.requestCount)
     }
+
+    @Test fun theWebReasonComesBackAsTheDetailAndReturnNotReceivedStaysItself() = runBlocking {
+        val cases = listOf(
+            mapOf("error" to "signin_failed", "reason" to "exchange_failed:invalid_grant") to ("signin_failed" to "exchange_failed:invalid_grant"),
+            mapOf("error" to "signin_failed", "reason" to "token_invalid:audience") to ("signin_failed" to "token_invalid:audience"),
+            mapOf("error" to "signin_failed", "reason" to "free text <b>") to ("signin_failed" to null),
+            mapOf("error" to "return_not_received") to ("return_not_received" to null),
+        )
+        for ((answer, expected) in cases) {
+            server.enqueue(reply(200, started))
+            val e = failure { OtherDevice(wire, MemoryPassStore()).signInWeb("google", FakeReturn(answer), {}) }
+            server.takeRequest()
+            assertEquals(expected.first, e.code)
+            assertEquals(expected.second, e.detail)
+        }
+    }
 }

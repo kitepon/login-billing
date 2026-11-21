@@ -37,9 +37,10 @@ export class IdTokens {
    * stays inside this function and is dropped; nothing here is logged.
    */
   async subject(provider: Provider, token: string, audiences: string[], nonce?: string, options: { noPersonClaims?: boolean } = {}): Promise<string> {
-    if (!Object.hasOwn(PROVIDERS, provider) || typeof token !== "string" || token.length > 8192) return fail("signin_invalid");
+    // The detail names the failed check only (1.21, the web way's reason); a malformed token counts as its signature.
+    if (!Object.hasOwn(PROVIDERS, provider) || typeof token !== "string" || token.length > 8192) return fail("signin_invalid", "signature");
     const parts = token.split(".");
-    if (parts.length !== 3) return fail("signin_invalid");
+    if (parts.length !== 3) return fail("signin_invalid", "signature");
     let header: Record<string, unknown>;
     let claims: Record<string, unknown>;
     let signature: Uint8Array;
@@ -47,25 +48,25 @@ export class IdTokens {
       header = jsonFromB64u(parts[0]!) as Record<string, unknown>;
       claims = jsonFromB64u(parts[1]!) as Record<string, unknown>;
       signature = fromB64u(parts[2]!);
-    } catch { return fail("signin_invalid"); }
-    if (header.alg !== "RS256" || typeof header.kid !== "string") return fail("signin_invalid");
+    } catch { return fail("signin_invalid", "signature"); }
+    if (header.alg !== "RS256" || typeof header.kid !== "string") return fail("signin_invalid", "signature");
     const jwk = await this.keys(provider, header.kid);
-    if (!jwk) return fail("signin_invalid");
+    if (!jwk) return fail("signin_invalid", "signature");
     let ok = false;
     try { ok = await verifyRs256(jwk, parts[0] + "." + parts[1], signature); } catch { ok = false; }
-    if (!ok) return fail("signin_invalid");
+    if (!ok) return fail("signin_invalid", "signature");
     const now = Math.floor(this.now() / 1000);
     const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-    if (!PROVIDERS[provider].issuers.includes(claims.iss as string)) return fail("signin_invalid");
-    if (!aud.some((a) => audiences.includes(a as string))) return fail("signin_invalid");
-    if (typeof claims.exp !== "number" || claims.exp + SKEW_S < now) return fail("signin_invalid");
-    if (typeof claims.sub !== "string" || !claims.sub) return fail("signin_invalid");
+    if (!PROVIDERS[provider].issuers.includes(claims.iss as string)) return fail("signin_invalid", "issuer");
+    if (!aud.some((a) => audiences.includes(a as string))) return fail("signin_invalid", "audience");
+    if (typeof claims.exp !== "number" || claims.exp + SKEW_S < now) return fail("signin_invalid", "expiry");
+    if (typeof claims.sub !== "string" || !claims.sub) return fail("signin_invalid", "signature");
     // The id-only route promises that no e-mail or name reached the server: refuse a token that carries one.
     if (options.noPersonClaims && PERSON_CLAIMS.some((c) => c in claims)) return fail("signin_email_refused");
     // Apple carries the SHA-256 hex of the server-issued nonce, Google the nonce itself. No other form is accepted.
     if (nonce !== undefined) {
       const expected = provider === "apple" ? hex(await sha256(utf8(nonce))) : nonce;
-      if (claims.nonce !== expected) return fail("signin_invalid");
+      if (claims.nonce !== expected) return fail("signin_invalid", "nonce");
     }
     return claims.sub;
   }

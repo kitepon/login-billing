@@ -20,6 +20,9 @@ internal class AuthTabReturn(override val address: String) : WebReturn {
         return answer.complete(params)
     }
 
+    /** No way to bring the return back on this device (a scheme return with no Auth Tab): the login ends at once. */
+    fun notReceived(): Boolean = answer.complete(mapOf("error" to "return_not_received"))
+
     /** A platform failure that is not the person's cancel (an Auth Tab verification failure): signin_failed with the platform's number. */
     fun failed(reason: Int): Boolean = answer.complete(mapOf("error" to "signin_failed", REASON_PARAM to reason.toString()))
 
@@ -37,3 +40,25 @@ internal fun returnParams(url: String, address: String): Map<String, String>? {
         URLDecoder.decode(it.substringBefore('='), Charsets.UTF_8) to URLDecoder.decode(it.substringAfter('=', ""), Charsets.UTF_8)
     }
 }
+
+internal enum class WebLaunch { AUTH_TAB, CUSTOM_TAB, NONE }
+
+/** How the web sign-in opens (t4v): the Auth Tab intent whenever its launcher is registered and the return can come back by it. */
+internal fun webLaunch(launcherRegistered: Boolean, https: Boolean, authTabSupported: Boolean): WebLaunch = when {
+    launcherRegistered && (https || authTabSupported) -> WebLaunch.AUTH_TAB
+    https -> WebLaunch.CUSTOM_TAB
+    else -> WebLaunch.NONE
+}
+
+/** The Auth Tab's answer: OK with the redirect, CANCELED (the tab was closed, also the Custom Tab it fell back to) ends the login at once. */
+internal fun authTabResult(ret: AuthTabReturn, resultCode: Int, uri: String?) {
+    when (resultCode) {
+        AUTH_TAB_OK -> ret.complete(uri)
+        AUTH_TAB_CANCELED -> ret.complete(null)
+        else -> ret.failed(resultCode)
+    }
+}
+
+// androidx.browser.auth.AuthTabIntent.RESULT_OK / RESULT_CANCELED (Activity.RESULT_OK = -1, RESULT_CANCELED = 0); kept here so the mapping is testable on the JVM.
+internal const val AUTH_TAB_OK = -1
+internal const val AUTH_TAB_CANCELED = 0

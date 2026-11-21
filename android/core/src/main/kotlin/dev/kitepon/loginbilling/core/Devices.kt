@@ -106,7 +106,10 @@ abstract class PassSession internal constructor(protected val wire: WireClient, 
                 }, WebStartReply.serializer()).value
                 openBrowser(started.providerUrl)
                 val back = r.await(WEB_LOGIN_MS) ?: throw LoginBillingException("return_not_received")
-                back["error"]?.let { throw LoginBillingException(if (it == "signin_cancelled") "signin_cancelled" else "signin_failed", 0, back[REASON_PARAM]?.toIntOrNull()) }
+                back["error"]?.let { e ->
+                    val code = if (e == "signin_cancelled" || e == "return_not_received") e else "signin_failed"
+                    throw LoginBillingException(code, 0, back[REASON_PARAM]?.toIntOrNull(), back["reason"]?.takeIf(WEB_REASON::matches))
+                }
                 val result = back["result"] ?: throw LoginBillingException("signin_failed")
                 val taken = wire.call("websignin/take", buildJsonObject {
                     put("loginId", started.loginId)
