@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The desktop part (docs/function-diagram.md "desktop .NET"): the signed device of contract 1.20 for Windows and Linux apps. Built and tested by desktop/build.sh. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Kitepon.LoginBilling.Desktop</RootNamespace>
+    <PackageId>Kitepon.LoginBilling.Desktop</PackageId>
+    <Version>0.14.0</Version>
+    <Authors>kitepon</Authors>
+    <Description>login-billing for .NET desktop apps (Windows, Linux): web sign-in with a loopback return, the pass in a per-OS store, handoff, proof.</Description>
+    <IsTrimmable>true</IsTrimmable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="tests/**;out/**" />
+    <None Remove="tests/**" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- One HTTP handler for the product's own HttpClient, shared with the .NET Android part. -->
+    <Compile Include="../android/dotnet/csharp/PassHandler.cs" Link="PassHandler.cs" />
+    <InternalsVisibleTo Include="LoginBillingDesktopTests" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
+  </ItemGroup>
+</Project>
