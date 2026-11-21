@@ -11,7 +11,7 @@ public sealed record StoredPass(string Pass, string Kind, string? K)
     public override string ToString() => "StoredPass(" + Kind + ")";
 }
 
-/// <summary>Where the pass lives. A read error throws; it is never read as "no pass".</summary>
+/// <summary>Where the pass lives. A read error throws; it is never read as "no pass". A store that does not exist yet is "no pass" (contract 1.23).</summary>
 public interface IPassStore
 {
     StoredPass? Read();
@@ -87,6 +87,9 @@ public sealed class FilePassStore(string path) : IPassStore
 
     public void Delete()
     {
-        try { File.Delete(path); } catch (Exception) { throw new LoginBillingException("pass_store_unavailable"); }
+        // Contract 1.23: a folder not made yet (a fresh install) has nothing to remove; File.Delete already ignores a missing file.
+        try { File.Delete(path); }
+        catch (DirectoryNotFoundException) { }
+        catch (Exception) { throw new LoginBillingException("pass_store_unavailable"); }
     }
 }

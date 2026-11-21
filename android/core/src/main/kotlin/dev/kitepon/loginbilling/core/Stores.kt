@@ -83,7 +83,11 @@ class LibraryFiles(private val dir: File) {
         Files.move(aside.toPath(), File(dir, name).toPath(), StandardCopyOption.ATOMIC_MOVE)
     }
 
-    @Synchronized fun delete(name: String) { File(dir, name).delete() }
+    /** Contract 1.23: nothing there (no file, no folder) is deleted already; a file that stays is pass_store_unavailable, never "removed". */
+    @Synchronized fun delete(name: String) {
+        val f = File(dir, name)
+        if (!f.delete() && f.exists()) throw LoginBillingException("pass_store_unavailable")
+    }
 }
 
 class FileAccountStore(private val files: LibraryFiles) : AccountStore {

@@ -3,8 +3,10 @@ package dev.kitepon.loginbilling.core
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.nio.file.Files
 
 class StoresTest {
@@ -59,5 +61,24 @@ class StoresTest {
 
     @Test fun receiptToStringHidesThePurchaseToken() {
         assertFalse(Receipt("google", productId = "pro", purchaseToken = "TOKEN-SECRET").toString().contains("SECRET"))
+    }
+
+    // Contract 1.23: each case starts from a directory that does not exist (a fresh install).
+    @Test fun aStoreThatDoesNotExistYetIsNoPassAndADeleteThatFailsIsAnError() {
+        val top = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            val files = LibraryFiles(File(top, "not/made/yet"))
+            assertNull(files.read("pass"))
+            files.delete("pass")
+            assertFalse("delete changes nothing", File(top, "not").exists())
+            files.write("pass", "P".toByteArray())
+            assertEquals("P", files.read("pass")!!.decodeToString())
+            val dir = File(top, "not/made/yet")
+            dir.setWritable(false)
+            try {
+                assertEquals("pass_store_unavailable", assertThrows(LoginBillingException::class.java) { files.delete("pass") }.code)
+                assertEquals("the record stays and is still read", "P", files.read("pass")!!.decodeToString())
+            } finally { dir.setWritable(true) }
+        } finally { top.deleteRecursively() }
     }
 }
