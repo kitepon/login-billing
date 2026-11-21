@@ -12,6 +12,10 @@
     <IsTrimmable>true</IsTrimmable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="tests/**;out/**" />
+    <None Remove="tests/**" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- One HTTP handler for the product's own HttpClient, shared with the .NET Android part. -->
     <Compile Include="../android/dotnet/csharp/PassHandler.cs" Link="PassHandler.cs" />
     <InternalsVisibleTo Include="LoginBillingDesktopTests" />
