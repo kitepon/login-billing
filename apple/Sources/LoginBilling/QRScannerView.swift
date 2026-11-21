@@ -1,4 +1,5 @@
-#if os(iOS)
+// VisionKit's DataScannerViewController does not exist on Mac Catalyst; a Mac approves by the typed code (contract 1.17).
+#if os(iOS) && !targetEnvironment(macCatalyst)
 import SwiftUI
 import VisionKit
 
