@@ -3,6 +3,8 @@ export { createLoginBilling, normalizeShortCode, type LoginBilling, type LoginBi
 export { createHandler, RENEWED_PASS_HEADER, type HandlerOptions } from "./handler.js";
 export { LoginBillingError, STATUS, type ErrorCode } from "./errors.js";
 export { MemoryStorage, StorageFull, type Storage } from "./storage.js";
+export { LoginBillingStorageObject, durableObjectStorage, DEFAULT_BUDGETS } from "./durable.js";
+export type { WebSignInConfig } from "./websignin.js";
 export { deriveKWith, isK, type Provider } from "./k.js";
 export type { PassKeys, PassKind, Ref, Store, Kind } from "./pass.js";
 export type { AppleStoreConfig } from "./stores/apple.js";
