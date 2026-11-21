@@ -1,6 +1,6 @@
 # login-billing
 
-Shared login and billing library for kitepon products. It implements Mint's public contract (version 1.10) and the "receipt-on-device login with QR passes" mechanism:
+Shared login and billing library for kitepon products. It implements Mint's public contract (version 1.11) and the "receipt-on-device login with QR passes" mechanism:
 Apple/Google sign-in only, App Store / Google Play only, and nothing about login or billing is written on the server except short-lived handoff slots and refused pass ids.
 
 | Part | Path | Form |

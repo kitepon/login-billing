@@ -50,7 +50,7 @@ Each flow names the function, the wire path (docs/wire-v1.md) and everything wri
 ## 2b. A phone of the other OS logged in by QR or short code (contract 1.10, section 3)
 The apple or android part runs flow 2 as the other device: startLogin(deviceLabel) -> handoff/start, waitForPass() -> handoff/take with carrier "bearer". Nothing new on the wire or the server.
 - startLogin refuses with signed_in, before any request, while the part keeps a pass (one pass per device).
-- On "ready" the part first removes what an earlier sign-in left on the device (k, purchase mark, that K's linked-device list), then keeps the handoff pass. Written on the device: the pass only.
+- On "ready" the part forgets the slot. If a pass is kept by then (the person signed in while the QR was open), it refuses with signed_in and the taken pass is dropped; nothing kept changes. Otherwise it first removes what an earlier sign-in left on the device (k, purchase mark, that K's linked-device list), then keeps the handoff pass. Written on the device: the pass only.
 - passKind = handoff (a pass without k). From then on the part sends no receipt: purchase refuses, start and refresh send nothing, the purchase listener sends nothing. approveQr, linkedDevices, stop and stopAllOthers refuse with not_store_device before any request (the server would answer the same).
 - Every request carries the handoff pass as in flow 3; renewal keeps the kind.
 - signOut (flow 5) refuses the pass at the server and removes it: passKind = none. To buy with this phone's own store the person then signs in natively (flow 1), which is another account (no linking).
