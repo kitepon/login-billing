@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Gate for the .NET Android part: facade tests, the .nupkg, and a Release build of the sample with R8 warnings on.
+# Gate for the .NET Android part: facade tests, the PassHandler self-check, the .nupkg, and a Release build of the sample with R8 warnings on.
 # Needs JAVA_HOME, ANDROID_HOME and dotnet with the android workload. Output: android/dotnet/out/Kitepon.LoginBilling.Android.<version>.nupkg
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -11,7 +11,9 @@ grep -q "<Version>$version</Version>" "$here/csharp/Kitepon.LoginBilling.Android
 props=(-c Release "-p:AndroidSdkDirectory=$ANDROID_HOME" "-p:JavaSdkDirectory=$JAVA_HOME")
 
 (cd "$here/.." && ./gradlew --no-daemon -q :core:jar :android:assembleRelease :dotnet:assembleRelease :dotnet:test)
-rm -rf "$here/out" "$here/csharp/bin" "$here/csharp/obj" "$here/sample/bin" "$here/sample/obj"
+rm -rf "$here/out" "$here/csharp/bin" "$here/csharp/obj" "$here/sample/bin" "$here/sample/obj" "$here/tests/bin" "$here/tests/obj"
+# The HTTP handler's rules (redirects, origins) in plain .NET, against two local servers.
+dotnet run --project "$here/tests" -warnaserror
 dotnet pack "$here/csharp" "${props[@]}" -o "$here/out" -warnaserror
 # The same version may be packed again: drop the cached copy so the sample restores this one.
 rm -rf "${NUGET_PACKAGES:-$HOME/.nuget/packages}/kitepon.loginbilling.android/$version"

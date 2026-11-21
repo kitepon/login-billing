@@ -113,7 +113,7 @@ check updates the per-K memory { active | none } and calls onNone(K) when a devi
 Nothing is logged anywhere: no token, pass, pass id, K, subject, e-mail, name or purchase token.
 
 ## 9. A .NET Android app (0.9.0)
-The product's C# calls `LoginBilling` (Task) -> `DotnetLoginBilling` (Kotlin, callback) -> `AndroidLoginBilling`: the same flows 1, 3 and 5 as an Android app, nothing new on the wire or the server. Answers come back as JSON strings without k, purchase mark, pass or purchase token; errors come back as a code and a status only. Everything kept (section 8, android) stays in Kotlin. The pass reaches C# only through `CreateHttpHandler()`: the Authorization value is set on the outgoing request and handed back to noteResponse as `sent` (contract 1.8); `AuthorizedRequestAsync` keeps it in Kotlin entirely.
+The product's C# calls `LoginBilling` (Task) -> `DotnetLoginBilling` (Kotlin, callback) -> `AndroidLoginBilling`: the same flows 1, 3 and 5 as an Android app, nothing new on the wire or the server. Answers come back as JSON strings without k, purchase mark, pass or purchase token; errors come back as a code and a status only. Everything kept (section 8, android) stays in Kotlin. The pass reaches C# only through `CreateHttpHandler()`: the Authorization value is set on the outgoing request and handed back to noteResponse as `sent` (contract 1.8); no redirect is followed by the default handler, and an answer whose final address is not the base origin is never noted, so a pass neither leaves for nor arrives from another origin (contract section 3); `AuthorizedRequestAsync` keeps it in Kotlin entirely.
 
 ## Attempt limits
 - Wrong takeSecret on handoff/take: counted in the slot; the 5th wrong try deletes the slot (slot_gone).
