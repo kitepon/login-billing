@@ -4,6 +4,7 @@
 import { b64u, b64uJson, hex, sha256, utf8 } from "../server/crypto.js";
 import type { AppleStoreConfig } from "../server/stores/apple.js";
 import type { GoogleStoreConfig } from "../server/stores/google.js";
+import type { WebSignInConfig } from "../server/websignin.js";
 
 export type FakeAppleTransaction = {
   transactionId: string;
@@ -48,7 +49,14 @@ export type TestKit = {
   appleIdToken(o: { aud: string; sub: string; nonce?: string; claims?: Record<string, unknown> }): Promise<string>;
   /** A Google id token whose nonce claim is the nonce itself. */
   googleIdToken(o: { aud: string; sub: string; nonce?: string; claims?: Record<string, unknown> }): Promise<string>;
-  /** Empties the store state, the down flag and calls. */
+  /** 1.20: fake web clients for config.webSignIn (Google web client, Apple Services ID with a fake Sign in with Apple key). */
+  webClients(): Required<Pick<WebSignInConfig, "google" | "apple">>;
+  /**
+   * 1.20: acts as the person at the provider's page opened from providerUrl: answers the callback address the provider would redirect the
+   * browser to (code and state, or error and state with cancel). The token endpoints in fetch then exchange that code once; Google checks PKCE.
+   */
+  signInAtProvider(providerUrl: string, person: { sub: string; claims?: Record<string, unknown>; cancel?: boolean }): Promise<string>;
+  /** Empties the store state, the down flag, calls and unused provider codes. */
   reset(): void;
 };
 
@@ -75,6 +83,8 @@ export async function createTestKit(options: { now?: () => number } = {}): Promi
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
       const method = init?.method ?? (input instanceof Request ? input.method : "GET");
       kit.calls.push(method + " " + url.host + url.pathname);
+      if (url.host === "appleid.apple.com" && url.pathname === "/auth/token") return tokenEndpoint("apple", init);
+      if (url.host === "oauth2.googleapis.com" && url.pathname === "/token" && new URLSearchParams(String(init?.body ?? "")).get("grant_type") === "authorization_code") return tokenEndpoint("google", init);
       if (url.host === "appleid.apple.com" || url.host === "www.googleapis.com") return json({ keys: [{ ...jwk, kid: "lb-test", alg: "RS256", use: "sig" }] });
       if (url.host.startsWith("api.storekit")) return apple(url);
       if (url.host === "oauth2.googleapis.com") return json({ access_token: "lb-test-access", expires_in: 3600 });
@@ -95,13 +105,50 @@ export async function createTestKit(options: { now?: () => number } = {}): Promi
       const t = Math.floor(now() / 1000);
       return kit.signIdToken({ iss: "https://accounts.google.com", aud, sub, iat: t, exp: t + 600, ...(nonce !== undefined ? { nonce } : {}), ...claims });
     },
+    webClients: () => ({
+      google: { clientId: "lb-test-web.apps.googleusercontent.com", clientSecret: "lb-test-web-secret" },
+      apple: { servicesId: "dev.example.web", teamId: "LBTEAM0000", keyId: "LBWEBKEY00", privateKey: appleKeyPem },
+    }),
+    async signInAtProvider(providerUrl, person) {
+      const u = new URL(providerUrl);
+      const provider = u.host === "appleid.apple.com" ? "apple" : "google";
+      const q = u.searchParams;
+      const back = new URL(q.get("redirect_uri")!);
+      if (person.cancel) {
+        back.searchParams.set("error", provider === "apple" ? "user_cancelled_authorize" : "access_denied");
+      } else {
+        const code = "lb-test-code-" + b64u(crypto.getRandomValues(new Uint8Array(12)));
+        codes.set(code, { provider, clientId: q.get("client_id")!, redirectUri: q.get("redirect_uri")!, challenge: q.get("code_challenge") ?? undefined, nonce: q.get("nonce") ?? undefined, sub: person.sub, claims: person.claims ?? {} });
+        back.searchParams.set("code", code);
+      }
+      back.searchParams.set("state", q.get("state")!);
+      return back.href;
+    },
     reset() {
+      codes.clear();
       kit.apple = { transactions: {}, status: {}, renewal: {} };
       kit.google = { subscriptions: {}, products: {} };
       kit.down = false;
       kit.calls.length = 0;
     },
   };
+
+  /** Provider codes made by signInAtProvider: one use, as at the providers. */
+  const codes = new Map<string, { provider: "apple" | "google"; clientId: string; redirectUri: string; challenge?: string; nonce?: string; sub: string; claims: Record<string, unknown> }>();
+
+  async function tokenEndpoint(provider: "apple" | "google", init?: RequestInit): Promise<Response> {
+    const f = new URLSearchParams(String(init?.body ?? ""));
+    const c = codes.get(f.get("code") ?? "");
+    codes.delete(f.get("code") ?? "");
+    const bad = json({ error: "invalid_grant" }, 400);
+    if (!c || c.provider !== provider || c.clientId !== f.get("client_id") || c.redirectUri !== f.get("redirect_uri") || !f.get("client_secret")) return bad;
+    if (provider === "apple" && (f.get("client_secret") ?? "").split(".").length !== 3) return bad;
+    if (provider === "google" && (!c.challenge || b64u(await sha256(utf8(f.get("code_verifier") ?? ""))) !== c.challenge)) return bad;
+    const t = Math.floor(now() / 1000);
+    // The nonce claim is the URL's nonce as sent (Apple's web flow does not hash it; the library sent the hash already).
+    const id_token = await kit.signIdToken({ iss: provider === "apple" ? "https://appleid.apple.com" : "https://accounts.google.com", aud: c.clientId, sub: c.sub, iat: t, exp: t + 600, ...(c.nonce !== undefined ? { nonce: c.nonce } : {}), ...c.claims });
+    return json({ id_token, access_token: "lb-test-provider-access", token_type: "Bearer", expires_in: 3600 });
+  }
 
   function apple(url: URL): Response {
     if (kit.down) return new Response("", { status: 503 });

@@ -1,7 +1,7 @@
 // Contract 1.20 ("every device signs in"): the section 6 tests of the server part.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { createLoginBilling, MemoryStorage, LoginBillingError, type LoginBillingConfig } from "./index.js";
+import { createLoginBilling, createHandler, MemoryStorage, LoginBillingError, type LoginBillingConfig } from "./index.js";
 import { SUB, EMAIL } from "../testing/fixtures.js";
 import { createTestKit } from "../testing/index.js";
 
@@ -66,4 +66,143 @@ test("1.20 one use: of two parallel takes of a ready slot exactly one gets the p
   await lb.handoffConfirm(phone.pass, { slotId: s.slotId });
   const take = () => lb.handoffTake({ slotId: s.slotId, takeSecret: s.takeSecret }).then((r) => { if (!("pass" in r) || !r.pass) throw new Error("no pass"); return r; });
   assert.equal(await race(take, take), 1);
+});
+
+// ---- Web sign-in (1.20 section 2; design-reading3.md 2.2-2.3) ----
+const ORIGIN = "https://app.example";
+const LOOPBACK = "http://127.0.0.1:53111/Qm9vdHN0cmFwUmV0dXJuUGF0aA";
+const LINK = "https://app.example/lb/return";
+const webConfig = (returns: Record<string, unknown> = {}) => ({ webSignIn: { publicOrigin: ORIGIN, ...kit.webClients(), returns: { loopback: true, links: [LINK], sessionSchemes: ["dev.example.app"], ...returns } } });
+const SECRET = "device-secret-0123456789abcdef";
+
+type Started = { loginId: string; providerUrl: string };
+/** start -> the person at the provider -> the provider's redirect to the callback; answers the callback's location (or page). */
+async function webUpTo(lb: LB, provider: "apple" | "google", o: { sub?: string; ret?: string; stopOthers?: boolean; heldK?: string; cancel?: boolean } = {}) {
+  const started = (await lb.webSignInStart({ provider, return: o.ret ?? LOOPBACK, secretHash: await sha(SECRET), ...(o.stopOthers ? { stopOthers: true } : {}), ...(o.heldK ? { heldK: o.heldK } : {}) }, "/auth/v1/websignin/callback")) as Started;
+  const back = new URL(await kit.signInAtProvider(started.providerUrl, { sub: o.sub ?? SUB, cancel: o.cancel }));
+  const q = { code: back.searchParams.get("code") ?? undefined, state: back.searchParams.get("state") ?? undefined, error: back.searchParams.get("error") ?? undefined };
+  return { started, q, cb: await lb.webSignInCallback(q) };
+}
+const resultOf = (cb: { location: string } | { page: true }) => ("location" in cb ? new URL(cb.location).searchParams.get("result") : null);
+
+test("1.20 web sign-in: Google and Apple end in a signed pass for the same K as native; the web clients are audiences without being listed", async () => {
+  const lb = make(webConfig());
+  for (const provider of ["google", "apple"] as const) {
+    const { started, cb } = await webUpTo(lb, provider);
+    assert.ok("location" in cb && cb.location.startsWith(LOOPBACK + "?result="), "redirected to the stored return with a result only");
+    const r = await lb.webSignInTake({ loginId: started.loginId, secret: SECRET, resultCode: resultOf(cb) });
+    assert.equal(r.k, await lb.deriveK(provider, SUB));
+    assert.deepEqual(r.entitlements, []);
+    const c = await lb.check(r.pass);
+    assert.equal(c.kind, "signed");
+  }
+  const g = new URL(((await lb.webSignInStart({ provider: "google", return: LOOPBACK, secretHash: await sha(SECRET) }, "/auth/v1/websignin/callback")) as Started).providerUrl);
+  assert.equal(g.searchParams.get("scope"), "openid");
+  assert.equal(g.searchParams.get("code_challenge_method"), "S256");
+  assert.equal(g.searchParams.get("redirect_uri"), ORIGIN + "/auth/v1/websignin/callback");
+  const a = new URL(((await lb.webSignInStart({ provider: "apple", return: LOOPBACK, secretHash: await sha(SECRET) }, "/auth/v1/websignin/callback")) as Started).providerUrl);
+  assert.equal(a.searchParams.get("response_mode"), "query");
+  assert.equal(a.searchParams.get("scope"), null);
+});
+
+test("1.20 web sign-in: a wrong secret, a wrong result code, a used or an expired one is login_gone, and each attempt spends the record", async () => {
+  const lb = make(webConfig());
+  let w = await webUpTo(lb, "google");
+  await assert.rejects(lb.webSignInTake({ loginId: w.started.loginId, secret: "not-the-secret", resultCode: resultOf(w.cb) }), code("login_gone"));
+  await assert.rejects(lb.webSignInTake({ loginId: w.started.loginId, secret: SECRET, resultCode: resultOf(w.cb) }), code("login_gone"), "spent by the wrong try");
+  w = await webUpTo(lb, "google");
+  await assert.rejects(lb.webSignInTake({ loginId: w.started.loginId, secret: SECRET, resultCode: "AAAAAAAAAAAAAAAAAAAAAA" }), code("login_gone"));
+  w = await webUpTo(lb, "google");
+  await lb.webSignInTake({ loginId: w.started.loginId, secret: SECRET, resultCode: resultOf(w.cb) });
+  await assert.rejects(lb.webSignInTake({ loginId: w.started.loginId, secret: SECRET, resultCode: resultOf(w.cb) }), code("login_gone"), "used");
+  w = await webUpTo(lb, "google");
+  clock += 61_000;
+  await assert.rejects(lb.webSignInTake({ loginId: w.started.loginId, secret: SECRET, resultCode: resultOf(w.cb) }), code("login_gone"), "expired after 60 s");
+  // A result code made for one record fits no other.
+  const one = await webUpTo(lb, "google");
+  const two = await webUpTo(lb, "google");
+  await assert.rejects(lb.webSignInTake({ loginId: two.started.loginId, secret: SECRET, resultCode: resultOf(one.cb) }), code("login_gone"));
+});
+
+test("1.20 web sign-in: every return form outside the product's configuration is return_refused", async () => {
+  const lb = make(webConfig());
+  const refused = [
+    "http://localhost:53111/Qm9vdHN0cmFwUmV0dXJuUGF0aA", "http://127.0.0.1/Qm9vdHN0cmFwUmV0dXJuUGF0aA", "http://127.0.0.1:53111/short",
+    "http://u:p@127.0.0.1:53111/Qm9vdHN0cmFwUmV0dXJuUGF0aA", "http://127.0.0.1:53111/Qm9vdHN0cmFwUmV0dXJuUGF0aA?x=1", "http://127.0.0.1:53111/Qm9vdHN0cmFwUmV0dXJuUGF0aA#f",
+    "http://127.0.0.1:53111/Qm9vdHN0cmFwUmV0dXJuUGF0aA/more", "https://127.0.0.1:53111/Qm9vdHN0cmFwUmV0dXJuUGF0aA", "http://127.0.0.2:53111/Qm9vdHN0cmFwUmV0dXJuUGF0aA",
+    "http://[::1]:53111/Qm9vdHN0cmFwUmV0dXJuUGF0aA", "http://127.1:53111/Qm9vdHN0cmFwUmV0dXJuUGF0aA", "HTTP://127.0.0.1:53111/Qm9vdHN0cmFwUmV0dXJuUGF0aA",
+    "https://app.example/lb/return/more", "https://evil.example/lb/return", "http://app.example/lb/return", "javascript:alert(1)", "other.scheme:/x", "dev.example.app.evil:/x", "", 42,
+  ];
+  for (const ret of refused) {
+    await assert.rejects(lb.webSignInStart({ provider: "google", return: ret, secretHash: await sha(SECRET) }, "/cb"), code("return_refused"), String(ret));
+  }
+  for (const ret of [LOOPBACK, LINK, "dev.example.app:/lb"]) assert.ok(await lb.webSignInStart({ provider: "google", return: ret, secretHash: await sha(SECRET) }, "/cb"));
+  const noLoopback = make(webConfig({ loopback: false }));
+  await assert.rejects(noLoopback.webSignInStart({ provider: "google", return: LOOPBACK, secretHash: await sha(SECRET) }, "/cb"), code("return_refused"));
+  const noWeb = make();
+  await assert.rejects(noWeb.webSignInStart({ provider: "google", return: LOOPBACK, secretHash: await sha(SECRET) }, "/cb"), code("provider_unknown"));
+});
+
+test("1.20 web sign-in: heldK of another account is account_mismatch with nothing written; stopOthers is written at take", async () => {
+  const lb = make(webConfig());
+  const phone = await paidPhone(lb, "other-person");
+  const otherK = await lb.deriveK("apple", "other-person");
+  // The person signs in with SUB while the device holds otherK and asks to stop the others: refused, and otherK's phone lives on.
+  const w = await webUpTo(lb, "apple", { stopOthers: true, heldK: otherK });
+  await assert.rejects(lb.webSignInTake({ loginId: w.started.loginId, secret: SECRET, resultCode: resultOf(w.cb) }), code("account_mismatch"));
+  assert.ok(await lb.check(phone.pass), "nothing was written");
+  // The right account: every older pass of it is refused in the take, the new one lives.
+  clock += 1000;
+  const right = await webUpTo(lb, "apple", { sub: "other-person", stopOthers: true, heldK: otherK });
+  const r = await lb.webSignInTake({ loginId: right.started.loginId, secret: SECRET, resultCode: resultOf(right.cb) });
+  await assert.rejects(lb.check(phone.pass), code("pass_refused"));
+  assert.equal((await lb.check(r.pass)).kind, "signed");
+});
+
+test("1.20 web sign-in callback: cancel and failure redirect with an error and spend the record; an unknown or used state is a plain page", async () => {
+  const lb = make(webConfig());
+  const c = await webUpTo(lb, "apple", { cancel: true });
+  assert.ok("location" in c.cb && new URL(c.cb.location).searchParams.get("error") === "signin_cancelled" && !new URL(c.cb.location).searchParams.get("result"));
+  assert.deepEqual(await lb.webSignInCallback(c.q), { page: true }, "the state was used");
+  const started = (await lb.webSignInStart({ provider: "google", return: LOOPBACK, secretHash: await sha(SECRET) }, "/cb")) as Started;
+  const state = new URL(started.providerUrl).searchParams.get("state")!;
+  const failed = await lb.webSignInCallback({ code: "not-a-code", state });
+  assert.ok("location" in failed && new URL(failed.location).searchParams.get("error") === "signin_failed");
+  assert.deepEqual(await lb.webSignInCallback({ code: "x", state: "AAAAAAAAAAAAAAAAAAAAAA" }), { page: true });
+  assert.deepEqual(await lb.webSignInCallback({ code: "x" }), { page: true });
+});
+
+test("1.20 one use: of two parallel callbacks of one state, and of two parallel takes of one result, exactly one passes", async () => {
+  const lb = make(webConfig());
+  const started = (await lb.webSignInStart({ provider: "google", return: LOOPBACK, secretHash: await sha(SECRET) }, "/cb")) as Started;
+  const back = new URL(await kit.signInAtProvider(started.providerUrl, { sub: SUB }));
+  const q = { code: back.searchParams.get("code")!, state: back.searchParams.get("state")! };
+  const cb = () => lb.webSignInCallback(q).then((r) => { if (!("location" in r)) throw new Error("page"); return r; });
+  const both = await Promise.allSettled([cb(), cb()]);
+  assert.equal(both.filter((x) => x.status === "fulfilled").length, 1);
+  const loc = (both.find((x) => x.status === "fulfilled") as PromiseFulfilledResult<{ location: string }>).value.location;
+  const take = () => lb.webSignInTake({ loginId: started.loginId, secret: SECRET, resultCode: new URL(loc).searchParams.get("result") });
+  assert.equal(await race(take, take), 1);
+});
+
+test("1.20 handler: GET websignin/callback answers a 302 with no-referrer and no-store, or a plain 400 page; start names the operator's callback", async () => {
+  const lb = make(webConfig());
+  const h = createHandler(lb, { prefix: "/auth/v1" });
+  const res = await h.handle(new Request(ORIGIN + "/auth/v1/websignin/start", { method: "POST", body: JSON.stringify({ provider: "google", return: LOOPBACK, secretHash: await sha(SECRET) }) }));
+  const started = (await res!.json()) as Started;
+  assert.equal(new URL(started.providerUrl).searchParams.get("redirect_uri"), ORIGIN + "/auth/v1/websignin/callback");
+  const back = new URL(await kit.signInAtProvider(started.providerUrl, { sub: SUB }));
+  const cb = await h.handle(new Request(ORIGIN + "/auth/v1/websignin/callback" + back.search));
+  assert.equal(cb!.status, 302);
+  assert.equal(cb!.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(cb!.headers.get("cache-control"), "no-store");
+  assert.ok(cb!.headers.get("location")!.startsWith(LOOPBACK + "?result="));
+  const again = await h.handle(new Request(ORIGIN + "/auth/v1/websignin/callback" + back.search));
+  assert.equal(again!.status, 400);
+  assert.equal(again!.headers.get("location"), null);
+  const r = new URL(cb!.headers.get("location")!).searchParams.get("result");
+  const taken = await h.handle(new Request(ORIGIN + "/auth/v1/websignin/take", { method: "POST", body: JSON.stringify({ loginId: started.loginId, secret: SECRET, resultCode: r }) }));
+  assert.equal(taken!.status, 200);
+  const gone = await h.handle(new Request(ORIGIN + "/auth/v1/websignin/take", { method: "POST", body: JSON.stringify({ loginId: started.loginId, secret: SECRET, resultCode: r }) }));
+  assert.equal(gone!.status, 410);
 });
