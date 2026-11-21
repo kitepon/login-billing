@@ -8,7 +8,7 @@ Each flow names the function, the wire path (docs/wire-v1.md) and everything wri
    - Apple: no scopes; the request nonce is sha256hex(nonce).
    - Google: Credential Manager with nonce = the nonce itself.
    The app gets the id token.
-3. App -> POST signin { provider, idToken, nonce, receipts?, deviceLabel }.
+3. App -> POST signin { provider, idToken, nonce, receipts?, deviceLabel, stopOthers?, replaces? (the pass this device keeps now, if any) }.
 4. server.signIn:
    - The nonce must exist; it is deleted at once (single use).
    - The id token is checked: signature (JWKS), iss, aud, exp. The nonce claim must be sha256hex(nonce) for Apple and the nonce itself for Google.
@@ -56,13 +56,17 @@ The apple or android part runs flow 2 as the other device: startLogin(deviceLabe
 - Every request carries the handoff pass as in flow 3; renewal keeps the kind.
 - signOut (flow 5) refuses the pass at the server and removes it: passKind = none. To buy with this phone's own store the person then signs in natively (flow 1), which is another account (no linking).
 
+## 2c. Answers apply only to the sign-in they belong to (phone parts; contract 1.14, SEC-061)
+- Every answer of the server is applied to the device only while the pass its request carried is still the device's current pass: a renewed or re-issued pass, the removal on pass_*, receipt results, entitlements, credited items, the run's memory of refused purchases (skipped / other_account). Otherwise nothing is written and the call answers pass_changed (a device-side code; the request was answered for a sign-in that is no longer on the device). A sign-out whose answer comes after a sign-in leaves the new sign-in untouched. noteResponse without the sent header does nothing.
+- A sign-in over a kept pass sends it as replaces; on the answer the part removes the kept pass first, then writes K and the purchase mark, then the new pass. An interrupted sign-in leaves no pass. The server refuses the replaced pass id in the same call.
+
 ## 3. Every request (design 4.3)
 1. Device -> the product's route (or a library path) with the pass: Bearer, or the cookie plus the Origin check (wire-v1: Origin headers, Sec-Fetch-* headers and the method only; the URL the server sees is never trusted, since a proxy rewrites it). Clients send the pass only to the base origin over https (localhost excepted).
 2. server.check opens the pass (current key, then previous):
    - refused:<pid> present: pass_refused;
    - the login start is before notbefore:<K>: pass_refused;
    - now - renewed > 14 d: pass_expired.
-   It then asks the store for each ref (flow 4); refs the store reports dead or carrying another mark are dropped. The per-K memory is updated (flow 6).
+   It then asks the store for each ref (flow 4); refs the store reports dead or carrying another mark are dropped. A ref is one contract, identified by store and id; its entitlement lists the product the store states now (an Apple change of product inside a subscription group replaces the old one), and a product the configuration does not know is not listed (contract 1.14, SEC-060). The per-K memory is updated (flow 6).
 3. If renewed > 24 h ago or the refs changed -> renewedPass (14 days from now; the login start and the kind are kept) in the Login-Billing-Pass header, or a Set-Cookie. A pass_* answer to a cookie-carried pass clears the cookie. Written: nothing.
 
 4. A product with its own HTTP client (contract 1.8) asks passHeader(url) for the Authorization value, which is given only for the base origin. After the answer it calls noteResponse(url, status, headers, errorCode?, sent?), which keeps a renewed pass or drops a dead one, only for the base origin and only while the sent pass is still the current one. Written: nothing on the server.
@@ -83,7 +87,7 @@ The apple or android part runs flow 2 as the other device: startLogin(deviceLabe
 
 ## 5. Stopping devices (design 4.5)
 - Stop one: store device -> POST refuse { passId } with its store pass. Allowed only for a pass id of the same K. Pass ids carry their own proof: pid = b64url(12 random bytes + first 8 bytes of HMAC-SHA256(kKey, "pid:" + K + ":" + random)). Written: refused:<pid> for 14 days.
-- Stop all others (lost or stolen phone): sign in on another store device, then POST stop-all-others. Written: notbefore:<K> = now in ms (the larger of old and new) for 14 days. Every pass of K whose login start is before it is refused. The caller's pass comes back re-issued with login start = notBefore, so it survives. Its linked-devices list is cleared.
+- Stop all others (lost or stolen phone; contract 1.14, SEC-058): the phone part's stopAllOthers() is a sign-in with the provider sheet and POST signin { ..., stopOthers: true }, one call. Written: notbefore:<K> = now in ms (the larger of old and new) for 14 days; the pass this sign-in returns starts at notBefore, so it is the only survivor. Every older pass of K is refused, a copied one included, and no pass can re-date itself any more (the pass-authenticated route is gone). The phone clears its linked-device list for K.
 - Sign out (every client part): POST signout with the pass. Written: refused:<own pid> for 14 days; the browser cookie is cleared. On the device, every bit of library data of that account is removed (pass, k, purchaseMark, linked devices). A client keeps the pass when the call did not reach the server, so it can retry.
 
 ## 6. Non-device callers (design 9)

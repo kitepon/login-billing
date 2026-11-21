@@ -4,7 +4,7 @@ Mounted by the product under one prefix (for example `/auth/v1`). All methods ar
 
 ## Carrying the pass
 - Native and desktop clients: `Authorization: Bearer <pass>` (scheme matched case-insensitively). A renewed pass comes back in the `Login-Billing-Pass` response header, and the client stores it. Clients send the pass only to the configured base origin, over https (localhost, 127.0.0.1 and [::1] excepted).
-- Browsers: cookie (default name `lb_pass`, HttpOnly, Secure, SameSite=Strict, Path configurable, default "/"), set on handoff/take, on renewal and on stop-all-others. Origin check for a cookie-carried pass (contract 1.9 section 4): with an `Origin` header, it must be one of the product's allowed origins (exact match). Without one, only GET or HEAD passes, and only when `Sec-Fetch-Site` is absent, `same-origin` or `none`, or the request is a top-level navigation (`Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`). Anything else gets 403 origin_refused. The check never reads the scheme or host of the URL the server sees: behind a TLS-terminating proxy that is http://, not the public origin. A product's GET or HEAD route never changes state. Whenever the server answers pass_* to a cookie-carried pass, it clears the cookie (Max-Age=0).
+- Browsers: cookie (default name `lb_pass`, HttpOnly, Secure, SameSite=Strict, Path configurable, default "/"), set on handoff/take and on renewal. Origin check for a cookie-carried pass (contract 1.9 section 4): with an `Origin` header, it must be one of the product's allowed origins (exact match). Without one, only GET or HEAD passes, and only when `Sec-Fetch-Site` is absent, `same-origin` or `none`, or the request is a top-level navigation (`Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`). Anything else gets 403 origin_refused. The check never reads the scheme or host of the URL the server sees: behind a TLS-terminating proxy that is http://, not the public origin. A product's GET or HEAD route never changes state. Whenever the server answers pass_* to a cookie-carried pass, it clears the cookie (Max-Age=0).
 
 ## A product that keeps its own HTTP stack (contract 1.8)
 Every Bearer-carrying client part (apple, android and the JVM core for StoreDevice and OtherDevice, web in bearer mode) also offers two calls next to authorizedRequest:
@@ -13,20 +13,19 @@ Every Bearer-carrying client part (apple, android and the JVM core for StoreDevi
 See docs/own-http-stack.md for an OkHttp interceptor, URLSession and fetch. The library ships no HTTP dependency for this.
 
 ## Pass kinds
-A pass is "store" (issued by signin; kept through renewal, receipt and stop-all-others) or "handoff" (issued by handoff/confirm). Only a store pass may call receipt, handoff/approve, handoff/confirm, refuse and stop-all-others; any other pass gets 403 not_store_device. Any pass may be checked and may sign itself out.
+A pass is "store" (issued by signin; kept through renewal and receipt) or "handoff" (issued by handoff/confirm). Only a store pass may call receipt, handoff/approve, handoff/confirm and refuse; any other pass gets 403 not_store_device. Any pass may be checked and may sign itself out.
 
 ## Paths
 | Path | Pass | Body | Answer |
 |---|---|---|---|
 | signin/nonce | - | {} | { nonce, expiresAt }: valid 5 minutes, usable once |
-| signin | - | { provider: "apple" or "google", idToken, nonce, receipts?: Receipt[], deviceLabel? }. The nonce comes from signin/nonce and is required. Apple: the id token's nonce claim is the SHA-256 hex of it, so the app hands Apple sha256hex(nonce). Google: the claim is the nonce itself. Google id-only route (off unless the server configures googleCode): { provider: "google", authCode, receipts?, deviceLabel? }, no nonce | { pass, k, purchaseMark, entitlements, credited, receiptResults } |
+| signin | - | { provider: "apple" or "google", idToken, nonce, receipts?: Receipt[], deviceLabel?, stopOthers?: true, replaces?: pass } (1.14). stopOthers: in this call every pass of the same K whose login started before now is refused and the pass returned starts now; it is the only way to stop all others (SEC-058). replaces: the pass this device kept until now; its pass id is refused in the same call; a replaced pass that cannot be refused (unreadable, expired, storage full) never fails the sign-in (SEC-061). The nonce comes from signin/nonce and is required. Apple: the id token's nonce claim is the SHA-256 hex of it, so the app hands Apple sha256hex(nonce). Google: the claim is the nonce itself. Google id-only route (off unless the server configures googleCode): { provider: "google", authCode, receipts?, deviceLabel?, stopOthers?, replaces? }, no nonce | { pass, k, purchaseMark, entitlements, credited, receiptResults } |
 | receipt | store | { receipts: Receipt[] } | { pass, entitlements, credited, receiptResults } |
 | handoff/start | - | { deviceLabel } | { slotId, qrPayload, shortCode, takeSecret, checkNumber, expiresAt } |
 | handoff/approve | store | { slotId } or { shortCode } | { slotId, deviceLabel, checkNumber } |
 | handoff/confirm | store | { slotId } | { issuedPassId } (that pass is a handoff pass) |
 | handoff/take | - | { slotId, takeSecret, carrier?: "bearer" or "cookie" } | { status: "pending" } or { status: "ready", pass? } (no pass in the body when carrier is cookie) |
 | refuse | store | { passId } | { ok: true }; a pass id of another K: 400 bad_request |
-| stop-all-others | store | {} | { ok: true, pass? }: every other pass of the same K whose login started before now is refused; the caller's own pass comes back re-issued (body for bearer, cookie for browsers) |
 | signout | any | {} | { ok: true }; the caller's own pass id is refused and the cookie cleared (Max-Age=0) |
 
 Receipt: { store: "apple", transactionId } or { store: "google", productId, purchaseToken }. At most 20 per call (more: 400 bad_request); clients send one per contract and in chunks.

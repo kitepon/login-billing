@@ -69,7 +69,8 @@ function shortCode(): string {
   return out;
 }
 
-const sameRef = (a: Ref, b: Ref) => a.store === b.store && a.id === b.id && a.productId === b.productId;
+// One contract per store and id: an Apple change of product inside a subscription group keeps the id (SEC-060).
+const sameRef = (a: Ref, b: Ref) => a.store === b.store && a.id === b.id;
 
 export function createLoginBilling(config: LoginBillingConfig) {
   const now = config.now ?? Date.now;
@@ -104,7 +105,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
     return codec.seal({ ...body, iat: body.iat ?? t, ren: t });
   }
 
-  /** Opens the pass and applies refusal, stop-all-others and lifetime; does not ask any store. */
+  /** Opens the pass and applies refusal, notBefore (stop all others) and lifetime; does not ask any store. */
   async function openValid(token: string): Promise<PassBody> {
     const body = await codec.open(token);
     if (await config.storage.get("refused:" + body.pid)) fail("pass_refused");
@@ -132,9 +133,12 @@ export function createLoginBilling(config: LoginBillingConfig) {
       const a = await answers.ask(client, ref);
       if (a !== "unknown" && (!a.alive || (a.mark && a.mark !== k))) continue;
       kept.push(ref);
-      const e: Entitlement = { productId: ref.productId, kind: ref.kind, store: ref.store, ...(a !== "unknown" && a.expiresAt ? { expiresAt: a.expiresAt } : {}) };
-      const prev = out.get(ref.productId);
-      if (!prev || (prev.expiresAt && (!e.expiresAt || e.expiresAt > prev.expiresAt))) out.set(ref.productId, e);
+      // The product the store states now, not the one written in the pass; one the configuration does not sell is not listed (SEC-060).
+      const p = product(ref.store, a !== "unknown" ? a.productId : ref.productId);
+      if (!p || p.kind === "consumable") continue;
+      const e: Entitlement = { productId: p.productId, kind: p.kind, store: ref.store, ...(a !== "unknown" && a.expiresAt ? { expiresAt: a.expiresAt } : {}) };
+      const prev = out.get(p.productId);
+      if (!prev || (prev.expiresAt && (!e.expiresAt || e.expiresAt > prev.expiresAt))) out.set(p.productId, e);
     }
     return { entitlements: [...out.values()], kept };
   }
@@ -275,12 +279,28 @@ export function createLoginBilling(config: LoginBillingConfig) {
     return tokens.subject(input.provider, input.idToken, audiences, input.nonce);
   }
 
-  async function signIn(input: { provider: Provider; idToken?: string; authCode?: string; nonce?: string; receipts?: Receipt[]; deviceLabel?: string }) {
+  /** The pass the device kept until this sign-in: refused now. One that cannot be refused (unreadable, expired, storage full) never fails the sign-in. */
+  async function refuseReplaced(token: unknown) {
+    if (typeof token !== "string" || token.length > 8192) return;
+    try {
+      const body = await codec.open(token);
+      await config.storage.put("refused:" + body.pid, "1", lifetimeMs);
+    } catch { /* nothing to refuse, or no room: the sign-in stands */ }
+  }
+
+  async function signIn(input: { provider: Provider; idToken?: string; authCode?: string; nonce?: string; receipts?: Receipt[]; deviceLabel?: string; stopOthers?: boolean; replaces?: string }) {
     // Only the subject leaves the sign-in check; it is used for K and then goes out of scope.
     const k = await deriveK(input.provider, await subjectOf(input));
+    await refuseReplaced(input.replaces);
     const { refs, credited, receiptResults } = await readReceipts(k, input.receipts, []);
     const { entitlements, kept } = await evaluate(k, refs);
-    const pass = await issue({ k, kind: "store", refs: kept, pid: await newPassId(kKey, k), label: cleanLabel(input.deviceLabel) });
+    // Stop all others takes its authority from this sign-in, in this call (SEC-058): every older pass of K is refused, this one starts now.
+    let iat: number | undefined;
+    if (input.stopOthers === true) {
+      iat = Math.max(now(), Number((await config.storage.get("notbefore:" + k)) ?? 0));
+      await config.storage.put("notbefore:" + k, String(iat), lifetimeMs);
+    }
+    const pass = await issue({ k, kind: "store", refs: kept, pid: await newPassId(kKey, k), label: cleanLabel(input.deviceLabel), ...(iat !== undefined ? { iat } : {}) });
     noteK(k, entitlements);
     return { pass, k, purchaseMark: k, entitlements, credited, receiptResults };
   }
@@ -386,16 +406,6 @@ export function createLoginBilling(config: LoginBillingConfig) {
     return { ok: true as const };
   }
 
-  /** Lost or stolen device: refuses every pass of this K whose login started before now; the caller's own pass is re-issued and survives. */
-  async function stopAllOthers(token: string) {
-    const body = await openStore(token);
-    const t = now();
-    const notBefore = Math.max(t, Number((await config.storage.get("notbefore:" + body.k)) ?? 0));
-    await config.storage.put("notbefore:" + body.k, String(notBefore), lifetimeMs);
-    const pass = await issue({ k: body.k, kind: body.kind, refs: body.refs, pid: body.pid, label: body.label, iat: notBefore });
-    return { ok: true as const, pass };
-  }
-
   async function signOut(token: string) {
     const body = await openValid(token);
     await config.storage.put("refused:" + body.pid, "1", lifetimeMs);
@@ -413,7 +423,6 @@ export function createLoginBilling(config: LoginBillingConfig) {
     handoffTake,
     refuse,
     signOut,
-    stopAllOthers,
     deriveK,
     known: (k: string) => answers.known(k),
     onNone: (callback: (k: string) => void) => { noneListeners.push(callback); },

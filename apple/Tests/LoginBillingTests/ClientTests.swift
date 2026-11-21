@@ -102,14 +102,18 @@ import Testing
         #expect(try await client.linkedDevices().count == 1)
     }
 
-    @Test func stopAllOthersReplacesPassAndEmptiesTheList() async throws {
-        let stub = serverStub { $0.path == "stop-all-others" ? .init(body: #"{"ok":true,"pass":"pass-3"}"#) : nil }
+    @Test func stopAllOthersIsOneSignInWithStopOthersAndTheKeptPassAndEmptiesTheList() async throws {
+        let stub = serverStub()
         let client = try await signedInClient(stub)
         _ = try await client.approveQr("lbq1:" + slot) { _, _ in true }
         #expect(try await client.linkedDevices().count == 1)
-        try await client.stopAllOthers()
-        #expect(stub.seen.last?.path == "stop-all-others" && stub.seen.last?.authorization == "Bearer pass-1")
-        #expect(await client.pass == "pass-3")
+        try await client.stopAllOthers(authorize: { _ in "id-token" }, receipts: { [] })
+        let call = try #require(stub.seen.last)
+        #expect(call.path == "signin" && call.authorization == nil, "no pass authenticates a stop (SEC-058)")
+        #expect(call.json["stopOthers"] as? Bool == true && call.json["replaces"] as? String == "pass-1")
+        #expect(stub.seen.map(\.path).suffix(2) == ["signin/nonce", "signin"])
+        #expect(!stub.seen.contains { $0.path == "stop-all-others" })
+        #expect(await client.pass == "pass-1")
         #expect(try await client.linkedDevices().isEmpty)
     }
 

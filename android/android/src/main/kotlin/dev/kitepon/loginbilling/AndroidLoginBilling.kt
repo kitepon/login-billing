@@ -52,23 +52,40 @@ class AndroidLoginBilling(
      * Gets a server nonce, signs in with Google (Credential Manager gets the same nonce), then the pass.
      * With [withPurchases] the purchases Play already holds go along (restore on a new install); result.receiptResults tells what the server did with each.
      */
-    suspend fun signIn(activity: Activity, deviceLabel: String = Build.MODEL, withPurchases: Boolean = true): SignInResult {
-        billing.forget()
+    suspend fun signIn(activity: Activity, deviceLabel: String = Build.MODEL, withPurchases: Boolean = true, stopOthers: Boolean = false): SignInResult {
         val nonce = device.signInNonce()
         val idToken = GoogleSignIn.idToken(activity, serverClientId, nonce)
+        return signedIn(withPurchases) { device.signIn("google", idToken, nonce, it, deviceLabel, stopOthers) }
+    }
+
+    /**
+     * Another account may own what was refused before, so a sign-in sends everything Play holds; afterwards the run's memory holds
+     * only this sign-in's answers (an answer for the previous pass is dropped as pass_changed; contract 1.14, O1).
+     */
+    private suspend fun signedIn(withPurchases: Boolean, call: suspend (List<Receipt>) -> SignInResult): SignInResult {
+        billing.forget()
         val receipts = if (withPurchases) heldReceipts() else emptyList()
-        return device.signIn("google", idToken, nonce, receipts, deviceLabel).also { billing.record(receipts, it.receiptResults) }
+        return call(receipts).also {
+            billing.forget()
+            billing.record(receipts, it.receiptResults)
+        }
+    }
+
+    /**
+     * Lost or stolen phone (contract 1.14, SEC-058): a Google sign-in that stops every other login of the account in the same call.
+     * Only this phone's new pass survives. The id-only route: [signInIdOnly] with stopOthers = true.
+     */
+    suspend fun stopAllOthers(activity: Activity, deviceLabel: String = Build.MODEL): SignInResult {
+        device.checkStoreDevice()
+        return signIn(activity, deviceLabel, withPurchases = true, stopOthers = true)
     }
 
     /** Id-only route, step 1: [webClientId] is the dedicated web client of that route (the server's googleCode.clientId). */
     suspend fun authorizeIdOnly(activity: Activity, webClientId: String): GoogleAuthCode.Step = GoogleAuthCode.authorize(activity, webClientId)
 
     /** Id-only route, step 2: the code from [authorizeIdOnly] or [GoogleAuthCode.codeFrom]. Same K as [signIn] for the same Google account. */
-    suspend fun signInIdOnly(serverAuthCode: String, deviceLabel: String = Build.MODEL, withPurchases: Boolean = true): SignInResult {
-        billing.forget()
-        val receipts = if (withPurchases) heldReceipts() else emptyList()
-        return device.signInWithAuthCode(serverAuthCode, receipts, deviceLabel).also { billing.record(receipts, it.receiptResults) }
-    }
+    suspend fun signInIdOnly(serverAuthCode: String, deviceLabel: String = Build.MODEL, withPurchases: Boolean = true, stopOthers: Boolean = false): SignInResult =
+        signedIn(withPurchases) { device.signInWithAuthCode(serverAuthCode, it, deviceLabel, stopOthers) }
 
     suspend fun productDetails(productIds: List<String>, subscription: Boolean) = billing.productDetails(productIds, subscription)
 
@@ -109,7 +126,6 @@ class AndroidLoginBilling(
 
     suspend fun stop(passId: String) = device.stop(passId)
 
-    suspend fun stopAllOthers() = device.stopAllOthers()
 
     /** For the product's own HTTP stack (contract 1.8; docs/own-http-stack.md). */
     fun passHeader(url: String): String? = device.passHeader(url)

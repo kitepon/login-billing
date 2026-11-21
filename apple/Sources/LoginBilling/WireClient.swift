@@ -48,6 +48,9 @@ struct SigninBody: Encodable {
     let nonce: String
     let receipts: [Receipt]?
     let deviceLabel: String?
+    /// Contract 1.14: stop every older login of the account in this call (SEC-058); the pass this device kept until now, refused by the server (SEC-061).
+    var stopOthers: Bool? = nil
+    var replaces: String? = nil
 }
 /// One per receipt sent, in order: "attached", "other_account", "invalid" or "store_unreachable".
 struct ReceiptResult: Decodable, Equatable { let result: String }
@@ -57,7 +60,6 @@ struct ReceiptAnswer: Decodable { let pass: String; let entitlements: [Entitleme
 struct ApproveAnswer: Decodable { let slotId: String; let deviceLabel: String; let checkNumber: String }
 struct ConfirmAnswer: Decodable { let issuedPassId: String }
 struct OkAnswer: Decodable { let ok: Bool }
-struct StopAllAnswer: Decodable { let ok: Bool; let pass: String? }
 struct StartAnswer: Decodable { let slotId: String; let qrPayload: String; let shortCode: String; let takeSecret: String; let checkNumber: String; let expiresAt: String }
 /// status "pending", or "ready" with the pass (carrier bearer).
 struct TakeAnswer: Decodable { let status: String; let pass: String? }
@@ -96,7 +98,6 @@ final class WireClient: Sendable {
     func approve(shortCode: String) async throws -> ApproveAnswer { try await post("handoff/approve", ["shortCode": shortCode]) }
     func confirm(slotId: String) async throws -> ConfirmAnswer { try await post("handoff/confirm", ["slotId": slotId]) }
     func refuse(passId: String) async throws { let _: OkAnswer = try await post("refuse", ["passId": passId]) }
-    func stopAllOthers() async throws -> StopAllAnswer { try await post("stop-all-others", Empty()) }
     func signout() async throws { let _: OkAnswer = try await post("signout", Empty()) }
 
     /// True only for a URL of the base origin (scheme, host, port).

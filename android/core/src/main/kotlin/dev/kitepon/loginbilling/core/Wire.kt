@@ -48,7 +48,10 @@ enum class ReceiptOutcome {
 }
 
 /** [receiptResults]: one per receipt sent, in the order sent. */
-data class SignInResult(val k: String, val purchaseMark: String, val entitlements: List<Entitlement>, val credited: List<Credited>, val receiptResults: List<ReceiptOutcome>)
+data class SignInResult(val k: String, val purchaseMark: String, val entitlements: List<Entitlement>, val credited: List<Credited>, val receiptResults: List<ReceiptOutcome>) {
+    // K and the mark (equal to K) are never printed (contract 1.14).
+    override fun toString() = "SignInResult(entitlements=$entitlements, credited=$credited, receiptResults=$receiptResults)"
+}
 data class ReceiptResult(val entitlements: List<Entitlement>, val credited: List<Credited>, val receiptResults: List<ReceiptOutcome>)
 
 internal const val MAX_BODY_BYTES = 64 * 1024
