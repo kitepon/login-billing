@@ -2,7 +2,17 @@ package dev.kitepon.loginbilling
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import androidx.activity.result.ActivityResultCaller
+import androidx.activity.result.ActivityResultLauncher
+import androidx.browser.auth.AuthTabIntent
+import androidx.browser.customtabs.CustomTabsClient
+import androidx.browser.customtabs.CustomTabsIntent
+import dev.kitepon.loginbilling.core.ApproveResult
+import dev.kitepon.loginbilling.core.CheckAnswer
+import dev.kitepon.loginbilling.core.WebTake
 import com.android.billingclient.api.ProductDetails
 import dev.kitepon.loginbilling.core.AccountStore
 import dev.kitepon.loginbilling.core.Entitlement
@@ -26,6 +36,8 @@ import dev.kitepon.loginbilling.core.WireClient
  * http for localhost); [serverClientId] is the Google web client id the server lists as an audience.
  * Everything the library keeps on the phone (pass, k, purchase mark, linked devices) is a file under noBackupFilesDir.
  * The product calls [start] at launch and on foreground.
+ * [webReturn] (contract 1.20, web sign-in with Apple): the return address the operator lists, a verified https App Link of this app
+ * ("https://app.example/lb/return") or a scheme only the Auth Tab sees ("dev.example.app:/lb"); null when the app does not sign in by the web way.
  */
 class AndroidLoginBilling(
     context: Context,
@@ -34,6 +46,7 @@ class AndroidLoginBilling(
     passStore: PassStore = KeystorePassStore(context),
     linked: LinkedDevicesStore = FileLinkedDevicesStore(libraryFiles(context)),
     account: AccountStore = FileAccountStore(libraryFiles(context)),
+    private val webReturn: String? = null,
 ) {
     private val app = context.applicationContext
     val device = StoreDevice(WireClient(baseUrl), passStore, linked, account = account)
@@ -100,8 +113,9 @@ class AndroidLoginBilling(
     /** Product ids of purchases on this device the server answered other_account in the last send (contract 1.13); empty when none. */
     val otherAccountProducts: List<String> get() = billing.otherAccountProducts
 
-    /** Sends every purchase Play holds. With a handoff pass: nothing is sent, null. */
-    suspend fun refresh(): ReceiptResult? = if (device.passKind == PassKind.HANDOFF) null else billing.refresh()
+    /** Sends every purchase Play holds. With a handoff or signed pass: nothing is sent, null. */
+    // A handoff or (1.20) signed pass never sends receipts: only a store pass's own purchases are this device's to send.
+    suspend fun refresh(): ReceiptResult? = if (device.passKind == PassKind.HANDOFF || device.passKind == PassKind.SIGNED) null else billing.refresh()
 
     /**
      * Call at launch and on foreground: connects Play Billing, so purchases that complete later or outside the app are heard,
@@ -114,7 +128,8 @@ class AndroidLoginBilling(
      * then call [waitForPass]. Refused with signed_in while a pass is kept: sign out first.
      * With a [payload] (at most 1024 bytes) the handoff is checked end to end (contract 1.17): the QR and the typed code carry a one-time secret.
      */
-    suspend fun startLogin(deviceLabel: String = Build.MODEL, payload: ByteArray? = null): LoginStart = device.startLogin(deviceLabel, payload)
+    // 1.20: a signed pass (web sign-in with Apple) receives the contract of the person's iPhone into itself; null when already entitled.
+    suspend fun startLogin(deviceLabel: String = Build.MODEL, payload: ByteArray? = null): LoginStart? = device.startLogin(deviceLabel, payload)
 
     /** Polls until the other phone confirmed, then keeps the handoff pass; slot_gone when the 5 minutes ran out. A checked handoff answers the approving phone's payload (binding_failed keeps no pass), else null. */
     suspend fun waitForPass(): ByteArray? = device.waitForPass()
@@ -122,10 +137,70 @@ class AndroidLoginBilling(
     suspend fun scanQr(): String? = QrScanner.scan(app)
 
     /** [payload] is a scanned QR payload or a typed short code; [confirm] is the product's own screen. Returns the issued pass id, or null if declined. */
-    suspend fun approveQr(payload: String, confirm: suspend (deviceLabel: String, checkNumber: String) -> Boolean): String? = device.approve(payload, confirm)
+    @Deprecated("Use approve, which also answers NotNeeded (contract 1.20)")
+    suspend fun approveQr(payload: String, confirm: suspend (deviceLabel: String, checkNumber: String) -> Boolean): String? =
+        (device.approveQr(payload, null) { l, n, _ -> confirm(l, n) } as? ApproveResult.Approved)?.passId
 
     /** Checked handoff (contract 1.17): [confirm] also gets the starting device's payload after its tag was verified; [ownPayload] goes back to the starting device. */
-    suspend fun approveQr(payload: String, ownPayload: ByteArray?, confirm: suspend (deviceLabel: String, checkNumber: String, starterPayload: ByteArray?) -> Boolean): String? = device.approve(payload, ownPayload, confirm)
+    @Deprecated("Use approve, which also answers NotNeeded (contract 1.20)")
+    suspend fun approveQr(payload: String, ownPayload: ByteArray?, confirm: suspend (deviceLabel: String, checkNumber: String, starterPayload: ByteArray?) -> Boolean): String? =
+        (device.approveQr(payload, ownPayload, confirm) as? ApproveResult.Approved)?.passId
+
+    /**
+     * Contract 1.20: approves a QR or typed code. Approved (the issued pass id), Declined, or NotNeeded (the other device already has access;
+     * show it so, never as a failure). A code of another account is account_mismatch. [ownPayload] and the starter's payload: contract 1.17.
+     */
+    suspend fun approve(payload: String, ownPayload: ByteArray? = null, confirm: suspend (deviceLabel: String, checkNumber: String, starterPayload: ByteArray?) -> Boolean): ApproveResult =
+        device.approveQr(payload, ownPayload, confirm)
+
+    /** Contract 1.20: a one-use code for the user's own server at [audience] (scheme://host[:port], the address this app connects to). */
+    suspend fun proveStart(audience: String, nonce: String, ticketFor: String? = null): String = device.proveStart(audience, nonce, ticketFor)
+
+    /** Contract 1.20: the public face of the kept pass (k, kind, passId, entitlements). */
+    suspend fun check(): CheckAnswer = device.check()
+
+    private var authTab: ActivityResultLauncher<Intent>? = null
+    @Volatile private var pendingReturn: AuthTabReturn? = null
+
+    /**
+     * Contract 1.20, a product duty: call in the activity's onCreate (before it is started) so the Auth Tab can hand the web sign-in's
+     * return to this app.
+     */
+    fun registerWebReturn(activity: ActivityResultCaller) {
+        authTab = AuthTabIntent.registerActivityResultLauncher(activity) { r ->
+            pendingReturn?.complete(if (r.resultCode == AuthTabIntent.RESULT_OK) r.resultUri?.toString() else null)
+        }
+    }
+
+    /** Contract 1.20, a product duty where the browser has no Auth Tab: hand the App Link intent over. True when it was this login's return. */
+    fun onWebReturn(intent: Intent?): Boolean = intent?.data?.toString()?.let { pendingReturn?.complete(it) } ?: false
+
+    /**
+     * Contract 1.20: signs in with Apple (the provider this part has no sheet for) in the Auth Tab, or a Custom Tab where the browser has none.
+     * Needs [webReturn] and [registerWebReturn]. The person's cancel is signin_cancelled; no return before the login's end is return_not_received.
+     */
+    suspend fun signInWeb(activity: Activity, provider: String = "apple", stopOthers: Boolean = false): WebTake {
+        val address = webReturn ?: throw LoginBillingException("bad_request")
+        val ret = AuthTabReturn(address)
+        pendingReturn = ret
+        try {
+            return device.signInWeb(provider, ret, { url -> openAuthTab(activity, Uri.parse(url), Uri.parse(address)) }, stopOthers)
+        } finally {
+            if (pendingReturn === ret) pendingReturn = null
+        }
+    }
+
+    private fun openAuthTab(activity: Activity, url: Uri, ret: Uri) {
+        val launcher = authTab
+        val browser = CustomTabsClient.getPackageName(activity, null)
+        if (launcher != null && browser != null && CustomTabsClient.isAuthTabSupported(activity, browser)) {
+            val tab = AuthTabIntent.Builder().build()
+            if (ret.scheme == "https") tab.launch(launcher, url, ret.host!!, ret.path ?: "/") else tab.launch(launcher, url, ret.scheme!!)
+        } else {
+            // The verified App Link brings the return back through the product's activity (onWebReturn).
+            CustomTabsIntent.Builder().build().launchUrl(activity, url)
+        }
+    }
 
     fun linkedDevices(): List<LinkedDevice> = device.linkedDevices()
 
