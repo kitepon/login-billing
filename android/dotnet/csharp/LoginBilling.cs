@@ -53,10 +53,12 @@ internal sealed record EntitlementsAnswer(IReadOnlyList<Entitlement> Entitlement
 internal sealed record CodeAnswer(string Code);
 
 /// <summary>A library failure: the wire code or a device-side code (docs/function-diagram.md); the message is the code.</summary>
-public sealed class LoginBillingException(string code, int status) : Exception(code)
+/// <remarks><see cref="Reason"/>: the provider's numeric reason where the platform gives one (Google's 28444, an Auth Tab result); device side only.</remarks>
+public sealed class LoginBillingException(string code, int status, int? reason = null) : Exception(code)
 {
     public string Code { get; } = code;
     public int Status { get; } = status;
+    public int? Reason { get; } = reason;
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
@@ -89,7 +91,7 @@ public sealed class LoginBilling(Context context, string serverClientId, string 
         private readonly TaskCompletionSource<string?> done = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<string?> Task => done.Task;
         public void OnResult(string? json) => done.TrySetResult(json);
-        public void OnError(string code, int status) => done.TrySetException(new LoginBillingException(code, status));
+        public void OnError(string code, int status, int reason) => done.TrySetException(new LoginBillingException(code, status, reason < 0 ? null : reason));
     }
 
     private static Task<string?> Call(Action<ICallback> start)

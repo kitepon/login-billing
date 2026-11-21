@@ -1,5 +1,6 @@
 package dev.kitepon.loginbilling
 
+import dev.kitepon.loginbilling.core.REASON_PARAM
 import dev.kitepon.loginbilling.core.WebReturn
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
@@ -18,6 +19,9 @@ internal class AuthTabReturn(override val address: String) : WebReturn {
         val params = if (url == null) mapOf("error" to "signin_cancelled") else returnParams(url, address) ?: return false
         return answer.complete(params)
     }
+
+    /** A platform failure that is not the person's cancel (an Auth Tab verification failure): signin_failed with the platform's number. */
+    fun failed(reason: Int): Boolean = answer.complete(mapOf("error" to "signin_failed", REASON_PARAM to reason.toString()))
 
     override suspend fun await(timeoutMs: Long): Map<String, String>? = withTimeoutOrNull(timeoutMs) { answer.await() }
 

@@ -168,7 +168,12 @@ class AndroidLoginBilling(
      */
     fun registerWebReturn(activity: ActivityResultCaller) {
         authTab = AuthTabIntent.registerActivityResultLauncher(activity) { r ->
-            pendingReturn?.complete(if (r.resultCode == AuthTabIntent.RESULT_OK) r.resultUri?.toString() else null)
+            val p = pendingReturn
+            when (r.resultCode) {
+                AuthTabIntent.RESULT_OK -> p?.complete(r.resultUri?.toString())
+                AuthTabIntent.RESULT_CANCELED -> p?.complete(null)
+                else -> p?.failed(r.resultCode)
+            }
         }
     }
 

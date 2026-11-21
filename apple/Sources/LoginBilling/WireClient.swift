@@ -54,13 +54,22 @@ struct SigninBody: Encodable {
     /// Contract 1.16: with stopOthers, the account this device holds; another account on the sheet gets account_mismatch before any write.
     var heldK: String? = nil
 }
+struct WebStartBody: Encodable { let provider: String; let `return`: String; let secretHash: String; var stopOthers: Bool? = nil; var heldK: String? = nil }
+struct WebStartAnswer: Decodable { let loginId: String; let providerUrl: String }
+struct WebTakeBody: Encodable { let loginId: String; let secret: String; let resultCode: String; var replaces: String? = nil }
+struct WebTakeAnswer: Decodable { let pass: String; let k: String; let entitlements: [Entitlement] }
+struct ProveBody: Encodable { let audience: String; let nonce: String; var ticketFor: String? = nil }
+struct ProveAnswer: Decodable { let code: String }
+struct CheckAnswer: Decodable { let k: String; let kind: String; let passId: String; let entitlements: [Entitlement] }
+
 /// One per receipt sent, in order: "attached", "other_account", "invalid" or "store_unreachable".
 struct ReceiptResult: Decodable, Equatable { let result: String }
 struct NonceAnswer: Decodable { let nonce: String }
 struct SigninAnswer: Decodable { let pass: String; let k: String; let purchaseMark: String; let entitlements: [Entitlement]; let credited: [Credited]; let receiptResults: [ReceiptResult]? }
 struct ReceiptAnswer: Decodable { let pass: String; let entitlements: [Entitlement]; let credited: [Credited]; let receiptResults: [ReceiptResult]? }
 /// payload and tag (base64url) are the starter's, present only on a checked handoff (contract 1.17).
-struct ApproveAnswer: Decodable { let slotId: String; let deviceLabel: String; let checkNumber: String; let payload: String?; let tag: String? }
+/// A 1.20 slot whose starter is already entitled answers { outcome: "not_needed" } and nothing else.
+struct ApproveAnswer: Decodable { let slotId: String?; let deviceLabel: String?; let checkNumber: String?; let payload: String?; let tag: String?; let outcome: String? }
 struct ConfirmAnswer: Decodable { let issuedPassId: String }
 struct OkAnswer: Decodable { let ok: Bool }
 struct StartAnswer: Decodable { let slotId: String; let qrPayload: String; let shortCode: String; let takeSecret: String; let checkNumber: String; let expiresAt: String }
@@ -96,12 +105,17 @@ final class WireClient: Sendable {
     func signinNonce() async throws -> NonceAnswer { try await post("signin/nonce", Empty(), authed: false) }
     func signin(_ body: SigninBody) async throws -> SigninAnswer { try await post("signin", body, authed: false) }
     func receipt(_ receipts: [Receipt]) async throws -> ReceiptAnswer { try await post("receipt", ["receipts": receipts]) }
-    func handoffStart(deviceLabel: String, payload: String? = nil, tag: String? = nil) async throws -> StartAnswer {
-        try await post("handoff/start", StartBody(deviceLabel: deviceLabel, payload: payload, tag: tag), authed: false)
+    /// withPass (1.20): a signed device starts with its own pass, and takes its slot with it.
+    func handoffStart(deviceLabel: String, payload: String? = nil, tag: String? = nil, withPass: Bool = false) async throws -> StartAnswer {
+        try await post("handoff/start", StartBody(deviceLabel: deviceLabel, payload: payload, tag: tag), authed: withPass)
     }
-    func handoffTake(slotId: String, takeSecret: String) async throws -> TakeAnswer {
-        try await post("handoff/take", ["slotId": slotId, "takeSecret": takeSecret, "carrier": "bearer"], authed: false)
+    func handoffTake(slotId: String, takeSecret: String, withPass: Bool = false) async throws -> TakeAnswer {
+        try await post("handoff/take", ["slotId": slotId, "takeSecret": takeSecret, "carrier": "bearer"], authed: withPass)
     }
+    func webSignInStart(_ body: WebStartBody) async throws -> WebStartAnswer { try await post("websignin/start", body, authed: false) }
+    func webSignInTake(_ body: WebTakeBody) async throws -> WebTakeAnswer { try await post("websignin/take", body, authed: false) }
+    func proveStart(_ body: ProveBody) async throws -> ProveAnswer { try await post("prove/start", body) }
+    func check() async throws -> CheckAnswer { try await post("check", Empty()) }
     func approve(slotId: String) async throws -> ApproveAnswer { try await post("handoff/approve", ["slotId": slotId]) }
     func approve(shortCode: String) async throws -> ApproveAnswer { try await post("handoff/approve", ["shortCode": shortCode]) }
     func confirm(slotId: String, payload: String? = nil, tag: String? = nil) async throws -> ConfirmAnswer {

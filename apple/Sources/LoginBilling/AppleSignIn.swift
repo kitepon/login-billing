@@ -65,6 +65,7 @@ final class AppleSignIn: NSObject, ASAuthorizationControllerDelegate, ASAuthoriz
 
     func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
         let canceled = (error as? ASAuthorizationError)?.code == .canceled
-        finish(.failure(LoginBillingError(code: canceled ? "signin_cancelled" : "signin_failed")))
+        // The number only (contract 1.21 request from BellTeam's first run): never the error's text.
+        finish(.failure(canceled ? LoginBillingError(code: "signin_cancelled") : LoginBillingError(code: "signin_failed", reason: (error as NSError).code)))
     }
 }
