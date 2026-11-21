@@ -66,14 +66,17 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         let prefix = "/auth/v1/"
         let seen = Stub.Seen(path: String(url.path.dropFirst(prefix.count)), authorization: request.value(forHTTPHeaderField: "Authorization"), json: json, rawBody: String(decoding: body, as: UTF8.self))
         stub.record(seen)
-        do {
-            let a = try stub.respond(seen)
-            let response = HTTPURLResponse(url: url, statusCode: a.status, httpVersion: "HTTP/1.1", headerFields: a.headers)!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: Data(a.body.utf8))
-            client?.urlProtocolDidFinishLoading(self)
-        } catch {
-            client?.urlProtocol(self, didFailWithError: error)
+        // Answered off the loading thread, so a stub that holds its answer (Gate) never stops the other requests.
+        DispatchQueue.global().async { [self] in
+            do {
+                let a = try stub.respond(seen)
+                let response = HTTPURLResponse(url: url, statusCode: a.status, httpVersion: "HTTP/1.1", headerFields: a.headers)!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(a.body.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            } catch {
+                client?.urlProtocol(self, didFailWithError: error)
+            }
         }
     }
     override func stopLoading() {}
@@ -148,4 +151,14 @@ final class FlakyStore: PassStore, @unchecked Sendable {
         try inner.write(account, data)
     }
     func delete(_ account: String) throws { try inner.delete(account) }
+}
+
+/// Holds a stub's answer until the test lets it go: the test acts on the client while that request is on its way.
+final class Gate: @unchecked Sendable {
+    private let arrived = Locked(false)
+    private let released = DispatchSemaphore(value: 0)
+    /// On the stub's thread.
+    func hold() { arrived.value = true; released.wait() }
+    func arrival() async { while !arrived.value { try? await Task.sleep(nanoseconds: 2_000_000) } }
+    func open() { released.signal() }
 }

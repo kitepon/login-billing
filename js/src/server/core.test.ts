@@ -462,6 +462,37 @@ test("SEC-058: a stop raced by an older pass: a copied store pass cannot re-date
   assert.equal((await lb.check(r2)).k, K);
 });
 
+test("SEC-058 N1 (contract 1.15): a confirm opened before a stopOthers sign-in and issued after it gives a refused pass", async () => {
+  const inner = new MemoryStorage(now);
+  let duringConfirm: (() => Promise<unknown>) | undefined;
+  storage = {
+    get: async (key: string) => {
+      const run = key.startsWith("slot:") ? duringConfirm : undefined;
+      if (run) { duringConfirm = undefined; await run(); } // the person stops all others while the copied pass's confirm is on its way
+      return inner.get(key);
+    },
+    put: (key: string, value: string, ttlMs: number) => inner.put(key, value, ttlMs),
+    delete: (key: string) => inner.delete(key),
+  } as unknown as MemoryStorage;
+  const lb = make();
+  const copied = await signApple(lb, { receipts: [{ store: "apple", transactionId: "1001" }] });
+  const s = await lb.handoffStart({ deviceLabel: "thief" });
+  await lb.handoffApprove(copied.pass, { slotId: s.slotId });
+  let mine: Awaited<ReturnType<typeof signApple>> | undefined;
+  duringConfirm = async () => { clock += 1000; mine = await signApple(lb, { stopOthers: true }); };
+  await lb.handoffConfirm(copied.pass, { slotId: s.slotId });
+  assert.ok(mine, "the stop ran inside the confirm");
+  const minted = ((await lb.handoffTake({ slotId: s.slotId, takeSecret: s.takeSecret })) as { pass: string }).pass;
+  await assert.rejects(lb.check(minted), code("pass_refused"), "it starts when its approver started, before the stop");
+  await assert.rejects(lb.check(copied.pass), code("pass_refused"));
+  const s2 = await lb.handoffStart({ deviceLabel: "my PC" });
+  const entitled = (await lb.attachReceipt(mine!.pass, [{ store: "apple", transactionId: "1001" }])).pass;
+  await lb.handoffApprove(entitled, { slotId: s2.slotId });
+  await lb.handoffConfirm(entitled, { slotId: s2.slotId });
+  const fresh = ((await lb.handoffTake({ slotId: s2.slotId, takeSecret: s2.takeSecret })) as { pass: string }).pass;
+  assert.equal((await lb.check(fresh)).k, K, "a device the new sign-in approves lives");
+});
+
 test("SEC-061: signIn refuses the replaced pass in the same call; one that cannot be refused never fails the sign-in", async () => {
   const lb = make();
   const a = await signApple(lb);

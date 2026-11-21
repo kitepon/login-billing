@@ -45,7 +45,7 @@ fun receiptsOf(purchases: List<PurchaseInfo>): List<Receipt> =
  * (kept for a later run) and ended (Google has nothing to finish). The server acknowledges and consumes; nothing here does.
  * Also keeps the receipts answered other_account, for otherAccountProducts (contract 1.13).
  */
-internal class ReceiptDelivery(private val attach: suspend (List<Receipt>) -> ReceiptResult) {
+internal class ReceiptDelivery(private val attach: suspend (List<Receipt>, (List<Receipt>, List<ReceiptOutcome>) -> Unit) -> ReceiptResult) {
     private val refused = HashSet<Receipt>()
     private val otherAccount = HashSet<Receipt>()
 
@@ -66,7 +66,8 @@ internal class ReceiptDelivery(private val attach: suspend (List<Receipt>) -> Re
 
     @Synchronized fun otherAccountProducts(): List<String> = otherAccount.mapNotNull { it.productId }.distinct().sorted()
 
-    suspend fun send(receipts: List<Receipt>): ReceiptResult = attach(receipts).also { record(receipts, it.receiptResults) }
+    // The words are recorded by the device under its sign-in guard (contract 1.15, R1), never after the fact.
+    suspend fun send(receipts: List<Receipt>): ReceiptResult = attach(receipts, ::record)
 
     /**
      * Every PURCHASED purchase not refused before goes to the server, whether or not a purchase() call is waiting.

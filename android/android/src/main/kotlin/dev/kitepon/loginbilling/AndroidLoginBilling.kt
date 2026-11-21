@@ -55,17 +55,18 @@ class AndroidLoginBilling(
     suspend fun signIn(activity: Activity, deviceLabel: String = Build.MODEL, withPurchases: Boolean = true, stopOthers: Boolean = false): SignInResult {
         val nonce = device.signInNonce()
         val idToken = GoogleSignIn.idToken(activity, serverClientId, nonce)
-        return signedIn(withPurchases) { device.signIn("google", idToken, nonce, it, deviceLabel, stopOthers) }
+        return signedIn(withPurchases) { receipts, applied -> device.signIn("google", idToken, nonce, receipts, deviceLabel, stopOthers, applied) }
     }
 
     /**
      * Another account may own what was refused before, so a sign-in sends everything Play holds; afterwards the run's memory holds
      * only this sign-in's answers (an answer for the previous pass is dropped as pass_changed; contract 1.14, O1).
      */
-    private suspend fun signedIn(withPurchases: Boolean, call: suspend (List<Receipt>) -> SignInResult): SignInResult {
+    private suspend fun signedIn(withPurchases: Boolean, call: suspend (List<Receipt>, (SignInResult) -> Unit) -> SignInResult): SignInResult {
         billing.forget()
         val receipts = if (withPurchases) heldReceipts() else emptyList()
-        return call(receipts).also {
+        // Recorded under the device's sign-in guard, together with the new pass (contract 1.15, R1).
+        return call(receipts) {
             billing.forget()
             billing.record(receipts, it.receiptResults)
         }
@@ -85,7 +86,7 @@ class AndroidLoginBilling(
 
     /** Id-only route, step 2: the code from [authorizeIdOnly] or [GoogleAuthCode.codeFrom]. Same K as [signIn] for the same Google account. */
     suspend fun signInIdOnly(serverAuthCode: String, deviceLabel: String = Build.MODEL, withPurchases: Boolean = true, stopOthers: Boolean = false): SignInResult =
-        signedIn(withPurchases) { device.signInWithAuthCode(serverAuthCode, it, deviceLabel, stopOthers) }
+        signedIn(withPurchases) { receipts, applied -> device.signInWithAuthCode(serverAuthCode, receipts, deviceLabel, stopOthers, applied) }
 
     suspend fun productDetails(productIds: List<String>, subscription: Boolean) = billing.productDetails(productIds, subscription)
 

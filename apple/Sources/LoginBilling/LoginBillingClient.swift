@@ -32,6 +32,10 @@ public actor LoginBillingClient {
     /// The open handoff slot of startLogin; the take secret never leaves the actor.
     private var handoff: (slotId: String, takeSecret: String, expiresAt: Date)?
     var pollNanoseconds: UInt64 = 2_000_000_000
+    /// Counts this device's sign-ins in memory (contract 1.15: the unit is the sign-in); raised by sign-in, sign-out and handoff take.
+    private var signInCount = 0
+    /// Receipt calls go one at a time, each after the one before has been applied.
+    private var receiptLine: Task<Void, Never>?
 
     /// Throws bad_base_url unless baseURL is https (http only for localhost, 127.0.0.1, [::1]): the pass goes only to this base.
     public init(baseURL: URL, store: PassStore = KeychainPassStore(), configuration: URLSessionConfiguration = .ephemeral) throws {
@@ -96,6 +100,7 @@ public actor LoginBillingClient {
                 entitlements = []
                 credited = []
                 try slot.set(pass)
+                signInCount += 1
                 return
             }
             try await Task.sleep(nanoseconds: pollNanoseconds)
@@ -156,6 +161,7 @@ public actor LoginBillingClient {
         try store.writeString(Account.purchaseMark, a.purchaseMark)
         if stopOthers { try? LinkedDevices(store: store, k: a.k).clear() }
         try slot.set(a.pass)
+        signInCount += 1
         // An answer of the previous pass that landed during this call is not this sign-in's (O1).
         skipped = []
         otherAccount = [:]
@@ -216,18 +222,30 @@ public actor LoginBillingClient {
     }
 
     /// In chunks of 20; at least one call, so entitlements renew even with nothing to send. Answers the server's word per transaction id.
+    /// One call at a time (contract 1.15): each carries the pass the answer before gave, so no attached contract is lost.
     @discardableResult
     func send(_ pending: [PendingReceipt]) async throws -> [String: String] {
+        let before = receiptLine
+        let call = Task { () async throws -> [String: String] in
+            await before?.value
+            return try await self.sendNow(pending)
+        }
+        receiptLine = Task { _ = try? await call.value }
+        return try await call.value
+    }
+
+    private func sendNow(_ pending: [PendingReceipt]) async throws -> [String: String] {
         if passKind == .handoff { return [:] }
         var words: [String: String] = [:]
         let todo = unsent(pending)
         let chunks = todo.isEmpty ? [[]] : stride(from: 0, to: todo.count, by: Self.chunkSize).map { Array(todo[$0..<min($0 + Self.chunkSize, todo.count)]) }
         for (i, chunk) in chunks.enumerated() {
-            let sent = pass
+            let at = signInCount
             let a = try await wire.receipt(chunk.map(\.receipt))
-            // SEC-061: an answer for a pass that is no longer the device's changes nothing here.
-            guard let sent, slot.current() == sent else { throw LoginBillingError(code: "pass_changed") }
-            slot.renew(a.pass, ifCurrent: sent)
+            // An answer of an earlier sign-in (or of a pass removed as dead) changes nothing here; one of this sign-in is applied in full.
+            guard signInCount == at, slot.current() != nil else { throw LoginBillingError(code: "pass_changed") }
+            // The receipt answer's pass replaces any renewal of this sign-in that came in meanwhile: it holds every attached contract.
+            try slot.set(a.pass)
             entitlements = a.entitlements
             credited = i == 0 ? a.credited : credited + a.credited
             await settle(chunk, a.receiptResults)
@@ -295,10 +313,10 @@ public actor LoginBillingClient {
     /// Refuses this device's pass, then removes all library data of the account from the device (pass, k, purchase mark, linked devices).
     /// A pass the server already refuses is just removed; when the call did not reach the server (network error, 5xx) everything stays so the user can retry.
     public func signOut() async throws {
-        let sent = slot.current()
+        let sent = slot.current(), at = signInCount
         do { try await wire.signout() } catch let error as LoginBillingError where error.status == 401 {}
-        // A sign-in that came in while this was on its way stays as it is (SEC-061).
-        if sent != nil, slot.current() != sent { return }
+        // A sign-in that came in while this was on its way stays as it is (contract 1.15).
+        if sent != nil, signInCount != at { return }
         // The pass and K go last: if one removal fails, a retry still finds K to clear the list.
         try linkedDeviceList()?.clear()
         try store.delete(Account.purchaseMark)
@@ -308,6 +326,7 @@ public actor LoginBillingClient {
         credited = []
         skipped = []
         otherAccount = [:]
+        signInCount += 1
     }
 
     enum HandoffTarget: Equatable { case slot(String), code(String) }
