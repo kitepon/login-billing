@@ -34,6 +34,8 @@ jobs:
           java-version: 21
       # self-hosted runners have no preinstalled Android SDK; keep it inside this job's temp folder
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
         env:
           ANDROID_SDK_ROOT: ${{ runner.temp }}/android-sdk
       - run: ./gradlew --no-daemon test
