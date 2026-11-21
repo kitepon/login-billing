@@ -33,5 +33,6 @@
     <PackageReference Include="Xamarin.KotlinX.Coroutines.Android" Version="1.11.0.1" />
     <PackageReference Include="Xamarin.KotlinX.Coroutines.Core" Version="1.11.0.1" />
     <PackageReference Include="Xamarin.Kotlin.StdLib" Version="2.4.0.1" />
+    <PackageReference Include="Xamarin.AndroidX.Browser" Version="1.10.0.1" />
   </ItemGroup>
 </Project>
