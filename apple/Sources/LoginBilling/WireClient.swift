@@ -23,15 +23,17 @@ public struct Entitlement: Decodable, Equatable, Sendable {
         productId = try c.decode(String.self, forKey: .productId)
         kind = try c.decode(String.self, forKey: .kind)
         store = try c.decode(String.self, forKey: .store)
-        // The server writes toISOString() (milliseconds); accept the plain form too.
-        expiresAt = try c.decodeIfPresent(String.self, forKey: .expiresAt).flatMap { text in
-            let f = ISO8601DateFormatter()
-            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let d = f.date(from: text) { return d }
-            f.formatOptions = [.withInternetDateTime]
-            return f.date(from: text)
-        }
+        expiresAt = try c.decodeIfPresent(String.self, forKey: .expiresAt).flatMap(parseDate)
     }
+}
+
+/// The server writes toISOString() (milliseconds); the plain form is accepted too.
+func parseDate(_ text: String) -> Date? {
+    let f = ISO8601DateFormatter()
+    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let d = f.date(from: text) { return d }
+    f.formatOptions = [.withInternetDateTime]
+    return f.date(from: text)
 }
 
 public struct Credited: Codable, Equatable, Sendable {
@@ -56,6 +58,9 @@ struct ApproveAnswer: Decodable { let slotId: String; let deviceLabel: String; l
 struct ConfirmAnswer: Decodable { let issuedPassId: String }
 struct OkAnswer: Decodable { let ok: Bool }
 struct StopAllAnswer: Decodable { let ok: Bool; let pass: String? }
+struct StartAnswer: Decodable { let slotId: String; let qrPayload: String; let shortCode: String; let takeSecret: String; let checkNumber: String; let expiresAt: String }
+/// status "pending", or "ready" with the pass (carrier bearer).
+struct TakeAnswer: Decodable { let status: String; let pass: String? }
 private struct ErrorBody: Decodable { let error: String }
 private struct Empty: Encodable {}
 
@@ -83,6 +88,10 @@ final class WireClient: Sendable {
     func signinNonce() async throws -> NonceAnswer { try await post("signin/nonce", Empty(), authed: false) }
     func signin(_ body: SigninBody) async throws -> SigninAnswer { try await post("signin", body, authed: false) }
     func receipt(_ receipts: [Receipt]) async throws -> ReceiptAnswer { try await post("receipt", ["receipts": receipts]) }
+    func handoffStart(deviceLabel: String) async throws -> StartAnswer { try await post("handoff/start", ["deviceLabel": deviceLabel], authed: false) }
+    func handoffTake(slotId: String, takeSecret: String) async throws -> TakeAnswer {
+        try await post("handoff/take", ["slotId": slotId, "takeSecret": takeSecret, "carrier": "bearer"], authed: false)
+    }
     func approve(slotId: String) async throws -> ApproveAnswer { try await post("handoff/approve", ["slotId": slotId]) }
     func approve(shortCode: String) async throws -> ApproveAnswer { try await post("handoff/approve", ["shortCode": shortCode]) }
     func confirm(slotId: String) async throws -> ConfirmAnswer { try await post("handoff/confirm", ["slotId": slotId]) }

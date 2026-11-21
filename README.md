@@ -1,6 +1,6 @@
 # login-billing
 
-Shared login and billing library for kitepon products. It implements Mint's public contract (version 1.9) and the "receipt-on-device login with QR passes" mechanism:
+Shared login and billing library for kitepon products. It implements Mint's public contract (version 1.10) and the "receipt-on-device login with QR passes" mechanism:
 Apple/Google sign-in only, App Store / Google Play only, and nothing about login or billing is written on the server except short-lived handoff slots and refused pass ids.
 
 | Part | Path | Form |
@@ -41,6 +41,7 @@ authorizedRequest is the simple path. A product that keeps its own HTTP stack us
 - On workerd (or any runtime without shared memory), supply a Storage backed by a Durable Object. MemoryStorage is for single-process servers and tests only.
 - deviceLabel must not contain a person's name. Use the model ("iPhone", "Chrome on Windows"), not the device name the user typed.
 - Phone parts: call start() at launch and on foreground, so late purchases reach the server.
+- Phone parts, other OS (contract 1.10): a phone app can also be logged in by a phone of the other store with startLogin(deviceLabel) and waitForPass(), as the web part. Read passKind: with a handoff pass hide buying and the store-device screens (approve, linked devices, stop); those calls refuse with not_store_device. To buy with this phone's own store the person signs out and signs in natively (another account).
 - Android: the library keeps its data out of backups (noBackupFilesDir and the Keystore). Do not add it back through your own backup rules.
 
 ## Development

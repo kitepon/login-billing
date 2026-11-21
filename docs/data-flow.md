@@ -47,6 +47,14 @@ Each flow names the function, the wire path (docs/wire-v1.md) and everything wri
    - an abort stops at once.
    "ready" -> the pass (bearer, stored in the product's PassStore) or a Set-Cookie (browser). Written: slot and code deleted on pickup.
 
+## 2b. A phone of the other OS logged in by QR or short code (contract 1.10, section 3)
+The apple or android part runs flow 2 as the other device: startLogin(deviceLabel) -> handoff/start, waitForPass() -> handoff/take with carrier "bearer". Nothing new on the wire or the server.
+- startLogin refuses with signed_in, before any request, while the part keeps a pass (one pass per device).
+- On "ready" the part first removes what an earlier sign-in left on the device (k, purchase mark, that K's linked-device list), then keeps the handoff pass. Written on the device: the pass only.
+- passKind = handoff (a pass without k). From then on the part sends no receipt: purchase refuses, start and refresh send nothing, the purchase listener sends nothing. approveQr, linkedDevices, stop and stopAllOthers refuse with not_store_device before any request (the server would answer the same).
+- Every request carries the handoff pass as in flow 3; renewal keeps the kind.
+- signOut (flow 5) refuses the pass at the server and removes it: passKind = none. To buy with this phone's own store the person then signs in natively (flow 1), which is another account (no linking).
+
 ## 3. Every request (design 4.3)
 1. Device -> the product's route (or a library path) with the pass: Bearer, or the cookie plus the Origin check (wire-v1: Origin headers, Sec-Fetch-* headers and the method only; the URL the server sees is never trusted, since a proxy rewrites it). Clients send the pass only to the base origin over https (localhost excepted).
 2. server.check opens the pass (current key, then previous):
@@ -84,8 +92,8 @@ check updates the per-K memory { active | none } and calls onNone(K) when a devi
 - exemptK: the same entitlements, with no refs needed.
 
 ## 8. Device-side storage
-- apple: Keychain items only (service configurable, AfterFirstUnlockThisDeviceOnly): the pass, k, purchaseMark, and per K the linked-device list { pid, label, date }. A read error is reported, never treated as an empty list.
-- android: the pass sealed with an AndroidKeyStore AES-GCM key. k, purchaseMark and the linked devices sit in files under noBackupFilesDir, so the library's data is kept out of backups.
+- apple: Keychain items only (service configurable, AfterFirstUnlockThisDeviceOnly): the pass, k, purchaseMark, and per K the linked-device list { pid, label, date }. A handoff pass is kept alone (no k, no purchaseMark), which is how the part knows its kind. A read error is reported, never treated as an empty list.
+- android: the pass sealed with an AndroidKeyStore AES-GCM key. k, purchaseMark and the linked devices sit in files under noBackupFilesDir, so the library's data is kept out of backups. A handoff pass is kept without account.json.
 - web: the browser cookie (HttpOnly), or the desktop product's PassStore.
 Nothing is logged anywhere: no token, pass, pass id, K, subject, e-mail, name or purchase token.
 

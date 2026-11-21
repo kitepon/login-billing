@@ -11,6 +11,8 @@ import dev.kitepon.loginbilling.core.FileLinkedDevicesStore
 import dev.kitepon.loginbilling.core.LinkedDevice
 import dev.kitepon.loginbilling.core.LinkedDevicesStore
 import dev.kitepon.loginbilling.core.LoginBillingException
+import dev.kitepon.loginbilling.core.LoginStart
+import dev.kitepon.loginbilling.core.PassKind
 import dev.kitepon.loginbilling.core.PassStore
 import dev.kitepon.loginbilling.core.Receipt
 import dev.kitepon.loginbilling.core.ReceiptResult
@@ -29,7 +31,7 @@ class AndroidLoginBilling(
     private val serverClientId: String,
     baseUrl: String,
     passStore: PassStore = KeystorePassStore(context),
-    private val linked: LinkedDevicesStore = FileLinkedDevicesStore(libraryFiles(context)),
+    linked: LinkedDevicesStore = FileLinkedDevicesStore(libraryFiles(context)),
     account: AccountStore = FileAccountStore(libraryFiles(context)),
 ) {
     private val app = context.applicationContext
@@ -38,6 +40,8 @@ class AndroidLoginBilling(
 
     val pass: String? get() = device.pass
     val entitlements: List<Entitlement> get() = device.entitlements
+    /** NONE, STORE (own Google sign-in) or HANDOFF (logged in by an iPhone's QR approval; it never buys or sends receipts). */
+    val passKind: PassKind get() = device.passKind
 
     /** Without Play Billing (no Play Store, connection trouble) the sign-in goes on with no receipts: the pass then has no contract. */
     private suspend fun heldReceipts(): List<Receipt> =
@@ -69,20 +73,30 @@ class AndroidLoginBilling(
     suspend fun purchase(activity: Activity, productDetails: ProductDetails, offerToken: String? = null): ReceiptResult? =
         billing.purchase(activity, productDetails, offerToken)
 
-    suspend fun refresh(): ReceiptResult = billing.refresh()
+    /** Sends every purchase Play holds. With a handoff pass: nothing is sent, null. */
+    suspend fun refresh(): ReceiptResult? = if (device.passKind == PassKind.HANDOFF) null else billing.refresh()
 
     /**
      * Call at launch and on foreground: connects Play Billing, so purchases that complete later or outside the app are heard,
-     * and sends every purchase held now (refresh). Safe to repeat. Signed out: does nothing and returns null.
+     * and sends every purchase held now (refresh). Safe to repeat. Signed out or a handoff pass: does nothing and returns null.
      */
-    suspend fun start(): ReceiptResult? = if (device.pass == null) null else billing.send(heldReceipts())
+    suspend fun start(): ReceiptResult? = if (device.passKind != PassKind.STORE) null else billing.send(heldReceipts())
+
+    /**
+     * Being logged in by an iPhone of the same person (contract 1.10): show [LoginStart.qrPayload] as a QR, the short code and the check number,
+     * then call [waitForPass]. Refused with signed_in while a pass is kept: sign out first.
+     */
+    suspend fun startLogin(deviceLabel: String = Build.MODEL): LoginStart = device.startLogin(deviceLabel)
+
+    /** Polls until the other phone confirmed, then keeps the handoff pass; slot_gone when the 5 minutes ran out. */
+    suspend fun waitForPass() = device.waitForPass()
 
     suspend fun scanQr(): String? = QrScanner.scan(app)
 
     /** [payload] is a scanned QR payload or a typed short code; [confirm] is the product's own screen. Returns the issued pass id, or null if declined. */
     suspend fun approveQr(payload: String, confirm: suspend (deviceLabel: String, checkNumber: String) -> Boolean): String? = device.approve(payload, confirm)
 
-    fun linkedDevices(): List<LinkedDevice> = linked.list()
+    fun linkedDevices(): List<LinkedDevice> = device.linkedDevices()
 
     suspend fun stop(passId: String) = device.stop(passId)
 
