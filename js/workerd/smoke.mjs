@@ -7,15 +7,24 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createTestKit } from "../dist/testing/index.js";
+import { deriveKWith } from "../dist/server/index.js";
 
 // What leaves the Worker (provider keys, the token endpoint) is answered by the test kit on this side, after workerd's own fetch checked it.
 const kit = await createTestKit();
+/** What reached the stores from inside the Worker: host and whether a bearer went along. */
+const storeCalls = [];
 
 const out = await build({ entryPoints: [new URL("./worker.js", import.meta.url).pathname], bundle: true, format: "esm", platform: "neutral", write: false, conditions: ["worker", "browser"] });
 const mf = new Miniflare({
   modules: true, script: out.outputFiles[0].text, compatibilityDate: "2026-01-01", durableObjects: { LB_STORAGE: "LBStorage" },
-  bindings: { APPLE_WEB_KEY: kit.webClients().apple.privateKey },
-  outboundService: async (request) => kit.fetch(request.url, { method: request.method, headers: Object.fromEntries(request.headers), body: request.method === "POST" ? await request.text() : undefined }),
+  bindings: { APPLE_WEB_KEY: kit.webClients().apple.privateKey, STORES_JSON: JSON.stringify({ apple: kit.appleStore("dev.example.app"), google: kit.googleStore("dev.example.app") }) },
+  outboundService: async (request) => {
+    const u = new URL(request.url);
+    if (u.host.startsWith("api.storekit") || u.host === "androidpublisher.googleapis.com") storeCalls.push({ host: u.host, bearer: /^Bearer ./.test(request.headers.get("authorization") ?? "") });
+    // A store answer that redirects: the server part must refuse it, never follow it.
+    if (u.pathname.endsWith("/transactions/2003")) return new Response(null, { status: 302, headers: { location: "https://evil.example/" } });
+    return kit.fetch(request.url, { method: request.method, headers: Object.fromEntries(request.headers), body: request.method === "POST" ? await request.text() : undefined });
+  },
 });
 const post = async (path, body, headers = {}) => mf.dispatchFetch("https://x/auth/v1/" + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
 try {
@@ -80,6 +89,32 @@ try {
     const signed = (await wt.json()).pass;
     assert.equal((await (await web("check", {}, { authorization: "Bearer " + signed })).json()).kind, "signed");
   }
+  // 1.21: store asking on workerd (Apple live and ended, a redirect refused; Play subscription and one-time live and ended), the bearer present.
+  const K = await deriveKWith(new Uint8Array(32).fill(7), "apple", "store-subject");
+  const day = 86_400_000;
+  for (const [id, status, expires] of [["2001", 1, Date.now() + 30 * day], ["2002", 2, Date.now() - day], ["2003", 1, Date.now() + 30 * day]]) {
+    kit.apple.transactions[id] = { transactionId: id, originalTransactionId: id, productId: "monthly", bundleId: "dev.example.app", appAccountToken: K, type: "Auto-Renewable Subscription", expiresDate: expires };
+    kit.apple.status[id] = status;
+  }
+  kit.google.subscriptions["g-sub-live"] = { subscriptionState: "SUBSCRIPTION_STATE_ACTIVE", lineItems: [{ productId: "monthly", expiryTime: new Date(Date.now() + 30 * day).toISOString() }], externalAccountIdentifiers: { obfuscatedExternalAccountId: K }, acknowledgementState: "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" };
+  kit.google.products["g-unlock-live"] = { purchaseState: 0, acknowledgementState: 1, obfuscatedExternalAccountId: K };
+  kit.google.products["g-unlock-ended"] = { purchaseState: 1, acknowledgementState: 1, obfuscatedExternalAccountId: K };
+  const store = (path, body, headers = {}) => mf.dispatchFetch("https://x/store/v1/" + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+  const sn = (await (await store("signin/nonce", {})).json()).nonce;
+  const sTok = await kit.appleIdToken({ aud: "dev.example.app", sub: "store-subject", nonce: sn });
+  const sIn = await store("signin", { provider: "apple", idToken: sTok, nonce: sn, receipts: [
+    { store: "apple", transactionId: "2001" }, { store: "apple", transactionId: "2002" }, { store: "apple", transactionId: "2003" },
+    { store: "google", productId: "monthly", purchaseToken: "g-sub-live" }, { store: "google", productId: "unlock", purchaseToken: "g-unlock-live" }, { store: "google", productId: "unlock", purchaseToken: "g-unlock-ended" },
+  ] });
+  assert.equal(sIn.status, 200, "store sign-in under workerd");
+  const sBody = await sIn.json();
+  assert.deepEqual(sBody.receiptResults.map((r) => r.result), ["attached", "ended", "store_unreachable", "attached", "attached", "ended"]);
+  assert.ok(storeCalls.some((c) => c.host.startsWith("api.storekit")) && storeCalls.some((c) => c.host === "androidpublisher.googleapis.com"), "both stores were asked");
+  assert.ok(storeCalls.every((c) => c.bearer), "every store call carried its bearer");
+  // Receipts on their own (attachReceipt) under workerd too.
+  const rc = await store("receipt", { receipts: [{ store: "apple", transactionId: "2001" }] }, { authorization: "Bearer " + sBody.pass });
+  assert.equal(rc.status, 200);
+  assert.deepEqual((await rc.json()).receiptResults.map((r) => r.result), ["attached"]);
   console.log("workerd smoke: ok");
 } finally {
   await mf.dispose();

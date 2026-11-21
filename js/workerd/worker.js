@@ -18,8 +18,23 @@ async function demoIdentity() {
 let lb;
 let handler;
 let webHandler;
+let storeHandler;
 function setup(env) {
   if (lb) return;
+  // Store asking on workerd's own fetch (1.21, Mint): App Store Server API and Play Developer API, answered by the test kit outside.
+  const storeLb = createLoginBilling({
+    signIn: { apple: ["dev.example.app"] },
+    stores: JSON.parse(env.STORES_JSON),
+    products: [
+      { productId: "monthly", store: "apple", kind: "subscription" },
+      { productId: "monthly", store: "google", kind: "subscription" },
+      { productId: "unlock", store: "google", kind: "one_time" },
+    ],
+    kKey: new Uint8Array(32).fill(7),
+    passKeys: { current: { id: "k1", key: new Uint8Array(32).fill(9) } },
+    storage: durableObjectStorage(env.LB_STORAGE, "store"),
+  });
+  storeHandler = createHandler(storeLb, { prefix: "/store/v1" });
   // Web sign-in on workerd's own fetch (1.21): the token exchange and the provider keys leave through the runtime, so its rules apply.
   const webLb = createLoginBilling({
     signIn: { google: [] },
@@ -61,6 +76,7 @@ export default {
       const input = b64(enc.encode(JSON.stringify({ alg: "RS256", kid: "smoke" }))) + "." + b64(enc.encode(JSON.stringify({ iss: "https://appleid.apple.com", aud: "dev.example.app", sub: "smoke-subject", exp: Math.floor(Date.now() / 1000) + 600, nonce: hashed })));
       return Response.json({ idToken: input + "." + b64(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, enc.encode(input))) });
     }
+    if (url.pathname.startsWith("/store/")) return (await storeHandler.handle(request)) ?? new Response("not found", { status: 404 });
     if (url.pathname.startsWith("/web/")) return (await webHandler.handle(request)) ?? new Response("not found", { status: 404 });
     return (await handler.handle(request)) ?? new Response("not found", { status: 404 });
   },
