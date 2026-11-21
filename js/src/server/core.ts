@@ -56,7 +56,8 @@ export type Checked = { k: string; kind: PassKind; passId: string; pid: string; 
 /** sp/st: the starter's payload and tag, ap/at: the approver's (contract 1.17). Stored and handed on, never read. */
 type Bound = { payload: string; tag: string };
 /** held: a checked slot answered once to a cookie take (its tags, no cookie yet; contract 1.17 N1). */
-type Slot = { label: string; check: string; take: string; code: string; state: "open" | "seen" | "ready"; seenBy?: string; pass?: string; tries: number; until: number; sp?: Bound; ap?: Bound; held?: true };
+/** sk / spid (1.20): the starter's account and pass id; refs: the approver's contracts, kept at confirm for the re-issue at take. */
+type Slot = { label: string; check: string; take: string; code: string; state: "open" | "seen" | "ready"; seenBy?: string; pass?: string; tries: number; until: number; sp?: Bound; ap?: Bound; held?: true; sk?: string; spid?: string; refs?: Ref[] };
 
 const MAX_PAYLOAD = 1024;
 /** Both or neither; base64url of at most 1024 bytes and of exactly 32 bytes. Only the sizes are looked at. */
@@ -471,7 +472,19 @@ export function createLoginBilling(config: LoginBillingConfig) {
     await config.storage.delete(codeKey(slot.code));
   }
 
-  async function handoffStart(input: { deviceLabel?: string; payload?: string; tag?: string }) {
+  /**
+   * 1.20: with a pass, a signed device starts a handoff for its own account (the slot records K and pass id).
+   * Without one: the old flow while oldHandoff is on. A handoff pass never proved its account: not_store_device.
+   */
+  async function handoffStart(input: { deviceLabel?: string; payload?: string; tag?: string }, token?: string) {
+    let starter: PassBody | undefined;
+    if (token !== undefined) {
+      starter = await openValid(token);
+      if (starter.kind === "handoff") fail("not_store_device");
+      if (starter.kind !== "signed") fail("bad_request");
+    } else if (!oldHandoff) {
+      fail("pass_invalid");
+    }
     const sp = bound(input);
     const slotId = b64u(randomBytes(16));
     const takeSecret = b64u(randomBytes(16));
@@ -479,7 +492,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
     for (let i = 0; i < 5 && (await config.storage.get(codeKey(code))); i++) code = shortCode();
     const checkNumber = String(randomBelow(100)).padStart(2, "0");
     const until = now() + handoffMs;
-    await writeSlot(slotId, { label: cleanLabel(input?.deviceLabel), check: checkNumber, take: hex(await sha256(utf8(takeSecret))), code, state: "open", tries: 0, until, ...(sp ? { sp } : {}) });
+    await writeSlot(slotId, { label: cleanLabel(input?.deviceLabel), check: checkNumber, take: hex(await sha256(utf8(takeSecret))), code, state: "open", tries: 0, until, ...(sp ? { sp } : {}), ...(starter ? { sk: starter.k, spid: starter.pid } : {}) });
     await config.storage.put(codeKey(code), slotId, handoffMs);
     return { slotId, qrPayload: "lbq1:" + slotId, shortCode: code.slice(0, 4) + "-" + code.slice(4), takeSecret, checkNumber, expiresAt: new Date(until).toISOString() };
   }
@@ -493,7 +506,8 @@ export function createLoginBilling(config: LoginBillingConfig) {
   }
 
   async function handoffApprove(token: string, input: { slotId?: string; shortCode?: string }) {
-    const c = await entitledStoreDevice(token);
+    await openStore(token);
+    const c = await check(token);
     let slotId = input?.slotId;
     if (slotId === undefined && typeof input?.shortCode === "string") {
       const misses = codeMisses.get(c.pid);
@@ -508,7 +522,14 @@ export function createLoginBilling(config: LoginBillingConfig) {
       }
     }
     const slot = await readSlot(slotId);
-    if (!slot || slot.state === "ready") return fail("slot_gone");
+    if (!slot || slot.state === "ready" || (!slot.sk && !oldHandoff)) return fail("slot_gone");
+    if (slot.sk) {
+      // The account rule (1.20): an approval counts only for the same account; nothing is written or shown for another one.
+      if (slot.sk !== c.k) return fail("account_mismatch");
+      // Already entitled (exempt, billing off): nothing to hand over. An outcome, never an error.
+      if ((await evaluate(slot.sk, [])).entitlements.length) return { outcome: "not_needed" as const, ...(c.renewedPass ? { renewedPass: c.renewedPass } : {}) };
+    }
+    if (!c.entitlements.length) fail("no_entitlement");
     await writeSlot(slotId!, { ...slot, state: "seen", seenBy: c.pid });
     return { slotId: slotId!, deviceLabel: slot.label, checkNumber: slot.check, ...(slot.sp ?? {}), ...(c.renewedPass ? { renewedPass: c.renewedPass } : {}) };
   }
@@ -517,7 +538,14 @@ export function createLoginBilling(config: LoginBillingConfig) {
     const ap = bound(input);
     const c = await entitledStoreDevice(token);
     const slot = await readSlot(input?.slotId);
-    if (!slot || slot.state !== "seen" || slot.seenBy !== c.pid) return fail("slot_gone");
+    // The account rule again at confirm (1.20), before anything else is said about the slot.
+    if (slot?.sk && slot.sk !== c.k) return fail("account_mismatch");
+    if (!slot || slot.state !== "seen" || slot.seenBy !== c.pid || (!slot.sk && !oldHandoff)) return fail("slot_gone");
+    if (slot.sk) {
+      // The starter's own pass is re-issued at take with these contracts; no pass is minted here (1.20).
+      await writeSlot(input.slotId!, { ...slot, state: "ready", refs: c.refs, ...(ap ? { ap } : {}) });
+      return { issuedPassId: slot.spid!, ...(c.renewedPass ? { renewedPass: c.renewedPass } : {}) };
+    }
     const pid = await newPassId(kKey, c.k);
     const pass = await issue({ k: c.k, kind: "handoff", refs: c.refs, pid, label: slot.label, iat: c.iat });
     await writeSlot(input.slotId!, { ...slot, state: "ready", pass, ...(ap ? { ap } : {}) });
@@ -529,9 +557,16 @@ export function createLoginBilling(config: LoginBillingConfig) {
    * and the slot is held (its end unchanged). accept true then hands the pass (the cookie is set) and drops the slot; accept false drops it.
    * accept true on a slot never answered as held is refused. Bearer takes and unchecked slots ignore accept.
    */
-  async function handoffTake(input: { slotId?: string; takeSecret?: string; carrier?: string; accept?: boolean }): Promise<{ status: "pending" } | { status: "dropped" } | ({ status: "ready"; pass?: string } & Partial<Bound>)> {
+  async function handoffTake(input: { slotId?: string; takeSecret?: string; carrier?: string; accept?: boolean }, token?: string): Promise<{ status: "pending" } | { status: "dropped" } | ({ status: "ready"; pass?: string } & Partial<Bound>)> {
     const slot = await readSlot(input?.slotId);
     if (!slot || typeof input.takeSecret !== "string") return fail("slot_gone");
+    // 1.20: only the starter's own pass takes its slot.
+    let starter: PassBody | undefined;
+    if (slot.sk) {
+      if (token === undefined) return fail("pass_invalid");
+      starter = await openValid(token);
+      if (starter.pid !== slot.spid || starter.k !== slot.sk) return fail("slot_gone");
+    }
     let secret: Uint8Array;
     try { secret = fromB64u(input.takeSecret); } catch { secret = new Uint8Array(); }
     const ok = constantTimeEqual(utf8(hex(await sha256(utf8(input.takeSecret)))), utf8(slot.take)) && secret.length === 16;
@@ -541,7 +576,18 @@ export function createLoginBilling(config: LoginBillingConfig) {
       else await writeSlot(input.slotId!, { ...slot, tries });
       return fail("slot_gone");
     }
-    if (slot.state !== "ready" || !slot.pass) return { status: "pending" };
+    if (slot.state !== "ready" || (!slot.pass && !slot.refs)) return { status: "pending" };
+    if (starter) {
+      const taken = await config.storage.take(slotKey(input.slotId!));
+      const ready = taken ? (JSON.parse(taken) as Slot) : undefined;
+      if (!ready || ready.state !== "ready" || !ready.refs) return fail("slot_gone");
+      await config.storage.delete(codeKey(ready.code));
+      const mine = starter.refs;
+      const refs = [...mine, ...ready.refs.filter((r) => !mine.some((m) => m.store === r.store && m.id === r.id))];
+      // The same login, now with the phone's contracts: same pass id, login start and label (1.20).
+      const pass = await issue({ k: starter.k, kind: "signed", refs, pid: starter.pid, label: starter.label, iat: starter.iat });
+      return { status: "ready", pass, ...(ready.ap ?? {}) };
+    }
     if (slot.sp && input.carrier === "cookie") {
       if (input.accept === false) { await dropSlot(input.slotId!, slot); return { status: "dropped" }; }
       if (input.accept !== true) {

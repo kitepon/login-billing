@@ -55,6 +55,12 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
     throw new LoginBillingError("pass_invalid");
   }
 
+  /** 1.20 handoff: a Bearer pass when one is sent (no browser client signs in by the web way, so no cookie here). */
+  function bearer(request: Request): string | undefined {
+    const auth = request.headers.get("authorization");
+    return auth && /^bearer /i.test(auth) ? auth.slice(7).trim() : undefined;
+  }
+
   function passHeaders(headers: Headers, carrier: "bearer" | "cookie", pass: string | undefined) {
     if (!pass) return;
     if (carrier === "cookie") headers.append("set-cookie", cookie(pass, lb.passLifetimeSeconds));
@@ -106,7 +112,7 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
         return json(200, r);
       }
       case "handoff/start":
-        return json(200, await lb.handoffStart((await readBody(request)) as never));
+        return json(200, await lb.handoffStart((await readBody(request)) as never, bearer(request)));
       case "handoff/approve": {
         const c = carried(request);
         const { renewedPass, ...r } = await lb.handoffApprove(c.token, (await readBody(request)) as never);
@@ -125,7 +131,7 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
         const b = await readBody(request);
         const asCookie = b.carrier === "cookie";
         if (asCookie) originAllowed(request);
-        const r = await lb.handoffTake(b as never);
+        const r = await lb.handoffTake(b as never, bearer(request));
         if (r.status !== "ready" || !asCookie || !("pass" in r) || !r.pass) return json(200, r);
         const headers = new Headers();
         passHeaders(headers, "cookie", r.pass);

@@ -1,6 +1,7 @@
 // Contract 1.20 ("every device signs in"): the section 6 tests of the server part.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { PassCodec } from "./pass.js";
 import { createLoginBilling, createHandler, MemoryStorage, LoginBillingError, type LoginBillingConfig } from "./index.js";
 import { SUB, EMAIL } from "../testing/fixtures.js";
 import { createTestKit } from "../testing/index.js";
@@ -33,16 +34,18 @@ function make(extra: Partial<LoginBillingConfig> = {}) {
 }
 type LB = ReturnType<typeof make>;
 
+const deriveKFor = (provider: "apple" | "google", sub: string) => make().deriveK(provider, sub);
 const code = (c: string) => (e: unknown) => e instanceof LoginBillingError && e.code === c;
 const sha = async (s: string) => Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))).toString("hex");
 const appleToken = (claims: Record<string, unknown> = {}) => kit.signIdToken({ iss: "https://appleid.apple.com", aud: BUNDLE, sub: SUB, exp: nowS() + 600, iat: nowS(), email: EMAIL, ...claims });
 
 /** A paid iPhone: Apple sign-in with a live monthly subscription. */
 async function paidPhone(lb: LB, sub = SUB) {
-  kit.apple.transactions["1001"] = { transactionId: "1001", originalTransactionId: "1001", productId: "monthly", bundleId: BUNDLE, appAccountToken: await lb.deriveK("apple", sub), type: "Auto-Renewable Subscription", expiresDate: clock + 30 * 86_400_000 };
-  kit.apple.status["1001"] = 1;
+  const tx = sub === SUB ? "1001" : "2001";
+  kit.apple.transactions[tx] = { transactionId: tx, originalTransactionId: tx, productId: "monthly", bundleId: BUNDLE, appAccountToken: await lb.deriveK("apple", sub), type: "Auto-Renewable Subscription", expiresDate: clock + 30 * 86_400_000 };
+  kit.apple.status[tx] = 1;
   const { nonce } = await lb.signInNonce();
-  return lb.signIn({ provider: "apple", idToken: await appleToken({ nonce: await sha(nonce), sub }), nonce, receipts: [{ store: "apple", transactionId: "1001" }] });
+  return lb.signIn({ provider: "apple", idToken: await appleToken({ nonce: await sha(nonce), sub }), nonce, receipts: [{ store: "apple", transactionId: tx }] });
 }
 
 /** Two requests at once; returns how many passed. */
@@ -205,4 +208,104 @@ test("1.20 handler: GET websignin/callback answers a 302 with no-referrer and no
   assert.equal(taken!.status, 200);
   const gone = await h.handle(new Request(ORIGIN + "/auth/v1/websignin/take", { method: "POST", body: JSON.stringify({ loginId: started.loginId, secret: SECRET, resultCode: r }) }));
   assert.equal(gone!.status, 410);
+});
+
+// ---- The handoff under the account rule (1.20 section 2; design-reading3.md 3) ----
+const passes = new PassCodec({ current: { id: "k1", key: PASSKEY } });
+
+/** A signed device: web sign-in of sub with Apple. */
+async function signedDevice(lb: LB, sub = SUB) {
+  const w = await webUpTo(lb, "apple", { sub });
+  return lb.webSignInTake({ loginId: w.started.loginId, secret: SECRET, resultCode: resultOf(w.cb) });
+}
+
+test("1.20 handoff: the phone of the same account hands its contract to the signed device's own pass (same pass id and login start)", async () => {
+  const lb = make(webConfig());
+  const pc = await signedDevice(lb);
+  clock += 5000;
+  const phone = await paidPhone(lb);
+  const s = await lb.handoffStart({ deviceLabel: "PC" }, pc.pass);
+  assert.deepEqual(await lb.handoffTake({ slotId: s.slotId, takeSecret: s.takeSecret }, pc.pass), { status: "pending" });
+  await lb.handoffApprove(phone.pass, { slotId: s.slotId });
+  const before = await passes.open(pc.pass);
+  const c = await lb.handoffConfirm(phone.pass, { slotId: s.slotId });
+  assert.equal(c.issuedPassId, before.pid, "no new pass id: the starter's own");
+  const t = (await lb.handoffTake({ slotId: s.slotId, takeSecret: s.takeSecret }, pc.pass)) as { pass: string };
+  const after = await passes.open(t.pass);
+  assert.deepEqual([after.kind, after.pid, after.iat, after.k], ["signed", before.pid, before.iat, before.k]);
+  assert.deepEqual((await lb.check(t.pass)).entitlements.map((e) => e.productId), ["monthly"]);
+  await assert.rejects(lb.handoffTake({ slotId: s.slotId, takeSecret: s.takeSecret }, pc.pass), code("slot_gone"), "one pickup");
+});
+
+test("1.20 handoff: approve and confirm refuse another account with nothing written", async () => {
+  const lb = make(webConfig());
+  const pc = await signedDevice(lb);
+  const mine = await paidPhone(lb);
+  const theirs = await paidPhone(lb, "someone-else");
+  const s = await lb.handoffStart({ deviceLabel: "PC" }, pc.pass);
+  await assert.rejects(lb.handoffApprove(theirs.pass, { slotId: s.slotId }), code("account_mismatch"));
+  await assert.rejects(lb.handoffApprove(theirs.pass, { shortCode: s.shortCode }), code("account_mismatch"));
+  // Nothing was written: the right phone still finds the slot open.
+  await lb.handoffApprove(mine.pass, { slotId: s.slotId });
+  await assert.rejects(lb.handoffConfirm(theirs.pass, { slotId: s.slotId }), code("account_mismatch"));
+  assert.ok(await lb.handoffConfirm(mine.pass, { slotId: s.slotId }));
+});
+
+test("1.20 handoff: a starter already entitled (exempt) gets not_needed, an outcome; the slot stays as it was", async () => {
+  const K = await deriveKFor("apple", SUB);
+  const lb = make({ ...webConfig(), exemptK: [K] });
+  const pc = await signedDevice(lb);
+  const phone = await paidPhone(lb);
+  const s = await lb.handoffStart({ deviceLabel: "PC" }, pc.pass);
+  assert.deepEqual(await lb.handoffApprove(phone.pass, { slotId: s.slotId }), { outcome: "not_needed" });
+  await assert.rejects(lb.handoffConfirm(phone.pass, { slotId: s.slotId }), code("slot_gone"), "never seen, so nothing to confirm");
+});
+
+test("1.20 handoff: who may start and take; oldHandoff off refuses the old flow", async () => {
+  const lb = make(webConfig());
+  const pc = await signedDevice(lb);
+  const phone = await paidPhone(lb);
+  await assert.rejects(lb.handoffStart({ deviceLabel: "x" }, phone.pass), code("bad_request"), "a store device has its own contract");
+  // An old handoff pass never proved its account.
+  const old = await lb.handoffStart({ deviceLabel: "old" });
+  await lb.handoffApprove(phone.pass, { slotId: old.slotId });
+  await lb.handoffConfirm(phone.pass, { slotId: old.slotId });
+  const handoffPass = ((await lb.handoffTake({ slotId: old.slotId, takeSecret: old.takeSecret })) as { pass: string }).pass;
+  await assert.rejects(lb.handoffStart({ deviceLabel: "x" }, handoffPass), code("not_store_device"));
+  // Only the starter's own pass takes its slot.
+  const s = await lb.handoffStart({ deviceLabel: "PC" }, pc.pass);
+  await assert.rejects(lb.handoffTake({ slotId: s.slotId, takeSecret: s.takeSecret }), code("pass_invalid"));
+  const pc2 = await signedDevice(lb);
+  await assert.rejects(lb.handoffTake({ slotId: s.slotId, takeSecret: s.takeSecret }, pc2.pass), code("slot_gone"), "another login of the same account");
+  // oldHandoff off: no anonymous start, and an old slot left from before cannot be approved.
+  const left = await lb.handoffStart({ deviceLabel: "left" });
+  const off = make({ ...webConfig(), oldHandoff: "off" });
+  await assert.rejects(off.handoffStart({ deviceLabel: "x" }), code("pass_invalid"));
+  await assert.rejects(off.handoffApprove(phone.pass, { slotId: left.slotId }), code("slot_gone"));
+  assert.ok(await off.handoffStart({ deviceLabel: "PC" }, pc.pass));
+});
+
+test("1.20 one use: of two parallel takes of a ready 1.20 slot exactly one gets the re-issued pass", async () => {
+  const lb = make(webConfig());
+  const pc = await signedDevice(lb);
+  const phone = await paidPhone(lb);
+  const s = await lb.handoffStart({ deviceLabel: "PC" }, pc.pass);
+  await lb.handoffApprove(phone.pass, { slotId: s.slotId });
+  await lb.handoffConfirm(phone.pass, { slotId: s.slotId });
+  const take = () => lb.handoffTake({ slotId: s.slotId, takeSecret: s.takeSecret }, pc.pass).then((r) => { if (!("pass" in r)) throw new Error("no pass"); return r; });
+  assert.equal(await race(take, take), 1);
+});
+
+test("1.20 handler: handoff/start and handoff/take carry the signed device's Bearer pass", async () => {
+  const lb = make(webConfig());
+  const h = createHandler(lb, { prefix: "/auth/v1" });
+  const pc = await signedDevice(lb);
+  const phone = await paidPhone(lb);
+  const post = (path: string, body: unknown, pass?: string) => h.handle(new Request(ORIGIN + "/auth/v1/" + path, { method: "POST", body: JSON.stringify(body), headers: pass ? { authorization: "Bearer " + pass } : {} }));
+  const s = (await (await post("handoff/start", { deviceLabel: "PC" }, pc.pass))!.json()) as { slotId: string; takeSecret: string };
+  await post("handoff/approve", { slotId: s.slotId }, phone.pass);
+  await post("handoff/confirm", { slotId: s.slotId }, phone.pass);
+  const t = (await (await post("handoff/take", { slotId: s.slotId, takeSecret: s.takeSecret, carrier: "bearer" }, pc.pass))!.json()) as { status: string; pass: string };
+  assert.equal(t.status, "ready");
+  assert.equal((await lb.check(t.pass)).kind, "signed");
 });
