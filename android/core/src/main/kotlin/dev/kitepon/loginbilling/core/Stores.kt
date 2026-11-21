@@ -27,9 +27,12 @@ interface LinkedDevicesStore {
     fun clear()
 }
 
-/** What sign-in handed out for this account: [purchaseMark] goes on every purchase. Neither is a secret, but both are removed at sign-out. */
+/**
+ * What sign-in handed out for this account: [purchaseMark] goes on every purchase. Neither is a secret, but both are removed at sign-out.
+ * [kind] (1.20): "signed" after a web sign-in; null for a native sign-in and for an install from before 1.20 (read as store, as before).
+ */
 @Serializable
-data class Account(val k: String, val purchaseMark: String) {
+data class Account(val k: String, val purchaseMark: String, val kind: String? = null) {
     // K is the account number: never printed (contract 1.14).
     override fun toString() = "Account(…)"
 }

@@ -29,6 +29,9 @@ const val MAX_RECEIPTS_PER_CALL = 20
 abstract class PassSession internal constructor(protected val wire: WireClient, protected val passStore: PassStore) {
     val pass: String? get() = passStore.get()
 
+    /** The kind of the kept pass as this device knows it without a request; null when it does not know (a product's own store, a new run). */
+    protected abstract fun knownKind(): PassKind?
+
     /** Counts this device's sign-ins in memory; raised under the lock by sign-in, sign-out, handoff take and pass_* removal. */
     protected var signIn = 0L
 
@@ -80,6 +83,70 @@ abstract class PassSession internal constructor(protected val wire: WireClient, 
         else if (status in 200..399) ifCurrent(pass) { header(RENEWED_PASS_HEADER)?.takeIf { it.isNotEmpty() }?.let(passStore::set) }
     }
 
+    /**
+     * Contract 1.20: signs this device in with [provider] ("apple" or "google") in the system browser. [ret] is where the operator sends that
+     * browser back (LoopbackReturn on a desktop); [openBrowser] opens the provider page in the system browser, never in an embedded view.
+     * The result comes only through [ret]: the person's cancel is signin_cancelled, any other failure signin_failed, and nothing before the
+     * login's end return_not_received. [stopOthers] stops every other login of the account in the same step (heldK: the account this device holds).
+     */
+    protected suspend fun webSignIn(provider: String, ret: WebReturn, openBrowser: (String) -> Unit, stopOthers: Boolean, heldK: String?, apply: (WebTake) -> Unit): WebTake {
+        val secret = ByteArray(32).also(java.security.SecureRandom()::nextBytes)
+        try {
+            ret.use { r ->
+                val secretText = Binding.b64u(secret)
+                val hash = java.security.MessageDigest.getInstance("SHA-256").digest(secretText.toByteArray()).joinToString("") { "%02x".format(it) }
+                val started = wire.call("websignin/start", buildJsonObject {
+                    put("provider", provider)
+                    put("return", r.address)
+                    put("secretHash", hash)
+                    if (stopOthers) {
+                        put("stopOthers", true)
+                        heldK?.let { put("heldK", it) }
+                    }
+                }, WebStartReply.serializer()).value
+                openBrowser(started.providerUrl)
+                val back = r.await(WEB_LOGIN_MS) ?: throw LoginBillingException("return_not_received")
+                back["error"]?.let { throw LoginBillingException(if (it == "signin_cancelled") "signin_cancelled" else "signin_failed") }
+                val result = back["result"] ?: throw LoginBillingException("signin_failed")
+                val taken = wire.call("websignin/take", buildJsonObject {
+                    put("loginId", started.loginId)
+                    put("secret", secretText)
+                    put("resultCode", result)
+                    passStore.get()?.let { put("replaces", it) }
+                }, WebTake.serializer()).value
+                synchronized(passStore) {
+                    // SEC-061 order: the kept pass first, then the account, then the new pass.
+                    passStore.delete()
+                    apply(taken)
+                    passStore.set(taken.pass)
+                    signIn++
+                }
+                return taken
+            }
+        } finally {
+            secret.fill(0)
+        }
+    }
+
+    /**
+     * Contract 1.20: a one-use code for the user's own server at [audience] (the address this app connects to: scheme://host[:port], lowercase,
+     * default port dropped). The app gives the code to that server, which takes it once. A handoff pass is refused before any request.
+     */
+    suspend fun proveStart(audience: String, nonce: String, ticketFor: String? = null): String {
+        if (knownKind() == PassKind.HANDOFF) throw LoginBillingException("not_store_device")
+        return authed("prove/start", buildJsonObject {
+            put("audience", audience)
+            put("nonce", nonce)
+            ticketFor?.let { put("ticketFor", it) }
+        }, ProveReply.serializer()).code
+    }
+
+    /** Contract 1.20 (POST check): the public face of the kept pass, { k, kind, passId, entitlements }; a renewal is kept. */
+    suspend fun check(): CheckAnswer {
+        val r = authed("check", buildJsonObject {}, CheckReply.serializer())
+        return CheckAnswer(r.k, kindOf(r.kind), r.passId, r.entitlements)
+    }
+
     /** The pass is dropped once the server refused it or said it was already dead; a network failure keeps it so sign-out can be retried. */
     open suspend fun signOut() = signOutThen {}
 
@@ -116,8 +183,40 @@ private class ReceiptReply(val pass: String, val entitlements: List<Entitlement>
 
 private fun outcomes(items: List<ResultItem>) = items.map { ReceiptOutcome.fromWire(it.result) }
 
+/** A 1.20 slot whose starter is already entitled answers { outcome: "not_needed" } and nothing else. */
 @Serializable
-private class SeenReply(val slotId: String, val deviceLabel: String, val checkNumber: String, val payload: String? = null, val tag: String? = null)
+private class SeenReply(val slotId: String = "", val deviceLabel: String = "", val checkNumber: String = "", val payload: String? = null, val tag: String? = null, val outcome: String? = null)
+
+@Serializable
+private class WebStartReply(val loginId: String, val providerUrl: String)
+
+/** The answer of websignin/take (contract 1.20): a pass of kind signed. */
+@Serializable
+class WebTake(val pass: String, val k: String, val entitlements: List<Entitlement> = emptyList()) {
+    // The pass and K are not printed.
+    override fun toString() = "WebTake(entitlements=$entitlements)"
+}
+
+@Serializable
+private class ProveReply(val code: String)
+
+@Serializable
+private class CheckReply(val k: String, val kind: String, val passId: String, val entitlements: List<Entitlement> = emptyList())
+
+/** The public face of a pass (contract 1.18, on the wire from 1.20). K and the pass id are not printed. */
+class CheckAnswer(val k: String, val kind: PassKind, val passId: String, val entitlements: List<Entitlement>) {
+    override fun toString() = "CheckAnswer(kind=$kind, entitlements=$entitlements)"
+}
+
+internal fun kindOf(word: String) = when (word) { "store" -> PassKind.STORE; "signed" -> PassKind.SIGNED; else -> PassKind.HANDOFF }
+
+/** What an approval came to (contract 1.20): the issued (or re-issued) pass id, the person declined, or nothing to hand over. */
+sealed class ApproveResult {
+    class Approved(val passId: String) : ApproveResult() { override fun toString() = "Approved" }
+    object Declined : ApproveResult()
+    /** The starting device is already entitled (an exempt account): show it as "already has access", never as a failure. */
+    object NotNeeded : ApproveResult()
+}
 
 @Serializable
 private class IssuedReply(val issuedPassId: String)
@@ -130,8 +229,8 @@ private class TakeReply(val status: String, val pass: String? = null, val payloa
 
 private fun receiptsJson(receipts: List<Receipt>) = wireJson.encodeToJsonElement(ListSerializer(Receipt.serializer()), receipts)
 
-/** What the phone holds (contract 1.10): no pass, a pass from its own sign-in, or a pass another phone approved by QR. */
-enum class PassKind { NONE, STORE, HANDOFF }
+/** What the device holds: no pass, a store pass (native sign-in), a handoff pass (an old QR approval, 1.10) or a signed pass (web sign-in, 1.20). */
+enum class PassKind { NONE, STORE, HANDOFF, SIGNED }
 
 /** The phone side: signs in, holds the pass, approves other devices; or is itself logged in by a store device of the other store. */
 class StoreDevice(
@@ -147,21 +246,31 @@ class StoreDevice(
         private set
 
     // Takes a handoff pass into the same pass store; what an earlier sign-in left goes first, so the kind reads right.
-    private val receiver = OtherDevice(wire, passStore, pollMs, clock, beforeKeep = ::makeRoomForHandoff)
+    private val receiver = OtherDevice(wire, passStore, pollMs, clock, beforeKeep = ::makeRoomForHandoff, storedKind = { passKind }, storedEntitlements = { entitlements })
     // Receipts go one call at a time: each carries the pass the previous answer gave, so no attached contract is lost (contract 1.15).
     private val receiptCalls = Mutex()
 
-    /** Only signIn writes the account, so a pass without one is a handoff pass. */
-    val passKind: PassKind get() = when {
-        passStore.get() == null -> PassKind.NONE
-        account.get() != null -> PassKind.STORE
-        else -> PassKind.HANDOFF
+    /** Only a sign-in writes the account (a web sign-in with kind "signed"), so a pass without one is a handoff pass. */
+    val passKind: PassKind get() {
+        if (passStore.get() == null) return PassKind.NONE
+        val a = account.get() ?: return PassKind.HANDOFF
+        return if (a.kind == "signed") PassKind.SIGNED else PassKind.STORE
     }
+
+    override fun knownKind() = passKind
 
     /** Refuses before any request what only a store pass may do (the server would answer not_store_device). */
     fun checkStoreDevice() {
-        if (passKind == PassKind.HANDOFF) throw LoginBillingException("not_store_device")
+        if (passKind == PassKind.HANDOFF || passKind == PassKind.SIGNED) throw LoginBillingException("not_store_device")
     }
+
+    /** Contract 1.20: signs in with the provider this part has no sheet for (android: Apple), through [ret]. See [PassSession.webSignIn]. */
+    suspend fun signInWeb(provider: String, ret: WebReturn, openBrowser: (String) -> Unit, stopOthers: Boolean = false): WebTake =
+        webSignIn(provider, ret, openBrowser, stopOthers, account.get()?.k) { t ->
+            if (stopOthers || account.get()?.k != t.k) linked.clear()
+            account.set(Account(t.k, t.k, "signed"))
+            entitlements = t.entitlements
+        }
 
     /** The mark for purchases, from the last sign-in (null when signed out). */
     val purchaseMark: String? get() = account.get()?.purchaseMark
@@ -179,9 +288,12 @@ class StoreDevice(
         return linked.list()
     }
 
-    /** Being logged in by a store device of the other store (QR or short code). One pass per device: refused while a pass is kept. */
-    suspend fun startLogin(deviceLabel: String, payload: ByteArray? = null): LoginStart {
-        if (passStore.get() != null) throw LoginBillingException("signed_in")
+    /**
+     * Being logged in by a store device of the other store (QR or short code). One pass per device: refused while a store or handoff pass
+     * is kept. A signed pass (1.20) receives the phone's contract into itself; null when it is already entitled (nothing to receive).
+     */
+    suspend fun startLogin(deviceLabel: String, payload: ByteArray? = null): LoginStart? {
+        if (passStore.get() != null && passKind != PassKind.SIGNED) throw LoginBillingException("signed_in")
         return receiver.startLogin(deviceLabel, payload)
     }
 
@@ -280,17 +392,23 @@ class StoreDevice(
     }
 
     /** Unchecked handoffs only (no payload exchange); see the overload with a payload. */
+    @Deprecated("Use approveQr, which also answers NotNeeded (contract 1.20)")
     suspend fun approve(input: String, confirm: suspend (deviceLabel: String, checkNumber: String) -> Boolean): String? =
-        approve(input, null) { label, number, _ -> confirm(label, number) }
+        (approveQr(input, null) { label, number, _ -> confirm(label, number) } as? ApproveResult.Approved)?.passId
+
+    @Deprecated("Use approveQr, which also answers NotNeeded (contract 1.20)")
+    suspend fun approve(input: String, payload: ByteArray?, confirm: suspend (deviceLabel: String, checkNumber: String, starterPayload: ByteArray?) -> Boolean): String? =
+        (approveQr(input, payload, confirm) as? ApproveResult.Approved)?.passId
 
     /**
      * [input] is a scanned QR payload or a typed code. [confirm] shows the product's own screen
      * ("Log in <label>? Number NN") and answers the user's choice; for a checked handoff (contract 1.17: "lbq2:" QR or the 24-character typed form)
      * it also gets the starting device's payload, after its tag was verified. [payload] is this phone's payload for the starting device (empty when null on a checked handoff).
      * binding_failed, before [confirm], when the starter's tag is missing or wrong, the answer names another slot than the QR, or a payload is asked for on an unchecked handoff.
-     * Returns the issued pass id, or null when declined.
+     * Contract 1.20: a slot of another account is account_mismatch (thrown, nothing shown); a starter already entitled answers NotNeeded.
+     * Returns Approved with the issued (1.20: the starter's own) pass id, Declined, or NotNeeded.
      */
-    suspend fun approve(input: String, payload: ByteArray?, confirm: suspend (deviceLabel: String, checkNumber: String, starterPayload: ByteArray?) -> Boolean): String? {
+    suspend fun approveQr(input: String, payload: ByteArray? = null, confirm: suspend (deviceLabel: String, checkNumber: String, starterPayload: ByteArray?) -> Boolean): ApproveResult {
         checkStoreDevice()
         if (payload != null && payload.size > Binding.MAX_PAYLOAD) throw LoginBillingException("bad_request")
         val target = Handoff.parse(input)
@@ -303,6 +421,7 @@ class StoreDevice(
                 is ShortCode -> buildJsonObject { put("shortCode", target.code) }
             }
             val seen = authed("handoff/approve", body, SeenReply.serializer())
+            if (seen.outcome == "not_needed") return ApproveResult.NotNeeded
             var starterPayload: ByteArray? = null
             if (secret != null) {
                 if (target is SlotId && seen.slotId != target.id) throw LoginBillingException("binding_failed")
@@ -310,7 +429,7 @@ class StoreDevice(
             } else if (seen.payload != null || seen.tag != null) {
                 throw LoginBillingException("binding_failed")
             }
-            if (!confirm(seen.deviceLabel, seen.checkNumber, starterPayload)) return null
+            if (!confirm(seen.deviceLabel, seen.checkNumber, starterPayload)) return ApproveResult.Declined
             val confirmBody = buildJsonObject {
                 put("slotId", seen.slotId)
                 if (secret != null) {
@@ -320,9 +439,9 @@ class StoreDevice(
                 }
             }
             // The record goes to this account's list only while its pass is still the device's (the list is not kept per K).
-            return authed("handoff/confirm", confirmBody, IssuedReply.serializer()) {
+            return ApproveResult.Approved(authed("handoff/confirm", confirmBody, IssuedReply.serializer()) {
                 linked.add(LinkedDevice(it.issuedPassId, seen.deviceLabel, clock.instant().toString()))
-            }.issuedPassId
+            }.issuedPassId)
         } finally {
             secret?.fill(0)
         }
@@ -351,10 +470,33 @@ class OtherDevice(
     private val clock: Clock = Clock.systemUTC(),
     private val beforeKeep: () -> Unit = {},
     private val nanoTime: () -> Long = System::nanoTime,
+    private val storedKind: (() -> PassKind)? = null,
+    private val storedEntitlements: (() -> List<Entitlement>)? = null,
 ) : PassSession(wire, passStore) {
+    // A plain OtherDevice (a product's own pass store) knows the kind and entitlements from the answers of this run only.
+    private var memoryKind: PassKind? = null
+    private var memoryK: String? = null
+    private var memoryEntitlements: List<Entitlement>? = null
+
+    override fun knownKind(): PassKind? = storedKind?.invoke() ?: if (passStore.get() == null) PassKind.NONE else memoryKind
+
+    /** The kind of the kept pass; asks check once when this run does not know it (contract 1.20). */
+    suspend fun passKind(): PassKind {
+        knownKind()?.let { return it }
+        val c = check()
+        synchronized(passStore) { memoryKind = c.kind; memoryK = c.k; memoryEntitlements = c.entitlements }
+        return c.kind
+    }
+
+    /** Contract 1.20: signs this device in with Apple or Google in the system browser (desktop: [ret] = LoopbackReturn()). See [PassSession.webSignIn]. */
+    suspend fun signInWeb(provider: String, ret: WebReturn, openBrowser: (String) -> Unit, stopOthers: Boolean = false): WebTake =
+        webSignIn(provider, ret, openBrowser, stopOthers, memoryK) { t ->
+            memoryKind = PassKind.SIGNED; memoryK = t.k; memoryEntitlements = t.entitlements
+        }
     private class Bind(val secret: ByteArray, val payload: ByteArray, val startedNs: Long)
 
     private var slotId: String? = null
+    private var signedSlot = false // 1.20: started with this device's signed pass, taken with it
     private var takeSecret: String? = null // never leaves this object
     private var expiresAt: Instant? = null
     private var bind: Bind? = null // the checked handoff's secret and payload; memory only, dropped when the handoff ends
@@ -363,8 +505,14 @@ class OtherDevice(
      * With a [payload] (at most 1024 bytes, an empty one included) the handoff is checked end to end (contract 1.17):
      * qrPayload is the "lbq2:" form and shortCode the typed form, both carrying a one-time secret the server never sees.
      */
-    suspend fun startLogin(deviceLabel: String, payload: ByteArray? = null): LoginStart {
+    suspend fun startLogin(deviceLabel: String, payload: ByteArray? = null): LoginStart? {
         if (payload != null && payload.size > Binding.MAX_PAYLOAD) throw LoginBillingException("bad_request")
+        // 1.20: a signed device receives the contract into its own pass; already entitled (an exempt account), there is nothing to receive.
+        val signed = passStore.get() != null && passKind() == PassKind.SIGNED
+        if (signed) {
+            val ent = storedEntitlements?.invoke() ?: memoryEntitlements ?: check().entitlements
+            if (ent.isNotEmpty()) return null
+        }
         val own = payload?.copyOf()
         val secret = own?.let { Binding.newSecret() }
         try {
@@ -375,11 +523,12 @@ class OtherDevice(
                     put("tag", Binding.b64u(Binding.tag(secret, Binding.starterInput(own))))
                 }
             }
-            val r = wire.call("handoff/start", body, StartReply.serializer()).value
+            val r = if (signed) authed("handoff/start", body, StartReply.serializer()) else wire.call("handoff/start", body, StartReply.serializer()).value
             val until = try { Instant.parse(r.expiresAt) } catch (_: DateTimeParseException) { throw LoginBillingException("internal") }
             val startedNs = nanoTime() // the 5 minutes of a checked wait count from the start answer
             forgetSlot()
             slotId = r.slotId
+            signedSlot = signed
             takeSecret = r.takeSecret
             expiresAt = until
             if (own == null || secret == null) return LoginStart(r.qrPayload, r.shortCode, r.checkNumber, r.expiresAt)
@@ -404,12 +553,13 @@ class OtherDevice(
         val until = expiresAt
         if (id == null || secret == null || until == null) throw LoginBillingException("bad_request")
         val b = bind
+        val signed = signedSlot
         val body = buildJsonObject { put("slotId", id); put("takeSecret", secret); put("carrier", "bearer") }
         try {
             while (true) {
                 if (b != null && nanoTime() - b.startedNs >= Binding.CHECKED_WAIT_NS) throw LoginBillingException("slot_gone")
                 val t = try {
-                    wire.call("handoff/take", body, TakeReply.serializer()).value
+                    if (signed) authed("handoff/take", body, TakeReply.serializer()) else wire.call("handoff/take", body, TakeReply.serializer()).value
                 } catch (e: LoginBillingException) {
                     if (e.code == "slot_gone") forgetSlot()
                     if (!(e.code == "unreachable" || e.code == "rate_limited" || e.status >= 500)) throw e
@@ -421,9 +571,16 @@ class OtherDevice(
                         ?: run { signOutTaken(pass); throw LoginBillingException("binding_failed") }
                     forgetSlot()
                     synchronized(passStore) {
-                        beforeKeep()
-                        passStore.set(pass)
-                        signIn++
+                        if (signed) {
+                            // The same login re-issued with the phone's contracts (1.20): it replaces the kept pass only while that login is still here.
+                            if (passStore.get() == null) throw LoginBillingException("pass_changed")
+                            passStore.set(pass)
+                            memoryEntitlements = null
+                        } else {
+                            beforeKeep()
+                            passStore.set(pass)
+                            signIn++
+                        }
                     }
                     return theirs
                 }
@@ -443,8 +600,10 @@ class OtherDevice(
         }
     }
 
+    override suspend fun signOut() = signOutThen { memoryKind = null; memoryK = null; memoryEntitlements = null }
+
     private fun forgetSlot() {
-        slotId = null; takeSecret = null; expiresAt = null
+        slotId = null; signedSlot = false; takeSecret = null; expiresAt = null
         bind?.let { it.secret.fill(0); it.payload.fill(0) }
         bind = null
     }
