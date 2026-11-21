@@ -17,8 +17,26 @@ async function demoIdentity() {
 
 let lb;
 let handler;
+let webHandler;
 function setup(env) {
   if (lb) return;
+  // Web sign-in on workerd's own fetch (1.21): the token exchange and the provider keys leave through the runtime, so its rules apply.
+  const webLb = createLoginBilling({
+    signIn: { google: [] },
+    products: [{ productId: "monthly", store: "apple", kind: "subscription" }],
+    kKey: new Uint8Array(32).fill(7),
+    passKeys: { current: { id: "k1", key: new Uint8Array(32).fill(9) } },
+    billing: "off",
+    storage: durableObjectStorage(env.LB_STORAGE, "web"),
+    webSignIn: {
+      publicOrigin: "https://x",
+      google: { clientId: "lb-test-web.apps.googleusercontent.com", clientSecret: "lb-test-web-secret" },
+      // The test kit's fake Sign in with Apple key, handed in by the smoke as a binding: the ES256 client secret is signed under workerd.
+      apple: { servicesId: "dev.example.web", teamId: "LBTEAM0000", keyId: "LBWEBKEY00", privateKey: env.APPLE_WEB_KEY },
+      returns: { loopback: true },
+    },
+  });
+  webHandler = createHandler(webLb, { prefix: "/web/v1" });
   lb = createLoginBilling({
   signIn: { apple: ["dev.example.app"] },
   products: [{ productId: "monthly", store: "apple", kind: "subscription" }],
@@ -43,6 +61,7 @@ export default {
       const input = b64(enc.encode(JSON.stringify({ alg: "RS256", kid: "smoke" }))) + "." + b64(enc.encode(JSON.stringify({ iss: "https://appleid.apple.com", aud: "dev.example.app", sub: "smoke-subject", exp: Math.floor(Date.now() / 1000) + 600, nonce: hashed })));
       return Response.json({ idToken: input + "." + b64(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, enc.encode(input))) });
     }
+    if (url.pathname.startsWith("/web/")) return (await webHandler.handle(request)) ?? new Response("not found", { status: 404 });
     return (await handler.handle(request)) ?? new Response("not found", { status: 404 });
   },
 };

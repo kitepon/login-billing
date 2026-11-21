@@ -470,3 +470,20 @@ test("1.21 handler: an anonymous limited path answers 429 past the caller's limi
   assert.ok(keys.some((k) => k.startsWith("hit:")));
   assert.ok(!keys.some((k) => k.includes("203.0.113")), "the address is never written");
 });
+
+test("1.21 every call out asks redirect manual and refuses a 3xx (workerd refuses \"error\"; a followed redirect could carry a bearer away)", async () => {
+  const seen: (string | undefined)[] = [];
+  const spy = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => { seen.push(init?.redirect); return kit.fetch(input, init); }) as typeof fetch;
+  const lb = make({ ...webConfig(), fetch: spy });
+  await paidPhone(lb); // JWKS and the App Store Server API
+  const w = await webUpTo(lb, "google"); // the token exchange and the revoke
+  await lb.webSignInTake({ loginId: w.started.loginId, secret: SECRET, resultCode: resultOf(w.cb) });
+  assert.ok(seen.length >= 4);
+  assert.deepEqual([...new Set(seen)], ["manual"]);
+  // A token endpoint that redirects: the exchange is refused, the login ends in signin_failed.
+  const redirecting = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+    String(input).includes("oauth2.googleapis.com/token") ? new Response(null, { status: 302, headers: { location: "https://evil.example/" } }) : kit.fetch(input, init)) as typeof fetch;
+  const lb2 = make({ ...webConfig(), fetch: redirecting });
+  const w2 = await webUpTo(lb2, "google");
+  assert.ok("location" in w2.cb && new URL(w2.cb.location).searchParams.get("error") === "signin_failed");
+});

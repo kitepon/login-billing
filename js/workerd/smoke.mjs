@@ -5,9 +5,18 @@ import { build } from "esbuild";
 import { Miniflare } from "miniflare";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createTestKit } from "../dist/testing/index.js";
+
+// What leaves the Worker (provider keys, the token endpoint) is answered by the test kit on this side, after workerd's own fetch checked it.
+const kit = await createTestKit();
 
 const out = await build({ entryPoints: [new URL("./worker.js", import.meta.url).pathname], bundle: true, format: "esm", platform: "neutral", write: false, conditions: ["worker", "browser"] });
-const mf = new Miniflare({ modules: true, script: out.outputFiles[0].text, compatibilityDate: "2026-01-01", durableObjects: { LB_STORAGE: "LBStorage" } });
+const mf = new Miniflare({
+  modules: true, script: out.outputFiles[0].text, compatibilityDate: "2026-01-01", durableObjects: { LB_STORAGE: "LBStorage" },
+  bindings: { APPLE_WEB_KEY: kit.webClients().apple.privateKey },
+  outboundService: async (request) => kit.fetch(request.url, { method: request.method, headers: Object.fromEntries(request.headers), body: request.method === "POST" ? await request.text() : undefined }),
+});
 const post = async (path, body, headers = {}) => mf.dispatchFetch("https://x/auth/v1/" + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
 try {
   const vectors = JSON.parse(readFileSync(new URL("../../vectors/k.json", import.meta.url), "utf8"));
@@ -55,6 +64,22 @@ try {
   for (let i = 0; i < 45 && status === 200; i++) status = (await post("signin/nonce", {})).status;
   assert.equal(status, 429, "a full kind answers rate_limited");
   assert.equal((await post("handoff/start", { deviceLabel: "Edge" })).status, 200, "other kinds are not pushed out");
+  // 1.21: the whole web sign-in under workerd, the code exchange included (0.10.0-0.12.0 passed this smoke without ever running it).
+  const ret = "http://127.0.0.1:53111/Qm9vdHN0cmFwUmV0dXJuUGF0aA";
+  const secret = "smoke-device-secret-0123456789";
+  const web = (path, body, headers = {}) => mf.dispatchFetch("https://x/web/v1/" + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+  for (const provider of ["google", "apple"]) {
+    const ws = await (await web("websignin/start", { provider, return: ret, secretHash: createHash("sha256").update(secret).digest("hex") })).json();
+    const back = new URL(await kit.signInAtProvider(ws.providerUrl, { sub: "smoke-web-subject" }));
+    const cb = await mf.dispatchFetch("https://x/web/v1/websignin/callback" + back.search, { redirect: "manual" });
+    assert.equal(cb.status, 302, provider + ": the callback redirects");
+    const loc = cb.headers.get("location");
+    assert.ok(loc.startsWith(ret + "?result="), provider + ": with a result, so the code exchange ran under workerd: " + loc.replace(/result=[^&]+/, "result=…"));
+    const wt = await web("websignin/take", { loginId: ws.loginId, secret, resultCode: new URL(loc).searchParams.get("result") });
+    assert.equal(wt.status, 200);
+    const signed = (await wt.json()).pass;
+    assert.equal((await (await web("check", {}, { authorization: "Bearer " + signed })).json()).kind, "signed");
+  }
   console.log("workerd smoke: ok");
 } finally {
   await mf.dispose();

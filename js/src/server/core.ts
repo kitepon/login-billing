@@ -116,7 +116,17 @@ const sameRef = (a: Ref, b: Ref) => a.store === b.store && a.id === b.id;
 
 export function createLoginBilling(config: LoginBillingConfig) {
   const now = config.now ?? Date.now;
-  const fetchFn = config.fetch ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
+  const rawFetch = config.fetch ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
+  /**
+   * Every call the server part makes goes through here (1.21, Mint's ruling on BellTeam's Worker): redirect "manual", which workerd accepts
+   * ("error" it refuses), and any 3xx is refused here, so no answer is ever taken from, and no bearer ever sent to, a place it redirects to.
+   * A browser-style opaque redirect counts as one too.
+   */
+  const fetchFn = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const res = await rawFetch(input, { ...init, redirect: "manual" });
+    if ((res.status >= 300 && res.status < 400) || res.type === "opaqueredirect") throw new Error("redirect refused");
+    return res;
+  }) as typeof fetch;
   const kKey = keyBytes(config.kKey);
   if (kKey.length < 32) throw new Error("kKey must be at least 32 bytes");
   const codec = new PassCodec(config.passKeys);
