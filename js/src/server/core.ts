@@ -1,5 +1,5 @@
 import { Answers } from "./answers.js";
-import { b64u, constantTimeEqual, fromB64u, hex, keyBytes, randomBytes, sha256, utf8 } from "./crypto.js";
+import { b64u, constantTimeEqual, fromB64u, hex, hmacSha256, keyBytes, randomBytes, sha256, utf8 } from "./crypto.js";
 import { fail, LoginBillingError } from "./errors.js";
 import { subjectFromGoogleCode, type GoogleCodeConfig } from "./googlecode.js";
 import { IdTokens } from "./idtoken.js";
@@ -16,6 +16,16 @@ export type Receipt = { store: "apple"; transactionId: string } | { store: "goog
 export type ReceiptResult = { result: "attached" | "ended" | "other_account" | "invalid" | "store_unreachable" };
 export type Entitlement = { productId: string; kind: "subscription" | "one_time"; store: Store | "exempt"; expiresAt?: string };
 export type Credited = { purchaseId: string; productId: string; quantity: number };
+
+/** The paths the server part limits per caller (1.21): anonymous, and either writing to storage or answering about an account. */
+export type LimitedPath = "signin/nonce" | "handoff/start" | "websignin/start" | "prove/take" | "ticket/check";
+const LIMITS: Record<LimitedPath, { limit: number; windowSeconds: number }> = {
+  "signin/nonce": { limit: 30, windowSeconds: 60 },
+  "handoff/start": { limit: 10, windowSeconds: 60 },
+  "websignin/start": { limit: 10, windowSeconds: 60 },
+  "prove/take": { limit: 30, windowSeconds: 60 },
+  "ticket/check": { limit: 60, windowSeconds: 60 },
+};
 
 export type LoginBillingConfig = {
   /** Accepted id-token audiences: Apple bundle ids, Google client ids. googleCode turns on the Google id-only route (off when absent). */
@@ -40,6 +50,8 @@ export type LoginBillingConfig = {
   resultCodeSeconds?: number;
   proofCodeSeconds?: number;
   ticketDays?: number;
+  /** 1.21: requests per caller and window on the anonymous paths, counted in storage (Storage.hit). Defaults: see LIMITS. */
+  limits?: Partial<Record<LimitedPath, { limit: number; windowSeconds: number }>>;
   storage: Storage;
   /** Consumables only. Must be safe to call twice with the same purchaseId. */
   credit?: (k: string, item: Credited) => Promise<void>;
@@ -333,11 +345,15 @@ export function createLoginBilling(config: LoginBillingConfig) {
     return tokens.subject(input.provider, input.idToken, audiences, input.nonce);
   }
 
-  /** The pass the device kept until this sign-in: refused now. One that cannot be refused (unreadable, expired, storage full) never fails the sign-in. */
-  async function refuseReplaced(token: unknown) {
+  /**
+   * The pass the device kept until this sign-in: refused now. One that cannot be refused (unreadable, expired, storage full) never fails the sign-in.
+   * [sameK] (the web way, 1.21): only a pass of that account is refused.
+   */
+  async function refuseReplaced(token: unknown, sameK?: string) {
     if (typeof token !== "string" || token.length > 8192) return;
     try {
       const body = await codec.open(token);
+      if (sameK !== undefined && body.k !== sameK) return;
       await config.storage.put("refused:" + body.pid, "1", lifetimeMs);
       passEnded({ k: body.k, passId: body.pid });
     } catch { /* nothing to refuse, or no room: the sign-in stands */ }
@@ -414,7 +430,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
   }
 
   /** 1.20 web sign-in, step 5: the record is taken before any comparison, so every attempt spends it. */
-  async function webSignInTake(input: { loginId?: unknown; secret?: unknown; resultCode?: unknown }) {
+  async function webSignInTake(input: { loginId?: unknown; secret?: unknown; resultCode?: unknown; replaces?: unknown }) {
     if (typeof input?.loginId !== "string" || !ID22.test(input.loginId)) return fail("login_gone");
     const raw = await config.storage.take("weblogin:" + input.loginId);
     const rec = raw ? (JSON.parse(raw) as WebLogin) : undefined;
@@ -424,11 +440,23 @@ export function createLoginBilling(config: LoginBillingConfig) {
     if (!secretOk || !codeOk) return fail("login_gone");
     // The 1.16 rule in the web way: a device that holds an account stops that account only; nothing is written for another one.
     if (rec.hk && rec.hk !== rec.k) return fail("account_mismatch");
+    // The pass this device kept until now, as signIn does (SEC-061; 1.20, Mint's ruling): refused in this step, never failing the take.
+    await refuseReplaced(input.replaces, rec.k);
     const { entitlements } = await evaluate(rec.k, []);
     const { pid, iat } = await newLogin(rec.k, rec.so === true);
     const pass = await issue({ k: rec.k, kind: "signed", refs: [], pid, label: "", iat });
     noteK(rec.k, entitlements);
     return { pass, k: rec.k, entitlements };
+  }
+
+  /**
+   * 1.21 per-caller limit: true when [caller] may make one more request on [path]. The caller (an address, from the handler) is never stored
+   * as it is: the key is an HMAC under kKey, so no IP address is ever written.
+   */
+  async function allow(path: LimitedPath, caller: string): Promise<boolean> {
+    const l = { ...LIMITS[path], ...config.limits?.[path] };
+    const tag = b64u((await hmacSha256(kKey, utf8("hit:" + path + ":" + caller))).slice(0, 16));
+    return config.storage.hit("hit:" + tag, l.limit, l.windowSeconds * 1000);
   }
 
   /** An exact origin: scheme://host[:port], lowercase host, default port dropped, no path (1.20). */
@@ -668,6 +696,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
   }
 
   return {
+    allow,
     webSignInStart,
     webSignInCallback,
     webSignInTake,

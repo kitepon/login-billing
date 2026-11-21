@@ -47,6 +47,9 @@ try {
   const proof = await (await post("prove/start", { audience: "https://home.example", nonce: "smoke-nonce" }, { authorization: "Bearer " + p3 })).json();
   assert.equal((await post("prove/take", { code: proof.code, audience: "https://home.example", nonce: "smoke-nonce" })).status, 200);
   assert.equal((await post("prove/take", { code: proof.code, audience: "https://home.example", nonce: "smoke-nonce" })).status, 410);
+  // 1.21: the per-caller limit is counted in the storage object, so parallel requests over isolates are all counted (prove/take: 30 a minute).
+  const burst = await Promise.all(Array.from({ length: 120 }, () => post("prove/take", { code: "AAAAAAAAAAAAAAAAAAAAAA", audience: "https://home.example", nonce: "smoke-nonce" }, { "cf-connecting-ip": "203.0.113.9" })));
+  assert.equal(burst.filter((r) => r.status === 429).length, 90, "exactly the requests over the limit are refused");
   // The nonce budget (40 in this worker) fills: rate_limited for nonces only; a handoff slot can still be made.
   let status = 200;
   for (let i = 0; i < 45 && status === 200; i++) status = (await post("signin/nonce", {})).status;

@@ -22,7 +22,7 @@ type ObjectState = { storage: ObjectStorage };
 type Item = { v: string; u: number };
 
 /** Records per kind (the key's prefix before ":"). Kinds not listed (refused, notbefore) have no budget. */
-export const DEFAULT_BUDGETS: Readonly<Record<string, number>> = { nonce: 20_000, slot: 20_000, code: 20_000, weblogin: 20_000, wstate: 20_000, proof: 20_000 };
+export const DEFAULT_BUDGETS: Readonly<Record<string, number>> = { nonce: 20_000, slot: 20_000, code: 20_000, weblogin: 20_000, wstate: 20_000, proof: 20_000, hit: 50_000 };
 const SWEEP_MS = 10 * 60_000;
 const COUNT = "#n:";
 const RECORD = "r:";
@@ -81,6 +81,21 @@ export class LoginBillingStorageObject {
     return value;
   }
 
+  /** The per-caller limit, counted inside the object (1.21). A full "hit" kind answers true: the limit is lost, never the service. */
+  async hit(key: string, limit: number, windowMs: number) {
+    const item = await this.state.storage.get<Item>(RECORD + key);
+    const t = this.now();
+    const live = item && item.u > t;
+    const n = live ? Number(item.v) + 1 : 1;
+    try {
+      await this.put(key, String(n), live ? item.u - t : windowMs);
+    } catch (e) {
+      if (e instanceof StorageFull) return true;
+      throw e;
+    }
+    return n <= limit;
+  }
+
   /** Removes expired records in batches and comes back while any record is left. */
   async alarm() {
     const t = this.now();
@@ -108,6 +123,9 @@ export class LoginBillingStorageObject {
       switch (op.op) {
         case "get": return Response.json({ value: (await this.get(op.key)) ?? null });
         case "take": return Response.json({ value: (await this.take(op.key)) ?? null });
+        case "hit":
+          if (typeof op.value !== "number" || typeof op.ttlMs !== "number") return new Response(null, { status: 400 });
+          return Response.json({ value: (await this.hit(op.key, op.value, op.ttlMs)) ? "ok" : null });
         case "delete": await this.delete(op.key); return Response.json({});
         case "put":
           if (typeof op.value !== "string" || typeof op.ttlMs !== "number") return new Response(null, { status: 400 });
@@ -139,5 +157,6 @@ export function durableObjectStorage(namespace: Namespace, name = "login-billing
     put: async (key, value, ttlMs) => { await call({ op: "put", key, value, ttlMs }); },
     delete: async (key) => { await call({ op: "delete", key }); },
     take: (key) => call({ op: "take", key }),
+    hit: async (key, limit, windowMs) => (await call({ op: "hit", key, value: limit, ttlMs: windowMs })) === "ok",
   };
 }

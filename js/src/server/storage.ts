@@ -11,6 +11,11 @@ export interface Storage {
    * A get followed by a delete let both pass across Durable Object calls (BellTeam's Worker on 0.7.2).
    */
   take(key: string): Promise<string | undefined>;
+  /**
+   * Counts one request of [key] in a fixed window of [windowMs] and answers whether it is within [limit] (contract 1.21: the per-caller limit
+   * is counted where every isolate sees it). A storage that cannot hold one more counter answers true: the limit is lost, never the service.
+   */
+  hit(key: string, limit: number, windowMs: number): Promise<boolean>;
 }
 
 /** Thrown by a Storage that cannot take more entries; the handler answers rate_limited. */
@@ -45,6 +50,19 @@ export class MemoryStorage implements Storage {
   }
 
   async delete(key: string) { this.items.delete(key); }
+
+  async hit(key: string, limit: number, windowMs: number) {
+    const t = this.now();
+    const item = this.items.get(key);
+    const n = item && item.until > t ? Number(item.value) + 1 : 1;
+    try {
+      await this.put(key, String(n), item && item.until > t ? item.until - t : windowMs);
+    } catch (e) {
+      if (e instanceof StorageFull) return true;
+      throw e;
+    }
+    return n <= limit;
+  }
 
   // No await between the read and the delete: that is what makes it one call.
   async take(key: string) {

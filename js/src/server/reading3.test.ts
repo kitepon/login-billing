@@ -421,3 +421,52 @@ test("1.20 never-log: a provider's unasked e-mail and name, and the subject, app
     Object.assign(console, saved);
   }
 });
+
+test("1.20 (0.10.1): POST check answers the public face; websignin/take refuses the replaced pass in the same step", async () => {
+  const lb = make(webConfig());
+  const h = createHandler(lb, { prefix: "/auth/v1" });
+  const phone = await paidPhone(lb);
+  const res = await h.handle(new Request(ORIGIN + "/auth/v1/check", { method: "POST", body: "{}", headers: { authorization: "Bearer " + phone.pass } }));
+  const body = (await res!.json()) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(body).sort(), ["entitlements", "k", "kind", "passId"]);
+  assert.equal(body.kind, "store");
+  assert.equal((await h.handle(new Request(ORIGIN + "/auth/v1/check", { method: "POST", body: "{}" })))!.status, 401);
+  // A web sign-in over a kept pass: that pass dies with the take.
+  const first = await signedDevice(lb);
+  const w = await webUpTo(lb, "apple");
+  await lb.webSignInTake({ loginId: w.started.loginId, secret: SECRET, resultCode: resultOf(w.cb), replaces: first.pass });
+  await assert.rejects(lb.check(first.pass), code("pass_refused"));
+  // Only a pass of the same account is refused (1.21): another account's pass lives on.
+  const other = await signedDevice(lb, "someone-else");
+  const w3 = await webUpTo(lb, "apple");
+  await lb.webSignInTake({ loginId: w3.started.loginId, secret: SECRET, resultCode: resultOf(w3.cb), replaces: other.pass });
+  assert.ok(await lb.check(other.pass));
+  // A replaces that cannot be read never fails the take.
+  const w2 = await webUpTo(lb, "apple");
+  assert.ok(await lb.webSignInTake({ loginId: w2.started.loginId, secret: SECRET, resultCode: resultOf(w2.cb), replaces: "not-a-pass" }));
+});
+
+test("1.21 per-caller limit: counted in storage; of 20 parallel hits with limit 5 exactly 5 pass; the window resets", async () => {
+  const results = await Promise.all(Array.from({ length: 20 }, () => storage.hit("hit:x", 5, 60_000)));
+  assert.equal(results.filter(Boolean).length, 5);
+  clock += 60_001;
+  assert.equal(await storage.hit("hit:x", 5, 60_000), true);
+});
+
+test("1.21 handler: an anonymous limited path answers 429 past the caller's limit; other callers, no address and a signed start are not limited; no address is stored", async () => {
+  const lb = make({ ...webConfig(), limits: { "websignin/start": { limit: 3, windowSeconds: 60 } } });
+  const h = createHandler(lb, { prefix: "/auth/v1" });
+  const start = async (ip?: string) => (await h.handle(new Request(ORIGIN + "/auth/v1/websignin/start", { method: "POST", body: JSON.stringify({ provider: "google", return: LOOPBACK, secretHash: await sha(SECRET) }), headers: ip ? { "cf-connecting-ip": ip } : {} })))!.status;
+  const statuses = [];
+  for (let i = 0; i < 4; i++) statuses.push(await start("203.0.113.7"));
+  assert.deepEqual(statuses, [200, 200, 200, 429]);
+  assert.equal(await start("203.0.113.8"), 200);
+  assert.equal(await start(), 200);
+  const pc = await signedDevice(lb);
+  const custom = createHandler(lb, { prefix: "/auth/v1", caller: () => "203.0.113.7" });
+  const res = await custom.handle(new Request(ORIGIN + "/auth/v1/handoff/start", { method: "POST", body: JSON.stringify({ deviceLabel: "PC" }), headers: { authorization: "Bearer " + pc.pass } }));
+  assert.equal(res!.status, 200, "a signed device's own start is not anonymous");
+  const keys = [...(storage as unknown as { items: Map<string, unknown> }).items.keys()];
+  assert.ok(keys.some((k) => k.startsWith("hit:")));
+  assert.ok(!keys.some((k) => k.includes("203.0.113")), "the address is never written");
+});

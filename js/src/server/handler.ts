@@ -5,6 +5,11 @@ import { StorageFull } from "./storage.js";
 export type HandlerOptions = {
   /** Where the product mounts the wire paths, e.g. "/auth/v1". */
   prefix: string;
+  /**
+   * 1.21: the caller's address for the per-caller limit on the anonymous paths. Default: CF-Connecting-IP (set by Cloudflare).
+   * Behind your own proxy, give the address it vouches for. No address: no per-caller limit for that request. Never stored as it is.
+   */
+  caller?: (request: Request) => string | undefined;
   cookie?: { name?: string; path?: string; secure?: boolean };
   /** Origins allowed to use the browser cookie (exact match, e.g. "https://app.example"). */
   origins?: string[];
@@ -21,6 +26,9 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
   const cookiePath = options.cookie?.path ?? "/";
   const secure = options.cookie?.secure ?? true;
   const origins = new Set(options.origins ?? []);
+  // 1.21: who is calling, for the per-caller limit. Cloudflare sets CF-Connecting-IP itself; elsewhere the product says where the address is.
+  const callerOf = options.caller ?? ((request: Request) => request.headers.get("cf-connecting-ip") ?? undefined);
+  const LIMITED = new Set(["signin/nonce", "handoff/start", "websignin/start", "prove/take", "ticket/check"]);
 
   const cookie = (value: string, maxAge: number) =>
     cookieName + "=" + value + "; Path=" + cookiePath + "; Max-Age=" + maxAge + "; HttpOnly" + (secure ? "; Secure" : "") + "; SameSite=Strict";
@@ -103,6 +111,14 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
         const headers = new Headers();
         passHeaders(headers, c.carrier, renewedPass);
         return json(200, r, headers);
+      }
+      case "check": {
+        // 1.20: the public face of the pass for client parts (contract 1.18): k, kind, passId, entitlements; a renewal rides in the header.
+        const c = carried(request);
+        const r = await lb.check(c.token);
+        const headers = new Headers();
+        passHeaders(headers, c.carrier, r.renewedPass);
+        return json(200, { k: r.k, kind: r.kind, passId: r.passId, entitlements: r.entitlements }, headers);
       }
       case "prove/take":
         return json(200, await lb.proveTake((await readBody(request)) as never));
@@ -193,7 +209,13 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
       if (request.method === "GET" && rest === "websignin/callback") return callback(new URL(request.url).searchParams);
       if (request.method !== "POST") return undefined;
       try {
-        return await route(path.slice(prefix.length + 1), request);
+        if (LIMITED.has(rest)) {
+          const caller = callerOf(request);
+          // handoff/start with a pass is a signed device's own call, not an anonymous one.
+          const anonymous = rest !== "handoff/start" || !request.headers.get("authorization");
+          if (caller && anonymous && !(await lb.allow(rest as never, caller))) return errorResponse("rate_limited");
+        }
+        return await route(rest, request);
       } catch (error) {
         if (error instanceof LoginBillingError) return errorResponse(error.code, request);
         if (error instanceof StorageFull) return errorResponse("rate_limited");

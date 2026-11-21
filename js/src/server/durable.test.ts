@@ -72,3 +72,12 @@ test("durable storage: durableObjectStorage speaks to the object by fetch; a ful
   await s.delete("nonce:b");
   await s.put("nonce:d", "v", 60_000);
 });
+
+test("durable storage 1.21: hit counts inside the object; a full hit kind lets the request through", async () => {
+  class Tiny extends Small { budgets = { ...DEFAULT_BUDGETS, nonce: 2, hit: 1 }; }
+  const o = new Tiny(fakeState());
+  const ns = { idFromName: (n: string) => n, get: () => ({ fetch: (r: Request) => o.fetch(r) }) };
+  const s = durableObjectStorage(ns);
+  assert.deepEqual([await s.hit("hit:a", 2, 60_000), await s.hit("hit:a", 2, 60_000), await s.hit("hit:a", 2, 60_000)], [true, true, false]);
+  assert.equal(await s.hit("hit:b", 1, 60_000), true, "no room for another counter: the limit is lost, never the service");
+});
