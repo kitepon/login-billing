@@ -82,7 +82,7 @@ private struct ErrorBody: Decodable { let error: String }
 private struct Empty: Encodable {}
 
 /// The pass goes to the base origin only: a redirect is never followed.
-private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
     }

@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Kitepon.LoginBilling</RootNamespace>
     <PackageId>Kitepon.LoginBilling.Android</PackageId>
-    <Version>0.15.0</Version>
+    <Version>0.16.0</Version>
     <Authors>kitepon</Authors>
     <Description>login-billing for .NET Android: Google sign-in, the pass, Play purchases and receipts through the library's Kotlin android part.</Description>
     <LibVersion>$(Version)</LibVersion>
@@ -21,6 +21,10 @@
     <AndroidLibrary Include="../../core/build/libs/core-$(LibVersion).jar" Bind="false" />
     <!-- No NuGet binding of billing-ktx past 7.1.1: the Maven artifact itself, unbound; billing itself comes from Xamarin.Android.Google.BillingClient. -->
     <AndroidMavenLibrary Include="com.android.billingclient:billing-ktx" Version="9.1.0" Repository="Google" Bind="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- One file with the desktop part: the home calls (docs/function-diagram.md "Home calls of the client parts"). -->
+    <Compile Include="../../../desktop/HomeConnection.cs" Link="HomeConnection.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Xamarin.AndroidX.Credentials" Version="1.6.0.1" />

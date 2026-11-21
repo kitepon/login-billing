@@ -108,6 +108,89 @@ foreach (var provider in new[] { "google", "apple" })
     finally { Directory.Delete(dir, true); }
 }
 
+// 7. The home calls against the real home part (tests/server.mjs: createHomePart mounted at /home/v1, the operator asked in-process, its own clock).
+{
+    var home = root + "/home/v1";
+    var d = new DesktopLoginBilling(api, new MemoryPassStore());
+    await d.SignInWebAsync("apple", Browser("person-d"));
+    var store = new MemoryHomeStore();
+    var at = DateTimeOffset.UtcNow;
+    var conn = new HomeConnection(store, d.ProveStartAsync, TimeSpan.FromDays(7), () => at);
+
+    var first = await conn.ConnectHomeAsync(home, "desktop", setupCode: JsonNode.Parse(await plain.GetStringAsync(root + "/test/home/setup"))!["code"]!.GetValue<string>(), ticketFor: "desk-ticket-1");
+    Check(first.SessionId.Length > 0 && first.State == "none" && first.ToString() == "HomeSession(none)", "first binding with the setup code: a session, nothing entitled");
+    var kept = JsonNode.Parse(store.Record!)!;
+    Check(kept["ticketFor"]!.GetValue<string>() == "desk-ticket-1" && kept["base"]!.GetValue<string>() == home, "the record holds the product's ticketFor and the base");
+    Check(conn.HomeHeader(home + "/sessions") == "Bearer " + kept["token"]!.GetValue<string>(), "the token goes to the home origin");
+    Check(conn.HomeHeader("https://evil.example/home/v1") is null && conn.HomeHeader(home.Replace("http://", "https://")) is null, "no token for another origin or scheme");
+    Check((await plain.SendAsync(Req(HttpMethod.Get, home + "/sessions", conn.HomeHeader(home)))).StatusCode == HttpStatusCode.OK, "the home part knows the token");
+
+    Check(await conn.ReproveIfDueAsync() is null, "not due right after the proof");
+    at += TimeSpan.FromDays(7);
+    var again = await conn.ReproveIfDueAsync() ?? throw new Exception("a reprove was due");
+    Check(again.SessionId == first.SessionId, "a real reprove of the same session");
+    Check(await conn.ReproveIfDueAsync() is null, "proved now: not due");
+    var changed = await conn.ReproveIfDueAsync("desk-ticket-2") ?? throw new Exception("a new ticketFor is due");
+    Check(JsonNode.Parse(store.Record!)!["ticketFor"]!.GetValue<string>() == "desk-ticket-2" && changed.SessionId == first.SessionId, "a new ticketFor reproves and is kept");
+    Check((await Fails(() => conn.ReproveIfDueAsync(new string('x', 65)))).Code == "bad_request", "an over-long ticketFor is refused");
+
+    // A second connect without ticketFor: the kept session is ended first, a random value is kept.
+    var oldToken = JsonNode.Parse(store.Record!)!["token"]!.GetValue<string>();
+    var second = await conn.ConnectHomeAsync(home, "desktop");
+    var tv = JsonNode.Parse(store.Record!)!["ticketFor"]!.GetValue<string>();
+    Check(Regex.IsMatch(tv, "^[A-Za-z0-9_-]{22}$") && second.SessionId != first.SessionId, "a random ticketFor kept for a new session");
+    Check((await plain.SendAsync(Req(HttpMethod.Get, home + "/sessions", "Bearer " + oldToken))).StatusCode == HttpStatusCode.Unauthorized, "the earlier session was ended at the home server");
+
+    // EndHomeSession with a live session deletes it at the server and in the store.
+    var liveToken = JsonNode.Parse(store.Record!)!["token"]!.GetValue<string>();
+    await conn.EndHomeSessionAsync();
+    Check(store.Record is null && conn.HomeHeader(home) is null, "end: the record is gone");
+    Check((await plain.SendAsync(Req(HttpMethod.Get, home + "/sessions", "Bearer " + liveToken))).StatusCode == HttpStatusCode.Unauthorized, "end: the home server forgot the session");
+    await conn.EndHomeSessionAsync();
+
+    // The person's pass ends; the home part notices at its next ticket check (the sweep, 11 minutes later by its own clock): 401, the record goes.
+    await conn.ConnectHomeAsync(home, "desktop");
+    var viaFacade = d.HomeConnection(new MemoryHomeStore());
+    Check(await viaFacade.ReproveIfDueAsync() is null, "the facade's connection starts empty");
+    await d.SignOutAsync();
+    await plain.GetStringAsync(root + "/test/home/advance?ms=" + 11 * 60_000);
+    var swept = await plain.GetStringAsync(root + "/test/home/sweep");
+    Check(swept.Contains("session.ended"), "the sweep ended the session of the ended pass: " + swept);
+    var gone = await Fails(() => conn.EndHomeSessionAsync());
+    Check(gone.Status == 401 && gone.Code == "UNAUTHORIZED" && store.Record is null, "a definite 401 deletes the record");
+}
+
+// 8. What keeps the record: 503, 429, unreachable, a redirect; what deletes it: 404 at the end. Transport faked, the record kept by the product's store.
+{
+    const string Rec = "{\"base\":\"http://192.0.2.1:4180/home/v1\",\"token\":\"SECRET-TOKEN\",\"sessionId\":\"sid\",\"ticketFor\":\"t\",\"provedAt\":0}";
+    async Task<(LoginBillingException E, bool Kept)> End(HttpResponseMessage? answer)
+    {
+        var store = new MemoryHomeStore { Record = Rec };
+        var c = new HomeConnection(store, (_, _, _, _) => Task.FromResult("code"), transport: new FakeTransport(answer));
+        var e = await Fails(() => c.EndHomeSessionAsync());
+        return (e, store.Record is not null);
+    }
+    var r503 = await End(Reply(503, "{\"error\":\"SESSION_STORE_UNAVAILABLE\"}"));
+    Check(r503.E.Code == "SESSION_STORE_UNAVAILABLE" && r503.E.Status == 503 && r503.Kept, "503 keeps the record and says why");
+    var r429 = await End(Reply(429, "{\"error\":\"LOGIN_RATE_LIMITED\"}"));
+    Check(r429.E.Code == "LOGIN_RATE_LIMITED" && r429.Kept, "429 keeps the record");
+    var r500 = await End(Reply(500, "<html>"));
+    Check(r500.E.Code == "internal" && r500.Kept, "an answer without a code is internal and keeps the record");
+    var rr = await End(Reply(302, ""));
+    Check(rr.E.Code == "bad_response" && rr.Kept, "a redirect is bad_response and keeps the record");
+    var ru = await End(null);
+    Check(ru.E.Code == "unreachable" && ru.Kept && !ru.E.ToString().Contains("SECRET-TOKEN"), "an unreachable server keeps the record; the token is in no error");
+    var big = await End(Reply(200, new string('x', 70_000)));
+    Check(big.E.Code == "response_too_large" && big.Kept, "an answer over 64 KB is response_too_large");
+    var s404 = new MemoryHomeStore { Record = Rec };
+    await new HomeConnection(s404, (_, _, _, _) => Task.FromResult("code"), transport: new FakeTransport(Reply(404, "{\"error\":\"SESSION_NOT_FOUND\"}"))).EndHomeSessionAsync();
+    Check(s404.Record is null, "404 at the end deletes the record");
+    var bad = new HomeConnection(new MemoryHomeStore(), (_, _, _, _) => Task.FromResult("code"), transport: new FakeTransport(null));
+    Check((await Fails(() => bad.ConnectHomeAsync("ftp://home.example", "desktop"))).Code == "bad_request", "a base that is not http(s) is refused before any request");
+    Check(HomeConnection.AudienceOf("https://Home.Example:8443/home/v1") == "https://home.example:8443" && HomeConnection.AudienceOf("https://home.example:443/x") == "https://home.example"
+        && HomeConnection.AudienceOf("http://192.168.1.5:4180/") == "http://192.168.1.5:4180" && HomeConnection.AudienceOf("ftp://x") is null, "the audience is scheme://host[:port]");
+}
+
 Console.WriteLine("desktop checks: all passed");
 return 0;
 
@@ -117,10 +200,34 @@ static async Task<LoginBillingException> Fails(Func<Task> f)
     throw new Exception("expected LoginBillingException");
 }
 
+static HttpRequestMessage Req(HttpMethod m, string url, string? bearer)
+{
+    var r = new HttpRequestMessage(m, url);
+    if (bearer is not null) r.Headers.TryAddWithoutValidation("Authorization", bearer);
+    return r;
+}
+
+static HttpResponseMessage Reply(int status, string body) => new((HttpStatusCode)status) { Content = new StringContent(body) };
+
 static string? Header(HttpResponseMessage r, string name) => r.Headers.TryGetValues(name, out var v) ? v.FirstOrDefault() : null;
 
 static void Check(bool ok, string what)
 {
     if (!ok) { Console.Error.WriteLine("FAILED: " + what); Environment.Exit(1); }
     Console.WriteLine("ok: " + what);
+}
+
+sealed class MemoryHomeStore : IHomeStore
+{
+    public string? Record { get; set; }
+    public string? Read() => Record;
+    public void Write(string record) => Record = record;
+    public void Delete() => Record = null;
+}
+
+// Answers every request with one prepared response; null: the connection fails.
+sealed class FakeTransport(HttpResponseMessage? answer) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        answer is null ? throw new HttpRequestException("connection refused") : Task.FromResult(answer);
 }

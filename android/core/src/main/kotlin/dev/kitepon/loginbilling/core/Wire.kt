@@ -77,7 +77,8 @@ internal fun originOf(url: String): String? {
 /** Only a lower-case code word is passed on; any other body text is dropped. */
 internal fun errorCodeOf(body: String): String {
     val code = try { wireJson.parseToJsonElement(body).let { (it as? JsonObject)?.get("error")?.jsonPrimitive?.contentOrNull } } catch (_: IllegalArgumentException) { null }
-    return if (code != null && Regex("[a-z_]{1,32}").matches(code)) code else "internal"
+    // Home wire codes are UPPER_CASE (docs/home-wire-v1.md).
+    return if (code != null && Regex("[A-Za-z_]{1,32}").matches(code)) code else "internal"
 }
 
 private fun InputStream.readCapped(): String {
@@ -95,12 +96,13 @@ private fun InputStream.readCapped(): String {
 /**
  * One POST JSON call per wire path under [baseUrl] (for example "https://app.example/auth/v1").
  * [baseUrl] must be https (http only for localhost, 127.0.0.1 and [::1]), else bad_request. The pass goes only to the base origin.
+ * [plainHttp]: http to any host too, for a user's own home server inside a home network (selfhosted-form.md section 7, a stated limit).
  */
-class WireClient(baseUrl: String, private val timeoutMs: Int = 15_000) {
+class WireClient(baseUrl: String, private val timeoutMs: Int = 15_000, plainHttp: Boolean = false) {
     private val base = baseUrl.trimEnd('/')
     private val baseOrigin = originOf(base)?.takeIf {
         val u = URI(base)
-        u.scheme.lowercase() == "https" || u.host.lowercase() in LOCAL_HOSTS
+        u.scheme.lowercase() == "https" || u.host.lowercase() in LOCAL_HOSTS || (plainHttp && u.scheme.lowercase() == "http")
     } ?: throw LoginBillingException("bad_request")
 
     class Reply<T>(val value: T, val renewedPass: String?)
