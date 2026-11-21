@@ -28,7 +28,8 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
   const origins = new Set(options.origins ?? []);
   // 1.21: who is calling, for the per-caller limit. Cloudflare sets CF-Connecting-IP itself; elsewhere the product says where the address is.
   const callerOf = options.caller ?? ((request: Request) => request.headers.get("cf-connecting-ip") ?? undefined);
-  const LIMITED = new Set(["signin/nonce", "handoff/start", "websignin/start", "prove/take", "ticket/check"]);
+  // handoff/start is limited inside handoffStart (1.22, F1): only the route knows whether it opened a valid pass from the request.
+  const LIMITED = new Set(["signin/nonce", "websignin/start", "prove/take", "ticket/check"]);
 
   const cookie = (value: string, maxAge: number) =>
     cookieName + "=" + value + "; Path=" + cookiePath + "; Max-Age=" + maxAge + "; HttpOnly" + (secure ? "; Secure" : "") + "; SameSite=Strict";
@@ -139,7 +140,7 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
         return json(200, r);
       }
       case "handoff/start":
-        return json(200, await lb.handoffStart((await readBody(request)) as never, bearer(request)));
+        return json(200, await lb.handoffStart((await readBody(request)) as never, bearer(request), callerOf(request)));
       case "handoff/approve": {
         const c = carried(request);
         const { renewedPass, ...r } = await lb.handoffApprove(c.token, (await readBody(request)) as never);
@@ -211,9 +212,7 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
       try {
         if (LIMITED.has(rest)) {
           const caller = callerOf(request);
-          // handoff/start with a pass is a signed device's own call, not an anonymous one.
-          const anonymous = rest !== "handoff/start" || !request.headers.get("authorization");
-          if (caller && anonymous && !(await lb.allow(rest as never, caller))) return errorResponse("rate_limited");
+          if (caller && !(await lb.allow(rest as never, caller))) return errorResponse("rate_limited");
         }
         return await route(rest, request);
       } catch (error) {

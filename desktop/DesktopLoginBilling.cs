@@ -50,6 +50,23 @@ public sealed class DesktopLoginBilling
 
     private StoredPass? Kept() { lock (gate) return store.Read(); }
 
+    /// <summary>Contract 1.22: for a sign-in or sign-out the person asked for, an unreadable record is not a reason to refuse; it is replaced or removed.</summary>
+    private StoredPass? KeptOrUnreadable(out bool unreadable)
+    {
+        unreadable = false;
+        try { return Kept(); }
+        catch (LoginBillingException e) when (e.Code == "pass_store_unavailable") { unreadable = true; return null; }
+    }
+
+    /// <summary>Contract 1.22: the provider address is opened only when it is https, without user info, on the default port and on the provider's own host.</summary>
+    internal static Uri ProviderAddress(string provider, string? address)
+    {
+        var host = provider switch { "google" => "accounts.google.com", "apple" => "appleid.apple.com", _ => null };
+        if (host is null || !Uri.TryCreate(address, UriKind.Absolute, out var u) || u.Scheme != "https" || u.UserInfo.Length > 0 || !u.IsDefaultPort || u.Host != host)
+            throw new LoginBillingException("signin_failed");
+        return u;
+    }
+
     public bool SignedIn => Kept() is not null;
 
     public PassKind PassKind => Kept()?.Kind switch { null => PassKind.None, "signed" => PassKind.Signed, "store" => PassKind.Store, _ => PassKind.Handoff };
@@ -112,7 +129,9 @@ public sealed class DesktopLoginBilling
         var raw = RandomNumberGenerator.GetBytes(32);
         var secret = B64u(raw);
         CryptographicOperations.ZeroMemory(raw);
-        var kept = Kept();
+        // An unreadable record counts as no kept pass for a plain sign-in (it is written over); a stopOthers sign-in needs the kept account first.
+        var kept = KeptOrUnreadable(out var unreadable);
+        if (stopOthers && unreadable) throw new LoginBillingException("pass_store_unavailable");
         using var ret = new LoopbackReturn();
         var start = new JsonObject { ["provider"] = provider, ["return"] = ret.Address, ["secretHash"] = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(secret))) };
         if (stopOthers)
@@ -121,8 +140,9 @@ public sealed class DesktopLoginBilling
             if (kept?.K is { } k) start["heldK"] = k;
         }
         var (started, _) = await wire.Post("websignin/start", start, null, ct).ConfigureAwait(false);
+        var providerUrl = ProviderAddress(provider, started["providerUrl"]?.GetValue<string>());
         var waiting = ret.AwaitAsync(ReturnTimeout, ct);
-        await (openBrowser ?? OpenSystemBrowser)(new Uri(started["providerUrl"]!.GetValue<string>())).ConfigureAwait(false);
+        await (openBrowser ?? OpenSystemBrowser)(providerUrl).ConfigureAwait(false);
         var back = await waiting.ConfigureAwait(false) ?? throw new LoginBillingException("return_not_received");
         if (back.TryGetValue("error", out var error))
         {
@@ -168,7 +188,8 @@ public sealed class DesktopLoginBilling
         var kept = Kept();
         var signed = kept?.Kind == "signed";
         if (kept is not null && !signed) throw new LoginBillingException("signed_in");
-        if (signed && ((Entitlements ?? (await CheckAsync(ct).ConfigureAwait(false)).Entitlements).Count > 0)) return null;
+        // The server's answer now, never the run's cache: the contract may have changed on another device.
+        if (signed && (await CheckAsync(ct).ConfigureAwait(false)).Entitlements.Count > 0) return null;
         var body = new JsonObject { ["deviceLabel"] = deviceLabel };
         var a = signed ? await Authed("handoff/start", body, ct).ConfigureAwait(false) : (await wire.Post("handoff/start", body, null, ct).ConfigureAwait(false)).Body;
         var expires = DateTimeOffset.Parse(a["expiresAt"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture);
@@ -257,12 +278,12 @@ public sealed class DesktopLoginBilling
     public DelegatingHandler CreateHttpHandler(HttpMessageHandler? inner = null) =>
         new PassHandler(PassHeader, NoteResponse, inner ?? new SocketsHttpHandler { AllowAutoRedirect = false });
 
-    /// <summary>Removes the pass; a pass the server already refuses is just removed; when the call did not reach the server it stays, so it can be retried.</summary>
+    /// <summary>Removes the pass; a pass the server already refuses is just removed; when the call did not reach the server it stays, so it can be retried. An unreadable record is removed without a server call (contract 1.22).</summary>
     public async Task SignOutAsync(CancellationToken ct = default)
     {
         string? sent;
         long at;
-        lock (gate) { sent = store.Read()?.Pass; at = signIn; }
+        lock (gate) { sent = KeptOrUnreadable(out _)?.Pass; at = signIn; }
         if (sent is not null)
         {
             try { await wire.Post("signout", [], sent, ct).ConfigureAwait(false); }

@@ -19,10 +19,12 @@ export type Entitlement = { productId: string; kind: "subscription" | "one_time"
 export type Credited = { purchaseId: string; productId: string; quantity: number };
 
 /** The paths the server part limits per caller (1.21): anonymous, and either writing to storage or answering about an account. */
-export type LimitedPath = "signin/nonce" | "handoff/start" | "websignin/start" | "prove/take" | "ticket/check";
+export type LimitedPath = "signin/nonce" | "handoff/start" | "handoff/start:signed" | "websignin/start" | "prove/take" | "ticket/check";
 const LIMITS: Record<LimitedPath, { limit: number; windowSeconds: number }> = {
   "signin/nonce": { limit: 30, windowSeconds: 60 },
   "handoff/start": { limit: 10, windowSeconds: 60 },
+  // 1.22 (F1): per pass id, for a start whose signed pass the route opened.
+  "handoff/start:signed": { limit: 10, windowSeconds: 60 },
   "websignin/start": { limit: 10, windowSeconds: 60 },
   "prove/take": { limit: 30, windowSeconds: 60 },
   "ticket/check": { limit: 60, windowSeconds: 60 },
@@ -550,45 +552,52 @@ export function createLoginBilling(config: LoginBillingConfig) {
     return { pass, entitlements, credited, receiptResults };
   }
 
-  const slotKey = (id: string) => "slot:" + id;
-  const codeKey = (code: string) => "code:" + code;
+  // 1.22 (F1): slots of the 1.20 flow (a starter's account in sk) and their codes are budget kinds of their own (sslot, scode).
+  const slotKey = (id: string, signed: boolean) => (signed ? "sslot:" : "slot:") + id;
+  const codeKey = (code: string, signed: boolean) => (signed ? "scode:" : "code:") + code;
+  const codeSlot = async (code: string) => (await config.storage.get(codeKey(code, true))) ?? (await config.storage.get(codeKey(code, false)));
 
   async function readSlot(slotId: unknown): Promise<Slot | undefined> {
     if (typeof slotId !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(slotId)) return undefined;
-    const raw = await config.storage.get(slotKey(slotId));
+    const raw = (await config.storage.get(slotKey(slotId, true))) ?? (await config.storage.get(slotKey(slotId, false)));
     if (!raw) return undefined;
     const slot = JSON.parse(raw) as Slot;
     return slot.until > now() ? slot : undefined;
   }
 
-  const writeSlot = (slotId: string, slot: Slot) => config.storage.put(slotKey(slotId), JSON.stringify(slot), Math.max(1, slot.until - now()));
+  const writeSlot = (slotId: string, slot: Slot) => config.storage.put(slotKey(slotId, !!slot.sk), JSON.stringify(slot), Math.max(1, slot.until - now()));
   async function dropSlot(slotId: string, slot: Slot) {
-    await config.storage.delete(slotKey(slotId));
-    await config.storage.delete(codeKey(slot.code));
+    await config.storage.delete(slotKey(slotId, !!slot.sk));
+    await config.storage.delete(codeKey(slot.code, !!slot.sk));
   }
 
   /**
    * 1.20: with a pass, a signed device starts a handoff for its own account (the slot records K and pass id).
    * Without one: the old flow while oldHandoff is on. A handoff pass never proved its account: not_store_device.
    */
-  async function handoffStart(input: { deviceLabel?: string; payload?: string; tag?: string }, token?: string) {
+  async function handoffStart(input: { deviceLabel?: string; payload?: string; tag?: string }, token?: string, caller?: string) {
     let starter: PassBody | undefined;
-    if (token !== undefined) {
-      starter = await openValid(token);
+    let refused: unknown;
+    if (token !== undefined) starter = await openValid(token).catch((e) => { refused = e; return undefined; });
+    if (!starter) {
+      // 1.22 (F1): anonymous unless a valid pass opened here; a header the route does not read, or a pass that does not open, never lifts the limit.
+      if (caller !== undefined && !(await allow("handoff/start", caller))) fail("rate_limited");
+      if (refused !== undefined) throw refused;
+      if (!oldHandoff) fail("pass_invalid");
+    } else {
       if (starter.kind === "handoff") fail("not_store_device");
       if (starter.kind !== "signed") fail("bad_request");
-    } else if (!oldHandoff) {
-      fail("pass_invalid");
+      if (!(await allow("handoff/start:signed", starter.pid))) fail("rate_limited");
     }
     const sp = bound(input);
     const slotId = b64u(randomBytes(16));
     const takeSecret = b64u(randomBytes(16));
     let code = shortCode();
-    for (let i = 0; i < 5 && (await config.storage.get(codeKey(code))); i++) code = shortCode();
+    for (let i = 0; i < 5 && (await codeSlot(code)); i++) code = shortCode();
     const checkNumber = String(randomBelow(100)).padStart(2, "0");
     const until = now() + handoffMs;
     await writeSlot(slotId, { label: cleanLabel(input?.deviceLabel), check: checkNumber, take: hex(await sha256(utf8(takeSecret))), code, state: "open", tries: 0, until, ...(sp ? { sp } : {}), ...(starter ? { sk: starter.k, spid: starter.pid } : {}) });
-    await config.storage.put(codeKey(code), slotId, handoffMs);
+    await config.storage.put(codeKey(code, !!starter), slotId, handoffMs);
     return { slotId, qrPayload: "lbq1:" + slotId, shortCode: code.slice(0, 4) + "-" + code.slice(4), takeSecret, checkNumber, expiresAt: new Date(until).toISOString() };
   }
 
@@ -607,7 +616,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
     if (slotId === undefined && typeof input?.shortCode === "string") {
       const misses = codeMisses.get(c.pid);
       if (misses && misses.until > now() && misses.n >= MAX_CODE_MISSES) fail("rate_limited");
-      slotId = await config.storage.get(codeKey(normalizeShortCode(input.shortCode)));
+      slotId = await codeSlot(normalizeShortCode(input.shortCode));
       if (!slotId) {
         const m = misses && misses.until > now() ? misses : { n: 0, until: now() + handoffMs };
         m.n++;
@@ -673,10 +682,10 @@ export function createLoginBilling(config: LoginBillingConfig) {
     }
     if (slot.state !== "ready" || (!slot.pass && !slot.refs)) return { status: "pending" };
     if (starter) {
-      const taken = await config.storage.take(slotKey(input.slotId!));
+      const taken = await config.storage.take(slotKey(input.slotId!, true));
       const ready = taken ? (JSON.parse(taken) as Slot) : undefined;
       if (!ready || ready.state !== "ready" || !ready.refs) return fail("slot_gone");
-      await config.storage.delete(codeKey(ready.code));
+      await config.storage.delete(codeKey(ready.code, true));
       const mine = starter.refs;
       const refs = [...mine, ...ready.refs.filter((r) => !mine.some((m) => m.store === r.store && m.id === r.id))];
       // The same login, now with the phone's contracts: same pass id, login start and label (1.20).
@@ -692,10 +701,10 @@ export function createLoginBilling(config: LoginBillingConfig) {
       if (!slot.held) return fail("bad_request"); // the cookie only ever follows the answer that carried the tag
     }
     // The pickup is one use: of two parallel takes exactly one gets the pass (the slot read above may already be gone).
-    const taken = await config.storage.take(slotKey(input.slotId!));
+    const taken = await config.storage.take(slotKey(input.slotId!, false));
     const ready = taken ? (JSON.parse(taken) as Slot) : undefined;
     if (!ready || ready.state !== "ready" || !ready.pass) return fail("slot_gone");
-    await config.storage.delete(codeKey(ready.code));
+    await config.storage.delete(codeKey(ready.code, false));
     return { status: "ready", pass: ready.pass, ...(ready.ap ?? {}) };
   }
 

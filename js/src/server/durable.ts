@@ -22,7 +22,7 @@ type ObjectState = { storage: ObjectStorage };
 type Item = { v: string; u: number };
 
 /** Records per kind (the key's prefix before ":"). Kinds not listed (refused, notbefore) have no budget. */
-export const DEFAULT_BUDGETS: Readonly<Record<string, number>> = { nonce: 20_000, slot: 20_000, code: 20_000, weblogin: 20_000, wstate: 20_000, proof: 20_000, hit: 50_000 };
+export const DEFAULT_BUDGETS: Readonly<Record<string, number>> = { nonce: 20_000, slot: 20_000, code: 20_000, sslot: 20_000, scode: 20_000, weblogin: 20_000, wstate: 20_000, proof: 20_000, hit: 50_000 };
 const SWEEP_MS = 10 * 60_000;
 const COUNT = "#n:";
 const RECORD = "r:";

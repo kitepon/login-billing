@@ -236,3 +236,52 @@ test("home: the part prints nothing (no console call in its code)", async () => 
     assert.ok(!/\bconsole\./.test(readFileSync(new URL(f, dir), "utf8")), f);
   }
 });
+
+test("1.0.2 F3: a nonce asked with a valid session is never held back by the peer cap", async () => {
+  const handle = createHomeHandler(home);
+  const { r } = await bound();
+  const ask = async (headers: Record<string, string>) => (await handle({ method: "POST", path: "login/nonce", headers, body: "{}", peer: "shared-nat" })).status;
+  for (let i = 0; i < 30; i++) await ask({});
+  assert.equal(await ask({}), 429, "a stranger behind the same address is capped");
+  assert.equal(await ask({ authorization: "Bearer " + r.token }), 200, "the owner's session still gets its nonce");
+  assert.equal(await ask({ authorization: "Bearer not-a-session" }), 429);
+});
+
+test("1.0.2 F4: of two parallel first proofs with the right setup code exactly one binds; the other keeps nothing", async () => {
+  const a = await phone(OWNER), b = await phone("intruder-" + owners);
+  const { code: setup } = await home.setupCode();
+  const inA = await proofInput(a.pass, { setupCode: setup }), inB = await proofInput(b.pass, { setupCode: setup });
+  const results = await Promise.allSettled([home.prove(inA, "peer-a"), home.prove(inB, "peer-b")]);
+  assert.equal(results.filter((x) => x.status === "fulfilled").length, 1);
+  assert.ok(results.some((x) => x.status === "rejected" && code("LOGIN_CODE_INVALID")(x.reason)));
+  assert.equal((await home.sessions()).length, 1);
+});
+
+test("1.0.2 F4: a setup code is spent by the first proof that presents it, whatever the operator answers; setup.needed then; a wrong code spends nothing", async () => {
+  const handle = createHomeHandler(home);
+  const p = await phone(OWNER);
+  const { code: setup } = await home.setupCode();
+  await assert.rejects(home.prove(await proofInput(p.pass, { setupCode: "wrong-code" }), "peer-a"), code("LOGIN_CODE_INVALID"));
+  const first = await proofInput(p.pass, { setupCode: setup });
+  operatorDown = true;
+  const down = await handle({ method: "POST", path: "login/prove", headers: {}, body: JSON.stringify(first), peer: "peer-a" });
+  assert.equal(down.status, 503);
+  assert.deepEqual(down.events, [{ type: "setup.needed" }], "the product shows a new code");
+  operatorDown = false;
+  await assert.rejects(home.prove(await proofInput(p.pass, { setupCode: setup }), "peer-a"), code("LOGIN_CODE_INVALID"), "presented once, refused the second time");
+  assert.equal((await home.status()).bound, false);
+  const { code: fresh } = await home.setupCode();
+  assert.ok((await home.prove(await proofInput(p.pass, { setupCode: fresh }), "peer-a")).token);
+});
+
+test("1.0.2: a valid session asking for what it may not do gets 403 FORBIDDEN and keeps its token; the console-code form is checked before the cap", async () => {
+  const handle = createHomeHandler(home);
+  const { r } = await bound();
+  const bearer = { authorization: "Bearer " + r.token };
+  const del = await handle({ method: "DELETE", path: "addresses", headers: bearer, body: JSON.stringify({ address: HOME }) });
+  assert.equal(del.status, 403);
+  assert.equal(JSON.parse(del.body).error, "FORBIDDEN");
+  assert.equal((await handle({ method: "GET", path: "sessions", headers: bearer })).status, 200, "the token is still a session");
+  for (let i = 0; i < 15; i++) await assert.rejects(home.consoleLogin(12345, "peer-c"), code("LOGIN_INPUT_INVALID"));
+  await assert.rejects(home.consoleLogin("well-formed-but-unknown", "peer-c"), code("LOGIN_CODE_INVALID"), "malformed tries were never counted");
+});
