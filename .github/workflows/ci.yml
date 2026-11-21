@@ -5,7 +5,7 @@ on:
   pull_request:
 jobs:
   js:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, factory, linux-workstation]
     strategy:
       matrix:
         node: [22, 24]
@@ -22,7 +22,7 @@ jobs:
       - run: node workerd/smoke.mjs
         if: matrix.node == 24
   kotlin:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, factory, linux-workstation]
     defaults:
       run:
         working-directory: android
@@ -32,4 +32,13 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      # self-hosted runners have no preinstalled Android SDK; keep it inside this job's temp folder
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+        env:
+          ANDROID_SDK_ROOT: ${{ runner.temp }}/android-sdk
       - run: ./gradlew --no-daemon test
+        env:
+          ANDROID_HOME: ${{ runner.temp }}/android-sdk
+          ANDROID_SDK_ROOT: ${{ runner.temp }}/android-sdk
