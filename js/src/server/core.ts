@@ -40,7 +40,22 @@ export type LoginBillingConfig = {
 
 export type Checked = { k: string; kind: PassKind; pid: string; label: string; refs: Ref[]; entitlements: Entitlement[]; renewedPass?: string };
 
-type Slot = { label: string; check: string; take: string; code: string; state: "open" | "seen" | "ready"; seenBy?: string; pass?: string; tries: number; until: number };
+/** sp/st: the starter's payload and tag, ap/at: the approver's (contract 1.17). Stored and handed on, never read. */
+type Bound = { payload: string; tag: string };
+type Slot = { label: string; check: string; take: string; code: string; state: "open" | "seen" | "ready"; seenBy?: string; pass?: string; tries: number; until: number; sp?: Bound; ap?: Bound };
+
+const MAX_PAYLOAD = 1024;
+/** Both or neither; base64url of at most 1024 bytes and of exactly 32 bytes. Only the sizes are looked at. */
+function bound(input: { payload?: unknown; tag?: unknown } | undefined): Bound | undefined {
+  const payload = input?.payload, tag = input?.tag;
+  if (payload === undefined && tag === undefined) return undefined;
+  const ok = (v: unknown, max: number, exact?: number) => {
+    if (typeof v !== "string" || !/^[A-Za-z0-9_-]*$/.test(v) || v.length > Math.ceil((max * 4) / 3)) return false;
+    try { const n = fromB64u(v).length; return exact === undefined ? n <= max : n === exact; } catch { return false; }
+  };
+  if (!ok(payload, MAX_PAYLOAD) || !ok(tag, 32, 32)) return fail("bad_request");
+  return { payload: payload as string, tag: tag as string };
+}
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const MAX_TAKE_TRIES = 5;
@@ -337,14 +352,15 @@ export function createLoginBilling(config: LoginBillingConfig) {
     await config.storage.delete(codeKey(slot.code));
   }
 
-  async function handoffStart(input: { deviceLabel?: string }) {
+  async function handoffStart(input: { deviceLabel?: string; payload?: string; tag?: string }) {
+    const sp = bound(input);
     const slotId = b64u(randomBytes(16));
     const takeSecret = b64u(randomBytes(16));
     let code = shortCode();
     for (let i = 0; i < 5 && (await config.storage.get(codeKey(code))); i++) code = shortCode();
     const checkNumber = String(randomBelow(100)).padStart(2, "0");
     const until = now() + handoffMs;
-    await writeSlot(slotId, { label: cleanLabel(input?.deviceLabel), check: checkNumber, take: hex(await sha256(utf8(takeSecret))), code, state: "open", tries: 0, until });
+    await writeSlot(slotId, { label: cleanLabel(input?.deviceLabel), check: checkNumber, take: hex(await sha256(utf8(takeSecret))), code, state: "open", tries: 0, until, ...(sp ? { sp } : {}) });
     await config.storage.put(codeKey(code), slotId, handoffMs);
     return { slotId, qrPayload: "lbq1:" + slotId, shortCode: code.slice(0, 4) + "-" + code.slice(4), takeSecret, checkNumber, expiresAt: new Date(until).toISOString() };
   }
@@ -375,20 +391,21 @@ export function createLoginBilling(config: LoginBillingConfig) {
     const slot = await readSlot(slotId);
     if (!slot || slot.state === "ready") return fail("slot_gone");
     await writeSlot(slotId!, { ...slot, state: "seen", seenBy: c.pid });
-    return { slotId: slotId!, deviceLabel: slot.label, checkNumber: slot.check, ...(c.renewedPass ? { renewedPass: c.renewedPass } : {}) };
+    return { slotId: slotId!, deviceLabel: slot.label, checkNumber: slot.check, ...(slot.sp ?? {}), ...(c.renewedPass ? { renewedPass: c.renewedPass } : {}) };
   }
 
-  async function handoffConfirm(token: string, input: { slotId?: string }) {
+  async function handoffConfirm(token: string, input: { slotId?: string; payload?: string; tag?: string }) {
+    const ap = bound(input);
     const c = await entitledStoreDevice(token);
     const slot = await readSlot(input?.slotId);
     if (!slot || slot.state !== "seen" || slot.seenBy !== c.pid) return fail("slot_gone");
     const pid = await newPassId(kKey, c.k);
     const pass = await issue({ k: c.k, kind: "handoff", refs: c.refs, pid, label: slot.label, iat: c.iat });
-    await writeSlot(input.slotId!, { ...slot, state: "ready", pass });
+    await writeSlot(input.slotId!, { ...slot, state: "ready", pass, ...(ap ? { ap } : {}) });
     return { issuedPassId: pid, ...(c.renewedPass ? { renewedPass: c.renewedPass } : {}) };
   }
 
-  async function handoffTake(input: { slotId?: string; takeSecret?: string }): Promise<{ status: "pending" } | { status: "ready"; pass: string }> {
+  async function handoffTake(input: { slotId?: string; takeSecret?: string }): Promise<{ status: "pending" } | ({ status: "ready"; pass: string } & Partial<Bound>)> {
     const slot = await readSlot(input?.slotId);
     if (!slot || typeof input.takeSecret !== "string") return fail("slot_gone");
     let secret: Uint8Array;
@@ -402,7 +419,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
     }
     if (slot.state !== "ready" || !slot.pass) return { status: "pending" };
     await dropSlot(input.slotId!, slot);
-    return { status: "ready", pass: slot.pass };
+    return { status: "ready", pass: slot.pass, ...(slot.ap ?? {}) };
   }
 
   async function refuse(token: string, passId: string) {

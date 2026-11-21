@@ -59,12 +59,16 @@ struct ReceiptResult: Decodable, Equatable { let result: String }
 struct NonceAnswer: Decodable { let nonce: String }
 struct SigninAnswer: Decodable { let pass: String; let k: String; let purchaseMark: String; let entitlements: [Entitlement]; let credited: [Credited]; let receiptResults: [ReceiptResult]? }
 struct ReceiptAnswer: Decodable { let pass: String; let entitlements: [Entitlement]; let credited: [Credited]; let receiptResults: [ReceiptResult]? }
-struct ApproveAnswer: Decodable { let slotId: String; let deviceLabel: String; let checkNumber: String }
+/// payload and tag (base64url) are the starter's, present only on a checked handoff (contract 1.17).
+struct ApproveAnswer: Decodable { let slotId: String; let deviceLabel: String; let checkNumber: String; let payload: String?; let tag: String? }
 struct ConfirmAnswer: Decodable { let issuedPassId: String }
 struct OkAnswer: Decodable { let ok: Bool }
 struct StartAnswer: Decodable { let slotId: String; let qrPayload: String; let shortCode: String; let takeSecret: String; let checkNumber: String; let expiresAt: String }
-/// status "pending", or "ready" with the pass (carrier bearer).
-struct TakeAnswer: Decodable { let status: String; let pass: String? }
+/// status "pending", or "ready" with the pass (carrier bearer); payload and tag (base64url) are the approver's on a checked handoff (contract 1.17).
+struct TakeAnswer: Decodable { let status: String; let pass: String?; let payload: String?; let tag: String? }
+/// payload and tag go both or neither; nil fields are left out of the JSON.
+struct StartBody: Encodable { let deviceLabel: String; var payload: String? = nil; var tag: String? = nil }
+struct ConfirmBody: Encodable { let slotId: String; var payload: String? = nil; var tag: String? = nil }
 private struct ErrorBody: Decodable { let error: String }
 private struct Empty: Encodable {}
 
@@ -92,15 +96,21 @@ final class WireClient: Sendable {
     func signinNonce() async throws -> NonceAnswer { try await post("signin/nonce", Empty(), authed: false) }
     func signin(_ body: SigninBody) async throws -> SigninAnswer { try await post("signin", body, authed: false) }
     func receipt(_ receipts: [Receipt]) async throws -> ReceiptAnswer { try await post("receipt", ["receipts": receipts]) }
-    func handoffStart(deviceLabel: String) async throws -> StartAnswer { try await post("handoff/start", ["deviceLabel": deviceLabel], authed: false) }
+    func handoffStart(deviceLabel: String, payload: String? = nil, tag: String? = nil) async throws -> StartAnswer {
+        try await post("handoff/start", StartBody(deviceLabel: deviceLabel, payload: payload, tag: tag), authed: false)
+    }
     func handoffTake(slotId: String, takeSecret: String) async throws -> TakeAnswer {
         try await post("handoff/take", ["slotId": slotId, "takeSecret": takeSecret, "carrier": "bearer"], authed: false)
     }
     func approve(slotId: String) async throws -> ApproveAnswer { try await post("handoff/approve", ["slotId": slotId]) }
     func approve(shortCode: String) async throws -> ApproveAnswer { try await post("handoff/approve", ["shortCode": shortCode]) }
-    func confirm(slotId: String) async throws -> ConfirmAnswer { try await post("handoff/confirm", ["slotId": slotId]) }
+    func confirm(slotId: String, payload: String? = nil, tag: String? = nil) async throws -> ConfirmAnswer {
+        try await post("handoff/confirm", ConfirmBody(slotId: slotId, payload: payload, tag: tag))
+    }
     func refuse(passId: String) async throws { let _: OkAnswer = try await post("refuse", ["passId": passId]) }
     func signout() async throws { let _: OkAnswer = try await post("signout", Empty()) }
+    /// Signs out a pass that is not in the slot (a handoff pass taken but refused by the check); errors are ignored, it ends with its approver's login at the latest.
+    func signout(taken pass: String) async { let _: OkAnswer? = try? await post("signout", Empty(), bearer: pass) }
 
     /// True only for a URL of the base origin (scheme, host, port).
     func isBase(_ url: URL) -> Bool {
@@ -123,12 +133,14 @@ final class WireClient: Sendable {
         return (data, http)
     }
 
-    private func post<B: Encodable, R: Decodable>(_ path: String, _ body: B, authed: Bool = true) async throws -> R {
+    private func post<B: Encodable, R: Decodable>(_ path: String, _ body: B, authed: Bool = true, bearer: String? = nil) async throws -> R {
         var request = URLRequest(url: baseURL.appending(path: path))
         var sent: String?
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if authed {
+        if let bearer {
+            request.setValue("Bearer " + bearer, forHTTPHeaderField: "Authorization")
+        } else if authed {
             guard let pass = passes.current() else { throw LoginBillingError(code: "pass_invalid", status: 401) }
             sent = pass
             request.setValue("Bearer " + pass, forHTTPHeaderField: "Authorization")

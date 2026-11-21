@@ -21,10 +21,10 @@ A pass is "store" (issued by signin; kept through renewal and receipt) or "hando
 | signin/nonce | - | {} | { nonce, expiresAt }: valid 5 minutes, usable once |
 | signin | - | { provider: "apple" or "google", idToken, nonce, receipts?: Receipt[], deviceLabel?, stopOthers?: true, replaces?: pass, heldK?: K } (1.14; heldK 1.16). stopOthers: in this call every pass of the same K whose login started before now is refused and the pass returned starts now; it is the only way to stop all others (SEC-058). heldK (1.16): the account number the device holds, sent by the phone parts with stopOthers; when it is present and the sign-in is another account the answer is 409 account_mismatch before any write (no notBefore, the replaced pass not refused, no pass issued; the nonce is spent). A device with no account sends none and stops the others of whoever signs in. replaces: the pass this device kept until now; its pass id is refused in the same call; a replaced pass that cannot be refused (unreadable, expired, storage full) never fails the sign-in (SEC-061). The nonce comes from signin/nonce and is required. Apple: the id token's nonce claim is the SHA-256 hex of it, so the app hands Apple sha256hex(nonce). Google: the claim is the nonce itself. Google id-only route (off unless the server configures googleCode): { provider: "google", authCode, receipts?, deviceLabel?, stopOthers?, replaces?, heldK? }, no nonce | { pass, k, purchaseMark, entitlements, credited, receiptResults } |
 | receipt | store | { receipts: Receipt[] } | { pass, entitlements, credited, receiptResults } |
-| handoff/start | - | { deviceLabel } | { slotId, qrPayload, shortCode, takeSecret, checkNumber, expiresAt } |
-| handoff/approve | store | { slotId } or { shortCode } | { slotId, deviceLabel, checkNumber } |
-| handoff/confirm | store | { slotId } | { issuedPassId } (that pass is a handoff pass) |
-| handoff/take | - | { slotId, takeSecret, carrier?: "bearer" or "cookie" } | { status: "pending" } or { status: "ready", pass? } (no pass in the body when carrier is cookie) |
+| handoff/start | - | { deviceLabel, payload?, tag? } (1.17: both or neither; payload base64url of at most 1024 bytes, tag base64url of 32 bytes, else 400) | { slotId, qrPayload, shortCode, takeSecret, checkNumber, expiresAt } |
+| handoff/approve | store | { slotId } or { shortCode } | { slotId, deviceLabel, checkNumber, payload?, tag? } (the starter's, as stored) |
+| handoff/confirm | store | { slotId, payload?, tag? } (the approver's; same bounds) | { issuedPassId } (that pass is a handoff pass) |
+| handoff/take | - | { slotId, takeSecret, carrier?: "bearer" or "cookie" } | { status: "pending" } or { status: "ready", pass?, payload?, tag? } (no pass in the body when carrier is cookie; payload and tag are the approver's) |
 | refuse | store | { passId } | { ok: true }; a pass id of another K: 400 bad_request |
 | signout | any | {} | { ok: true }; the caller's own pass id is refused and the cookie cleared (Max-Age=0) |
 
@@ -43,6 +43,16 @@ shortCode: 8 characters, Crockford base32 (no I, L, O, U), shown as XXXX-XXXX; i
 checkNumber: 2 digits, "00"-"99".
 k and purchaseMark: lowercase UUID string. Clients put purchaseMark on purchases.
 deviceLabel: at most 64 characters; the product must not put a person's name in it (use the model, e.g. "iPhone", "Chrome on Windows").
+
+## Handoff payloads (contract 1.17)
+The server stores the two payloads and tags in the slot until pickup or 5 minutes, never logs and never reads them beyond the size bounds. The check is end to end between the two devices; vectors/handoff-tags.json holds fixed cases every part reads.
+- Secret S: 10 random bytes (80 bits) made by the starting device, never sent to the server. Written as 16 Crockford base32 characters (big-endian, 5 bits each, alphabet 0123456789ABCDEFGHJKMNPQRSTVWXYZ).
+- QR payload of a checked handoff: "lbq2:" + slotId + "." + the 16 characters, built by the starting part. A handoff without payloads keeps the server's "lbq1:" + slotId.
+- Typed form of a checked handoff: the server's code, a space, then the 16 characters in 4 groups of 4: "ABCD-2345 WXYZ-6789-KMNP-QRST". The approving part normalizes (case, I/L -> 1, O -> 0, hyphens and spaces ignored), sends the first 8 characters as shortCode and keeps the other 16.
+- Starter's tag: HMAC-SHA-256(S, "lbh1" || 0x01 || payloadS).
+- Approver's tag: HMAC-SHA-256(S, "lbh1" || 0x02 || u8(length of slotId) || slotId (ASCII) || u16 big-endian(length of payloadS) || payloadS || payloadA), slotId as the approving part knows it (from the QR, or named by the approve answer when typed).
+- The starter chooses a checked handoff by giving a payload (an empty one included); the approver's tag is then required, its payload may be empty.
+- binding_failed (device-side): the approving part refuses before the product's confirm screen when the starter's tag is missing or wrong, when the approve answer names another slot than its QR, or when a payload is asked for on an unchecked handoff; the taking part does not keep the pass (and signs it out) when the approver's tag is missing or wrong, or after 5 minutes on its own monotonic clock from the start answer.
 
 ## Errors
 Answer body: { error: <code> }. No other text.

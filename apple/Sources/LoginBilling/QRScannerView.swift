@@ -2,7 +2,7 @@
 import SwiftUI
 import VisionKit
 
-/// Scans one QR code and hands its payload string to onPayload (once). The Mac uses short-code entry instead.
+/// Scans one QR code (lbq1: or lbq2:) and hands its payload string to onPayload (once). The Mac uses short-code entry instead.
 public struct QRScannerView: UIViewControllerRepresentable {
     public let onPayload: @MainActor (String) -> Void
     public init(onPayload: @escaping @MainActor (String) -> Void) { self.onPayload = onPayload }
@@ -33,7 +33,7 @@ public struct QRScannerView: UIViewControllerRepresentable {
             guard !done else { return }
             for case .barcode(let code) in addedItems {
                 // Other QR codes in view are ignored and the scan goes on.
-                if let payload = code.payloadStringValue, payload.hasPrefix("lbq1:") {
+                if let payload = code.payloadStringValue, (payload.hasPrefix("lbq1:") || payload.hasPrefix("lbq2:")) {
                     done = true
                     scanner.stopScanning()
                     return onPayload(payload)

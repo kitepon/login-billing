@@ -117,7 +117,7 @@ private class ReceiptReply(val pass: String, val entitlements: List<Entitlement>
 private fun outcomes(items: List<ResultItem>) = items.map { ReceiptOutcome.fromWire(it.result) }
 
 @Serializable
-private class SeenReply(val slotId: String, val deviceLabel: String, val checkNumber: String)
+private class SeenReply(val slotId: String, val deviceLabel: String, val checkNumber: String, val payload: String? = null, val tag: String? = null)
 
 @Serializable
 private class IssuedReply(val issuedPassId: String)
@@ -126,7 +126,7 @@ private class IssuedReply(val issuedPassId: String)
 private class StartReply(val slotId: String, val qrPayload: String, val shortCode: String, val takeSecret: String, val checkNumber: String, val expiresAt: String)
 
 @Serializable
-private class TakeReply(val status: String, val pass: String? = null)
+private class TakeReply(val status: String, val pass: String? = null, val payload: String? = null, val tag: String? = null)
 
 private fun receiptsJson(receipts: List<Receipt>) = wireJson.encodeToJsonElement(ListSerializer(Receipt.serializer()), receipts)
 
@@ -180,13 +180,13 @@ class StoreDevice(
     }
 
     /** Being logged in by a store device of the other store (QR or short code). One pass per device: refused while a pass is kept. */
-    suspend fun startLogin(deviceLabel: String): LoginStart {
+    suspend fun startLogin(deviceLabel: String, payload: ByteArray? = null): LoginStart {
         if (passStore.get() != null) throw LoginBillingException("signed_in")
-        return receiver.startLogin(deviceLabel)
+        return receiver.startLogin(deviceLabel, payload)
     }
 
-    /** Polls until the other phone confirmed, then keeps the handoff pass (see [OtherDevice.waitForPass]). */
-    suspend fun waitForPass() = receiver.waitForPass()
+    /** Polls until the other phone confirmed, then keeps the handoff pass (see [OtherDevice.waitForPass]); a checked handoff answers the approving device's payload. */
+    suspend fun waitForPass(): ByteArray? = receiver.waitForPass()
 
     // A sign-in while the QR was open keeps its pass and account; the taken pass is dropped (contract 1.11).
     private fun makeRoomForHandoff() {
@@ -279,22 +279,53 @@ class StoreDevice(
         ReceiptResult(entitlements, credited, results)
     }
 
+    /** Unchecked handoffs only (no payload exchange); see the overload with a payload. */
+    suspend fun approve(input: String, confirm: suspend (deviceLabel: String, checkNumber: String) -> Boolean): String? =
+        approve(input, null) { label, number, _ -> confirm(label, number) }
+
     /**
-     * [input] is a scanned QR payload or a typed short code. [confirm] shows the product's own screen
-     * ("Log in <label>? Number NN") and answers the user's choice. Returns the issued pass id, or null when declined.
+     * [input] is a scanned QR payload or a typed code. [confirm] shows the product's own screen
+     * ("Log in <label>? Number NN") and answers the user's choice; for a checked handoff (contract 1.17: "lbq2:" QR or the 24-character typed form)
+     * it also gets the starting device's payload, after its tag was verified. [payload] is this phone's payload for the starting device (empty when null on a checked handoff).
+     * binding_failed, before [confirm], when the starter's tag is missing or wrong, the answer names another slot than the QR, or a payload is asked for on an unchecked handoff.
+     * Returns the issued pass id, or null when declined.
      */
-    suspend fun approve(input: String, confirm: suspend (deviceLabel: String, checkNumber: String) -> Boolean): String? {
+    suspend fun approve(input: String, payload: ByteArray?, confirm: suspend (deviceLabel: String, checkNumber: String, starterPayload: ByteArray?) -> Boolean): String? {
         checkStoreDevice()
-        val body = when (val target = Handoff.parse(input)) {
-            is SlotId -> buildJsonObject { put("slotId", target.id) }
-            is ShortCode -> buildJsonObject { put("shortCode", target.code) }
+        if (payload != null && payload.size > Binding.MAX_PAYLOAD) throw LoginBillingException("bad_request")
+        val target = Handoff.parse(input)
+        val secret = target.secret?.let(Binding::decodeCrockford)
+        // A payload for a handoff that cannot be checked: refused before any request, so no slot is marked as seen.
+        if (payload != null && secret == null) throw LoginBillingException("binding_failed")
+        try {
+            val body = when (target) {
+                is SlotId -> buildJsonObject { put("slotId", target.id) }
+                is ShortCode -> buildJsonObject { put("shortCode", target.code) }
+            }
+            val seen = authed("handoff/approve", body, SeenReply.serializer())
+            var starterPayload: ByteArray? = null
+            if (secret != null) {
+                if (target is SlotId && seen.slotId != target.id) throw LoginBillingException("binding_failed")
+                starterPayload = Binding.starterPayload(secret, seen.payload, seen.tag) ?: throw LoginBillingException("binding_failed")
+            } else if (seen.payload != null || seen.tag != null) {
+                throw LoginBillingException("binding_failed")
+            }
+            if (!confirm(seen.deviceLabel, seen.checkNumber, starterPayload)) return null
+            val confirmBody = buildJsonObject {
+                put("slotId", seen.slotId)
+                if (secret != null) {
+                    val own = payload ?: ByteArray(0)
+                    put("payload", Binding.b64u(own))
+                    put("tag", Binding.b64u(Binding.tag(secret, Binding.approverInput(seen.slotId, starterPayload!!, own))))
+                }
+            }
+            // The record goes to this account's list only while its pass is still the device's (the list is not kept per K).
+            return authed("handoff/confirm", confirmBody, IssuedReply.serializer()) {
+                linked.add(LinkedDevice(it.issuedPassId, seen.deviceLabel, clock.instant().toString()))
+            }.issuedPassId
+        } finally {
+            secret?.fill(0)
         }
-        val seen = authed("handoff/approve", body, SeenReply.serializer())
-        if (!confirm(seen.deviceLabel, seen.checkNumber)) return null
-        // The record goes to this account's list only while its pass is still the device's (the list is not kept per K).
-        return authed("handoff/confirm", buildJsonObject { put("slotId", seen.slotId) }, IssuedReply.serializer()) {
-            linked.add(LinkedDevice(it.issuedPassId, seen.deviceLabel, clock.instant().toString()))
-        }.issuedPassId
     }
 
     /** Everything of this account leaves the device: pass, k, purchase mark, linked-device list. A call that did not reach the server keeps it all, so sign-out can be retried. */
@@ -307,7 +338,10 @@ class StoreDevice(
     }
 }
 
-class LoginStart(val qrPayload: String, val shortCode: String, val checkNumber: String, val expiresAt: String)
+/** For a checked handoff [qrPayload] and [shortCode] carry the one-time secret: not printed. */
+class LoginStart(val qrPayload: String, val shortCode: String, val checkNumber: String, val expiresAt: String) {
+    override fun toString() = "LoginStart(checkNumber=$checkNumber, expiresAt=$expiresAt)"
+}
 
 /** A device without a store (Linux desktop and the like): logged in by a store device through QR or short code. */
 class OtherDevice(
@@ -316,52 +350,102 @@ class OtherDevice(
     private val pollMs: Long = 2_000,
     private val clock: Clock = Clock.systemUTC(),
     private val beforeKeep: () -> Unit = {},
+    private val nanoTime: () -> Long = System::nanoTime,
 ) : PassSession(wire, passStore) {
+    private class Bind(val secret: ByteArray, val payload: ByteArray, val startedNs: Long)
+
     private var slotId: String? = null
     private var takeSecret: String? = null // never leaves this object
     private var expiresAt: Instant? = null
+    private var bind: Bind? = null // the checked handoff's secret and payload; memory only, dropped when the handoff ends
 
-    suspend fun startLogin(deviceLabel: String): LoginStart {
-        val r = wire.call("handoff/start", buildJsonObject { put("deviceLabel", deviceLabel) }, StartReply.serializer()).value
-        slotId = r.slotId
-        takeSecret = r.takeSecret
-        expiresAt = try { Instant.parse(r.expiresAt) } catch (_: DateTimeParseException) { throw LoginBillingException("internal") }
-        return LoginStart(r.qrPayload, r.shortCode, r.checkNumber, r.expiresAt)
+    /**
+     * With a [payload] (at most 1024 bytes, an empty one included) the handoff is checked end to end (contract 1.17):
+     * qrPayload is the "lbq2:" form and shortCode the typed form, both carrying a one-time secret the server never sees.
+     */
+    suspend fun startLogin(deviceLabel: String, payload: ByteArray? = null): LoginStart {
+        if (payload != null && payload.size > Binding.MAX_PAYLOAD) throw LoginBillingException("bad_request")
+        val own = payload?.copyOf()
+        val secret = own?.let { Binding.newSecret() }
+        try {
+            val body = buildJsonObject {
+                put("deviceLabel", deviceLabel)
+                if (own != null && secret != null) {
+                    put("payload", Binding.b64u(own))
+                    put("tag", Binding.b64u(Binding.tag(secret, Binding.starterInput(own))))
+                }
+            }
+            val r = wire.call("handoff/start", body, StartReply.serializer()).value
+            val until = try { Instant.parse(r.expiresAt) } catch (_: DateTimeParseException) { throw LoginBillingException("internal") }
+            val startedNs = nanoTime() // the 5 minutes of a checked wait count from the start answer
+            forgetSlot()
+            slotId = r.slotId
+            takeSecret = r.takeSecret
+            expiresAt = until
+            if (own == null || secret == null) return LoginStart(r.qrPayload, r.shortCode, r.checkNumber, r.expiresAt)
+            bind = Bind(secret, own, startedNs)
+            return LoginStart("lbq2:" + r.slotId + "." + Binding.crockford(secret), Binding.typedForm(r.shortCode, secret), r.checkNumber, r.expiresAt)
+        } catch (e: Throwable) {
+            secret?.fill(0)
+            throw e
+        }
     }
 
     /**
      * Polls until the store device confirmed, then keeps the pass. Network errors, 5xx and 429 keep polling until expiresAt;
      * slot_gone (expired or too many wrong tries) ends the wait, and so does any other error.
+     * Unchecked handoff: answers null. Checked handoff: the approving device's tag is verified before the pass is kept and its payload is answered;
+     * a missing or wrong tag keeps no pass, signs the taken one out and throws binding_failed; the wait also ends 5 minutes after the start answer on the monotonic clock.
+     * The secret and the payload are dropped when a checked handoff ends either way.
      */
-    suspend fun waitForPass() {
+    suspend fun waitForPass(): ByteArray? {
         val id = slotId
         val secret = takeSecret
         val until = expiresAt
         if (id == null || secret == null || until == null) throw LoginBillingException("bad_request")
+        val b = bind
         val body = buildJsonObject { put("slotId", id); put("takeSecret", secret); put("carrier", "bearer") }
-        while (true) {
-            val t = try {
-                wire.call("handoff/take", body, TakeReply.serializer()).value
-            } catch (e: LoginBillingException) {
-                if (e.code == "slot_gone") forgetSlot()
-                if (!(e.code == "unreachable" || e.code == "rate_limited" || e.status >= 500)) throw e
-                null
-            }
-            if (t?.status == "ready") {
-                val pass = t.pass ?: throw LoginBillingException("internal")
-                forgetSlot()
-                synchronized(passStore) {
-                    beforeKeep()
-                    passStore.set(pass)
-                    signIn++
+        try {
+            while (true) {
+                if (b != null && nanoTime() - b.startedNs >= Binding.CHECKED_WAIT_NS) throw LoginBillingException("slot_gone")
+                val t = try {
+                    wire.call("handoff/take", body, TakeReply.serializer()).value
+                } catch (e: LoginBillingException) {
+                    if (e.code == "slot_gone") forgetSlot()
+                    if (!(e.code == "unreachable" || e.code == "rate_limited" || e.status >= 500)) throw e
+                    null
                 }
-                return
+                if (t?.status == "ready") {
+                    val pass = t.pass ?: throw LoginBillingException("internal")
+                    val theirs = if (b == null) null else Binding.approverPayload(b.secret, id, b.payload, t.payload, t.tag)
+                        ?: run { signOutTaken(pass); throw LoginBillingException("binding_failed") }
+                    forgetSlot()
+                    synchronized(passStore) {
+                        beforeKeep()
+                        passStore.set(pass)
+                        signIn++
+                    }
+                    return theirs
+                }
+                if (!clock.instant().isBefore(until)) { forgetSlot(); throw LoginBillingException("slot_gone") }
+                delay(pollMs)
             }
-            if (!clock.instant().isBefore(until)) { forgetSlot(); throw LoginBillingException("slot_gone") }
-            delay(pollMs)
+        } finally {
+            if (b != null && bind === b) forgetSlot()
         }
     }
 
-    private fun forgetSlot() { slotId = null; takeSecret = null; expiresAt = null }
+    /** The pass of a handoff that failed its check is not kept; errors of this call are ignored. */
+    private suspend fun signOutTaken(pass: String) {
+        try {
+            wire.call("signout", buildJsonObject {}, JsonObject.serializer(), pass)
+        } catch (_: LoginBillingException) {
+        }
+    }
 
+    private fun forgetSlot() {
+        slotId = null; takeSecret = null; expiresAt = null
+        bind?.let { it.secret.fill(0); it.payload.fill(0) }
+        bind = null
+    }
 }
