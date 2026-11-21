@@ -31,7 +31,8 @@ export function createHomeHandler(part: HomePart) {
       const s = await part.sessionOf(r.headers);
       return json(200, { ...st, ...(s ? { session: { id: s.id, kind: s.kind, state: s.state, entitlements: s.ents } } : {}) });
     }
-    if (m === "POST" && path === "login/nonce") return json(200, await part.nonce(peer));
+    // 1.0.2 (F3): a nonce asked with a valid session is not counted against the peer cap.
+    if (m === "POST" && path === "login/nonce") return json(200, await part.nonce(peer, !(await part.sessionOf(r.headers))));
     if (m === "POST" && path === "login/prove") {
       const caller = await part.sessionOf(r.headers);
       const { events, ...out } = await part.prove(parse(r.body), peer, caller?.kind === "console");
@@ -44,7 +45,7 @@ export function createHomeHandler(part: HomePart) {
     const s = await part.sessionOf(r.headers);
     if (!s) throw new HomeError("UNAUTHORIZED");
     if (m === "POST" && path === "session/prove") {
-      if (s.kind !== "account") throw new HomeError("LOGIN_INPUT_INVALID");
+      if (s.kind !== "account") throw new HomeError("FORBIDDEN");
       const { events, ...out } = await part.reprove(s.id, parse(r.body));
       return json(200, out, events);
     }
@@ -60,7 +61,8 @@ export function createHomeHandler(part: HomePart) {
         return json(200, { addresses: await part.addAddress(address as string) });
       }
       if (m === "DELETE") {
-        if (s.kind !== "console") throw new HomeError("UNAUTHORIZED");
+        // 1.0.2: a valid session asking for what it may not do keeps its token (403, never 401).
+        if (s.kind !== "console") throw new HomeError("FORBIDDEN");
         return json(200, { addresses: await part.removeAddress(String(b.address)) });
       }
     }
@@ -72,7 +74,7 @@ export function createHomeHandler(part: HomePart) {
       return await route(r);
     } catch (e) {
       const code = e instanceof HomeError ? e.code : "SESSION_STORE_UNAVAILABLE";
-      return json(HOME_STATUS[code], { error: code });
+      return json(HOME_STATUS[code], { error: code }, e instanceof HomeError ? e.events : []);
     }
   };
 }

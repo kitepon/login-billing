@@ -108,6 +108,48 @@ foreach (var provider in new[] { "google", "apple" })
     finally { Directory.Delete(dir, true); }
 }
 
+// 6b. Contract 1.22: the provider address is checked before anything opens; an unreadable record never locks the person out.
+{
+    var good = new[] { ("google", "https://accounts.google.com/o/oauth2/v2/auth?x=1"), ("apple", "https://appleid.apple.com/auth/authorize?x=1"), ("google", "https://accounts.google.com:443/a") };
+    Check(good.All(g => DesktopLoginBilling.ProviderAddress(g.Item1, g.Item2).Host.Length > 0), "the provider's own https address is accepted");
+    var bad = new[] { ("google", "http://accounts.google.com/a"), ("google", "https://accounts.google.com.evil.example/a"), ("google", "https://evil.example/a"), ("google", "https://user@accounts.google.com/a"),
+        ("google", "https://accounts.google.com:8443/a"), ("google", "https://appleid.apple.com/a"), ("apple", "https://accounts.google.com/a"), ("apple", "https://appleid.apple.com./a"),
+        ("google", "file:///etc/passwd"), ("google", "calc.exe"), ("google", "") };
+    foreach (var (provider, address) in bad)
+        Check((await Fails(() => Task.FromResult(DesktopLoginBilling.ProviderAddress(provider, address)))).Code == "signin_failed", "refused: " + provider + " " + address);
+    var opened = false;
+    var lure = new DesktopLoginBilling("http://127.0.0.1:1/auth/v1", new MemoryPassStore(), new FakeTransport(Reply(200, "{\"loginId\":\"x\",\"providerUrl\":\"https://evil.example/a\"}")));
+    Check((await Fails(() => lure.SignInWebAsync("google", _ => { opened = true; return Task.CompletedTask; }))).Code == "signin_failed" && !opened, "a bad address from the server opens nothing");
+
+    var dir = Path.Combine(Path.GetTempPath(), "lb-desktop-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var file = Path.Combine(dir, "pass");
+        var fs = new FilePassStore(file);
+        void Damage() { Directory.CreateDirectory(dir); File.WriteAllText(file, "not json"); }
+        Damage();
+        var d = new DesktopLoginBilling(api, fs);
+        Check((await Fails(() => d.CheckAsync())).Code == "pass_store_unavailable" && (await Fails(() => Task.FromResult(d.SignedIn))).Code == "pass_store_unavailable", "calls nobody asked for over a damaged record: pass_store_unavailable");
+        Check((await Fails(() => d.StartLoginAsync("Linux PC"))).Code == "pass_store_unavailable", "starting a phone login over a damaged record: pass_store_unavailable");
+        var offline = new DesktopLoginBilling("http://127.0.0.1:1/auth/v1", fs, new FakeTransport(null));
+        Check((await Fails(() => offline.SignInWebAsync("google", _ => Task.CompletedTask, stopOthers: true))).Code == "pass_store_unavailable" && File.ReadAllText(file) == "not json", "stopOthers over a damaged record: refused before any request, record untouched");
+        await d.SignInWebAsync("google", Browser("person-f"));
+        Check(fs.Read() is { Kind: "signed" } && d.SignedIn, "a plain sign-in over a damaged record goes through and replaces it");
+        Damage();
+        await d.SignOutAsync();
+        Check(!File.Exists(file) && !d.SignedIn, "a sign-out over a damaged record removes it");
+    }
+    finally { Directory.Delete(dir, true); }
+
+    // StartLoginAsync asks the server now, though the sign-in just left an answer in this run's cache.
+    var seen = new List<string>();
+    var counting = new Counting(seen);
+    var asker = new DesktopLoginBilling(api, new MemoryPassStore(), counting);
+    await asker.SignInWebAsync("apple", Browser("person-h"));
+    Check(asker.Entitlements is not null && !seen.Any(p => p.EndsWith("/check")), "the sign-in left a cached answer and no check call");
+    Check(await asker.StartLoginAsync("Linux PC") is not null && seen.Any(p => p.EndsWith("/check")) && seen[^1].EndsWith("/handoff/start"), "StartLoginAsync asks check before it starts the handoff");
+}
+
 // 7. The home calls against the real home part (tests/server.mjs: createHomePart mounted at /home/v1, the operator asked in-process, its own clock).
 {
     var home = root + "/home/v1";
@@ -230,4 +272,14 @@ sealed class FakeTransport(HttpResponseMessage? answer) : HttpMessageHandler
 {
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
         answer is null ? throw new HttpRequestException("connection refused") : Task.FromResult(answer);
+}
+
+// Passes every request on to the real server and remembers the paths.
+sealed class Counting(List<string> paths) : DelegatingHandler(new SocketsHttpHandler { AllowAutoRedirect = false })
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        paths.Add(request.RequestUri!.AbsolutePath);
+        return base.SendAsync(request, cancellationToken);
+    }
 }

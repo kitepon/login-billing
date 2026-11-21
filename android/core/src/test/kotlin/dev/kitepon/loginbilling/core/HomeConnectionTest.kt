@@ -156,4 +156,12 @@ class HomeConnectionTest {
         assertEquals("NOT_OWNER_ACCOUNT", failure { home.connectHome(base, "android") }.code)
         assertNull(store.get())
     }
+
+    @Test fun aForbiddenActionKeepsTheToken() = runBlocking {
+        connect()
+        val kept = store.get()
+        server.enqueue(reply(403, """{"error":"FORBIDDEN"}"""))
+        assertEquals("FORBIDDEN", failure { home.endHomeSession() }.code)
+        assertEquals(kept, store.get())
+    }
 }

@@ -4,6 +4,7 @@ authorizedRequest is the simple path. If your product needs its own HTTP client,
 - passHeader gives the Authorization value only for the configured base origin.
 - noteResponse keeps a renewed pass and drops a dead one. Pass the header you sent, so a late answer never overwrites a newer pass.
 - Parse the wire error body { error } yourself and hand its code over. Only pass_* codes matter here.
+- Contract 1.22: give noteResponse the address the answer finally came from. Your stack follows no redirect (as below), or you pass its final URL (OkHttp response.request.url, fetch res.url).
 
 ## Android / JVM: an OkHttp interceptor (example only; the library has no OkHttp dependency)
 ```kotlin
@@ -12,6 +13,7 @@ class LoginBillingInterceptor(private val device: PassSession) : Interceptor {
         val url = chain.request().url.toString()
         val sent = device.passHeader(url)
         val request = if (sent != null) chain.request().newBuilder().header("Authorization", sent).build() else chain.request()
+        // Build the OkHttpClient with followRedirects(false) and followSslRedirects(false); url is then the address that answered.
         val response = chain.proceed(request)
         // Read the error code without consuming the body the app still needs.
         val code = if (response.code == 401) Regex("\"error\":\"(pass_[a-z]+)\"").find(response.peekBody(4096).string())?.groupValues?.get(1) else null
@@ -37,7 +39,7 @@ if let http = response as? HTTPURLResponse {
 ## Desktop JS (web part, bearer mode)
 ```js
 const sent = await web.passHeader(url);
-const res = await fetch(url, { headers: sent ? { authorization: sent } : {} });
+const res = await fetch(url, { headers: sent ? { authorization: sent } : {}, redirect: "manual" }); // url is then the address that answered
 const code = res.status === 401 ? (await res.clone().json().catch(() => ({}))).error : undefined;
 await web.noteResponse(url, res.status, res.headers, code, sent);
 ```

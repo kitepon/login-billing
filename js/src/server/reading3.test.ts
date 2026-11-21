@@ -2,7 +2,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { PassCodec } from "./pass.js";
-import { createLoginBilling, createHandler, MemoryStorage, LoginBillingError, type LoginBillingConfig } from "./index.js";
+import { createLoginBilling, createHandler, MemoryStorage, StorageFull, DEFAULT_BUDGETS, LoginBillingError, type LoginBillingConfig, type Storage } from "./index.js";
 import { SUB, EMAIL } from "../testing/fixtures.js";
 import { createTestKit } from "../testing/index.js";
 
@@ -521,4 +521,41 @@ test("1.21 web reasons: signin_failed says why from a fixed list, in the redirec
     "login-billing websignin signin_failed token_invalid:issuer",
     "login-billing websignin signin_failed internal",
   ]);
+});
+
+test("1.22 F1: a handoff/start whose Authorization the route does not read, or whose pass does not open, counts as anonymous and is limited", async () => {
+  const lb = make({ ...webConfig(), limits: { "handoff/start": { limit: 2, windowSeconds: 60 } } });
+  const h = createHandler(lb, { prefix: "/auth/v1", caller: () => "203.0.113.9" });
+  const start = async (authorization: string) => (await h.handle(new Request(ORIGIN + "/auth/v1/handoff/start", { method: "POST", body: JSON.stringify({ deviceLabel: "PC" }), headers: { authorization } })))!.status;
+  assert.deepEqual([await start("Basic eDp5"), await start("Token whatever"), await start("Basic eDp5")], [200, 200, 429]);
+  assert.equal(await start("Bearer not-a-pass"), 429, "a bearer that does not open is anonymous too");
+  const pc = await signedDevice(lb);
+  assert.equal(await start("Bearer " + pc.pass), 200, "a signed pass the route opened is not anonymous");
+});
+
+test("1.22 F1: a signed start is limited per pass id; another login of the same account is not", async () => {
+  const lb = make({ ...webConfig(), limits: { "handoff/start:signed": { limit: 2, windowSeconds: 60 } } });
+  const pc = await signedDevice(lb);
+  await lb.handoffStart({ deviceLabel: "PC" }, pc.pass);
+  await lb.handoffStart({ deviceLabel: "PC" }, pc.pass);
+  await assert.rejects(lb.handoffStart({ deviceLabel: "PC" }, pc.pass), code("rate_limited"));
+  const other = await signedDevice(lb);
+  assert.ok((await lb.handoffStart({ deviceLabel: "PC" }, other.pass)).slotId);
+  clock += 60_001;
+  assert.ok((await lb.handoffStart({ deviceLabel: "PC" }, pc.pass)).slotId, "the window resets");
+});
+
+test("1.22 F1: a full anonymous slot budget leaves a signed start working (separate kinds sslot and scode); the phone still finds it", async () => {
+  // The kinds slot and code are full, as a flood of anonymous starts leaves them; sslot and scode are not.
+  const full: Storage = new Proxy(storage, { get: (t, k) => k === "put" ? (key: string, v: string, ttl: number) => (/^(slot|code):/.test(key) ? Promise.reject(new StorageFull()) : t.put(key, v, ttl)) : (t as never)[k] });
+  const lb = make({ ...webConfig(), storage: full });
+  await assert.rejects(lb.handoffStart({ deviceLabel: "anon" }), (e) => e instanceof StorageFull);
+  const pc = await signedDevice(lb);
+  const s = await lb.handoffStart({ deviceLabel: "PC" }, pc.pass);
+  const keys = [...(storage as unknown as { items: Map<string, unknown> }).items.keys()];
+  assert.ok(keys.includes("sslot:" + s.slotId) && keys.some((k) => k.startsWith("scode:")));
+  const phone = await paidPhone(lb);
+  assert.equal(((await lb.handoffApprove(phone.pass, { shortCode: s.shortCode })) as { slotId: string }).slotId, s.slotId, "found by its short code");
+  assert.equal(DEFAULT_BUDGETS.sslot, 20_000);
+  assert.equal(DEFAULT_BUDGETS.scode, 20_000);
 });

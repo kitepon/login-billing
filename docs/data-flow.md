@@ -82,7 +82,7 @@ The apple or android part runs flow 2 as the other device: startLogin(deviceLabe
 - A sign-in over a kept pass sends it as replaces; on the answer the part removes the kept pass first, then writes K and the purchase mark, then the new pass. An interrupted sign-in leaves no pass. The server refuses the replaced pass id in the same call.
 
 ## 2d. Receiving the contract from the phone (contract 1.20; design-reading3.md 3)
-1. A signed device -> handoff/start with its pass: the slot records its K and pass id; QR, short code, check number and payloads as in 2 and 2a.
+1. A signed device -> handoff/start with its pass: the slot records its K and pass id; QR, short code, check number and payloads as in 2 and 2a. 1.22 (F1): written as sslot:<id> and scode:<code> (budget kinds of their own); limited per pass id once the pass opened; a start whose pass did not open (or with an Authorization the route does not read) counts as anonymous and is limited per caller.
 2. The phone approves with its store pass: another K -> account_mismatch, nothing written; the starter's K already entitled (exempt, billing off) -> { outcome: "not_needed" }; no live contract -> no_entitlement.
 3. The phone shows label and check number; confirm compares the account again and keeps the phone's contract refs in the slot; issuedPassId is the starter's own pass id.
 4. The starter takes with its pass and take secret: the pass must be the slot's starter; the slot is taken (one use); the starter's pass is re-issued with its refs plus the phone's: kind signed, same pass id, same login start.

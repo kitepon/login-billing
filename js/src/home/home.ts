@@ -5,16 +5,16 @@ import { b64u, constantTimeEqual, fromB64u, hex, hmacSha256, randomBytes, sha256
 
 export type HomeCode =
   | "LOGIN_INPUT_INVALID" | "NONCE_INVALID" | "UNAUTHORIZED" | "AUDIENCE_UNKNOWN" | "SETUP_CODE_REQUIRED" | "LOGIN_CODE_INVALID"
-  | "PROOF_REFUSED" | "NOT_OWNER_ACCOUNT" | "SESSION_NOT_FOUND" | "LOGIN_RATE_LIMITED" | "LOGIN_OPERATOR_UNREACHABLE" | "SESSION_STORE_UNAVAILABLE";
+  | "PROOF_REFUSED" | "NOT_OWNER_ACCOUNT" | "FORBIDDEN" | "SESSION_NOT_FOUND" | "LOGIN_RATE_LIMITED" | "LOGIN_OPERATOR_UNREACHABLE" | "SESSION_STORE_UNAVAILABLE";
 
 export const HOME_STATUS: Record<HomeCode, number> = {
   LOGIN_INPUT_INVALID: 400, NONCE_INVALID: 400, UNAUTHORIZED: 401, AUDIENCE_UNKNOWN: 403, SETUP_CODE_REQUIRED: 403, LOGIN_CODE_INVALID: 403,
-  PROOF_REFUSED: 403, NOT_OWNER_ACCOUNT: 403, SESSION_NOT_FOUND: 404, LOGIN_RATE_LIMITED: 429, LOGIN_OPERATOR_UNREACHABLE: 503, SESSION_STORE_UNAVAILABLE: 503,
+  PROOF_REFUSED: 403, NOT_OWNER_ACCOUNT: 403, FORBIDDEN: 403, SESSION_NOT_FOUND: 404, LOGIN_RATE_LIMITED: 429, LOGIN_OPERATOR_UNREACHABLE: 503, SESSION_STORE_UNAVAILABLE: 503,
 };
 
-/** The message is the code: nothing of a request, a token or an account goes into it. */
+/** The message is the code: nothing of a request, a token or an account goes into it. events: what the product must still deliver (setup.needed). */
 export class HomeError extends Error {
-  constructor(readonly code: HomeCode) { super(code); this.name = "HomeError"; }
+  constructor(readonly code: HomeCode, readonly events: HomeEvent[] = []) { super(code); this.name = "HomeError"; }
 }
 const fail = (code: HomeCode): never => { throw new HomeError(code); };
 
@@ -41,7 +41,9 @@ export interface HomeStore {
 export type HomeEvent =
   | { type: "session.created"; sessionId: string }
   | { type: "session.ended"; sessionId: string }
-  | { type: "entitlement.changed"; sessionId: string; state: EntitlementState };
+  | { type: "entitlement.changed"; sessionId: string; state: EntitlementState }
+  // 1.0.2 (F4): the setup code was spent and no binding followed; the product calls setupCode and shows the new one.
+  | { type: "setup.needed" };
 
 export type HomeConfig = {
   /** The operator's wire base, e.g. "https://app.example/auth/v1". */
@@ -127,9 +129,10 @@ export function createHomePart(config: HomeConfig) {
   // ---- nonce: stateless (time.random.mac), 120 s ----
   async function nonceMac(secret: string, body: string) { return b64u((await hmacSha256(fromB64u(secret), utf8("home-nonce:" + body))).slice(0, 16)); }
 
-  async function nonce(peer = "") {
+  /** counted false: asked with a valid session, never held back by the stranger cap (1.0.2, F3). */
+  async function nonce(peer = "", counted = true) {
     const s = await current();
-    cap("nonce", peer);
+    if (counted) cap("nonce", peer);
     const body = now().toString(36) + "." + b64u(randomBytes(12));
     return { nonce: body + "." + (await nonceMac(s.nonceSecret, body)) };
   }
@@ -188,26 +191,47 @@ export function createHomePart(config: HomeConfig) {
     const audience = input.audience as string;
     const binding = s0.owner === null || (viaConsole && "console" in (s0.owner ?? {}));
     let register = false;
+    let spent = false;
     if (s0.owner === null) {
       if (typeof input.setupCode !== "string" || !input.setupCode) fail("SETUP_CODE_REQUIRED");
-      if (!setup || setup.until <= now() || !sameHex(await hashHex(input.setupCode as string), setup.hash)) fail("LOGIN_CODE_INVALID");
+      const h = await hashHex(input.setupCode as string);
+      // From here to the spend nothing awaits: of two proofs with the right code exactly one takes it. A wrong code spends nothing.
+      const shown = setup;
+      if (!shown || shown.until <= now() || !sameHex(h, shown.hash)) fail("LOGIN_CODE_INVALID");
       register = !s0.addresses.includes(audience);
+      cap("prove", peer);
+      // 1.0.2 (F4): spent before the operator is asked; on plain http a listener may have seen it.
+      setup = undefined;
+      spent = true;
     } else if (!s0.addresses.includes(audience)) {
       fail("AUDIENCE_UNKNOWN");
+    } else {
+      cap("prove", peer);
     }
-    cap("prove", peer);
-    // R3: the setup code shows the person stands at the server; the address is the one that person's app reached it by.
-    if (register) await mutate((s) => { if (!s.addresses.includes(audience)) s.addresses.push(audience); });
-    const p = await proveTake(input.code as string, audience, input.nonce as string);
-    const owner = (await current()).owner;
-    if (!binding && !(owner && "k" in owner && owner.k === p.k)) fail("NOT_OWNER_ACCOUNT");
-    // ticketFor: the value the app gave the operator for its ticket (sealed, unreadable here), so the push sender can find the session by it.
-    const { token, s } = await newSession("account", input.kind as string, p, typeof input.ticketFor === "string" && utf8(input.ticketFor).length <= 64 ? input.ticketFor : undefined);
-    await mutate((st) => {
-      if (binding) { st.owner = { k: p.k }; st.enforced = true; }
-      st.sessions.push(s);
-    });
-    if (binding) setup = undefined;
+    let made: Awaited<ReturnType<typeof newSession>>;
+    try {
+      // R3: the setup code shows the person stands at the server; the address is the one that person's app reached it by.
+      if (register) await mutate((s) => { if (!s.addresses.includes(audience)) s.addresses.push(audience); });
+      const p = await proveTake(input.code as string, audience, input.nonce as string);
+      const owner = (await current()).owner;
+      if (!binding && !(owner && "k" in owner && owner.k === p.k)) fail("NOT_OWNER_ACCOUNT");
+      // ticketFor: the value the app gave the operator for its ticket (sealed, unreadable here), so the push sender can find the session by it.
+      made = await newSession("account", input.kind as string, p, typeof input.ticketFor === "string" && utf8(input.ticketFor).length <= 64 ? input.ticketFor : undefined);
+      await mutate((st) => {
+        if (binding) {
+          // The owner is written only if the server is still as unbound as it was read; else another proof bound it first.
+          const still = st.owner === null || (viaConsole && "console" in st.owner);
+          if (!still) fail("NOT_OWNER_ACCOUNT");
+          st.owner = { k: p.k }; st.enforced = true;
+        }
+        st.sessions.push(made.s);
+      });
+    } catch (e) {
+      // A spent code with no binding must not strand the server: the product shows a new one.
+      if (spent && (!state || state.owner === null)) throw new HomeError(e instanceof HomeError ? e.code : "SESSION_STORE_UNAVAILABLE", [{ type: "setup.needed" }]);
+      throw e;
+    }
+    const { token, s } = made;
     return { token, sessionId: s.id, state: s.state, entitlements: s.ents, events: [{ type: "session.created", sessionId: s.id } as HomeEvent] };
   }
 
@@ -288,8 +312,9 @@ export function createHomePart(config: HomeConfig) {
 
   async function consoleLogin(code: unknown, peer = "") {
     await current();
-    cap("console", peer);
+    // 1.0.2: the form first, then the cap, like step 1 of a proof.
     if (typeof code !== "string" || code.length > 64) fail("LOGIN_INPUT_INVALID");
+    cap("console", peer);
     const h = await hashHex(code as string);
     const until = consoleCodes.get(h);
     consoleCodes.delete(h);
