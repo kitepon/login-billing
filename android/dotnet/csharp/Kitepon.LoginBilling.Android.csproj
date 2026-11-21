@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Kitepon.LoginBilling</RootNamespace>
     <PackageId>Kitepon.LoginBilling.Android</PackageId>
-    <Version>0.10.1</Version>
+    <Version>0.11.0</Version>
     <Authors>kitepon</Authors>
     <Description>login-billing for .NET Android: Google sign-in, the pass, Play purchases and receipts through the library's Kotlin android part.</Description>
     <LibVersion>$(Version)</LibVersion>
@@ -33,5 +33,6 @@
     <PackageReference Include="Xamarin.KotlinX.Coroutines.Android" Version="1.11.0.1" />
     <PackageReference Include="Xamarin.KotlinX.Coroutines.Core" Version="1.11.0.1" />
     <PackageReference Include="Xamarin.Kotlin.StdLib" Version="2.4.0.1" />
+    <PackageReference Include="Xamarin.AndroidX.Browser" Version="1.10.0.1" />
   </ItemGroup>
 </Project>

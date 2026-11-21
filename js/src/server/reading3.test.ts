@@ -436,11 +436,11 @@ test("1.20 (0.10.1): POST check answers the public face; websignin/take refuses 
   const w = await webUpTo(lb, "apple");
   await lb.webSignInTake({ loginId: w.started.loginId, secret: SECRET, resultCode: resultOf(w.cb), replaces: first.pass });
   await assert.rejects(lb.check(first.pass), code("pass_refused"));
-  // Only a pass of the same account is refused (1.21): another account's pass lives on.
+  // The presented pass is refused whatever its account, as in signIn (Mint's correction): the device signs in with another account.
   const other = await signedDevice(lb, "someone-else");
   const w3 = await webUpTo(lb, "apple");
   await lb.webSignInTake({ loginId: w3.started.loginId, secret: SECRET, resultCode: resultOf(w3.cb), replaces: other.pass });
-  assert.ok(await lb.check(other.pass));
+  await assert.rejects(lb.check(other.pass), code("pass_refused"));
   // A replaces that cannot be read never fails the take.
   const w2 = await webUpTo(lb, "apple");
   assert.ok(await lb.webSignInTake({ loginId: w2.started.loginId, secret: SECRET, resultCode: resultOf(w2.cb), replaces: "not-a-pass" }));

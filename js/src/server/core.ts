@@ -347,13 +347,11 @@ export function createLoginBilling(config: LoginBillingConfig) {
 
   /**
    * The pass the device kept until this sign-in: refused now. One that cannot be refused (unreadable, expired, storage full) never fails the sign-in.
-   * [sameK] (the web way, 1.21): only a pass of that account is refused.
    */
-  async function refuseReplaced(token: unknown, sameK?: string) {
+  async function refuseReplaced(token: unknown) {
     if (typeof token !== "string" || token.length > 8192) return;
     try {
       const body = await codec.open(token);
-      if (sameK !== undefined && body.k !== sameK) return;
       await config.storage.put("refused:" + body.pid, "1", lifetimeMs);
       passEnded({ k: body.k, passId: body.pid });
     } catch { /* nothing to refuse, or no room: the sign-in stands */ }
@@ -440,8 +438,8 @@ export function createLoginBilling(config: LoginBillingConfig) {
     if (!secretOk || !codeOk) return fail("login_gone");
     // The 1.16 rule in the web way: a device that holds an account stops that account only; nothing is written for another one.
     if (rec.hk && rec.hk !== rec.k) return fail("account_mismatch");
-    // The pass this device kept until now, as signIn does (SEC-061; 1.20, Mint's ruling): refused in this step, never failing the take.
-    await refuseReplaced(input.replaces, rec.k);
+    // The pass this device kept until now, whatever its account, exactly as signIn does (SEC-061; Mint's correction of 1.21): refused in this step, never failing the take.
+    await refuseReplaced(input.replaces);
     const { entitlements } = await evaluate(rec.k, []);
     const { pid, iat } = await newLogin(rec.k, rec.so === true);
     const pass = await issue({ k: rec.k, kind: "signed", refs: [], pid, label: "", iat });

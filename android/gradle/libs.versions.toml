@@ -13,6 +13,7 @@ googleid = { module = "com.google.android.libraries.identity.googleid:googleid",
 billing-ktx = { module = "com.android.billingclient:billing-ktx", version = "9.1.0" }
 play-services-auth = { module = "com.google.android.gms:play-services-auth", version = "22.0.0" }
 code-scanner = { module = "com.google.android.gms:play-services-code-scanner", version = "16.1.0" }
+androidx-browser = { module = "androidx.browser:browser", version = "1.10.0" }
 junit = { module = "junit:junit", version = "4.13.2" }
 
 [plugins]

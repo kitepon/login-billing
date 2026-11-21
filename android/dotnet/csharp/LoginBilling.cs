@@ -17,8 +17,22 @@ public enum ReceiptOutcome
     [JsonStringEnumMemberName("ended")] Ended,
 }
 
-/// <summary>None (signed out), Store (own Google sign-in) or Handoff (logged in by another phone; never buys).</summary>
-public enum PassKind { None, Store, Handoff }
+/// <summary>None (signed out), Store (own Google sign-in), Handoff (logged in by another phone; never buys) or Signed (web sign-in, 1.20; never buys).</summary>
+public enum PassKind
+{
+    [JsonStringEnumMemberName("none")] None,
+    [JsonStringEnumMemberName("store")] Store,
+    [JsonStringEnumMemberName("handoff")] Handoff,
+    [JsonStringEnumMemberName("signed")] Signed,
+}
+
+/// <summary>What an approval came to (contract 1.20): approved (with the pass id), declined, or not needed (the other device already has access; never a failure).</summary>
+public enum ApproveOutcome
+{
+    [JsonStringEnumMemberName("approved")] Approved,
+    [JsonStringEnumMemberName("declined")] Declined,
+    [JsonStringEnumMemberName("not_needed")] NotNeeded,
+}
 
 public sealed record Entitlement(string ProductId, string Kind, string Store, string? ExpiresAt);
 public sealed record Credited(string PurchaseId, string ProductId, int Quantity);
@@ -30,6 +44,13 @@ public sealed record PricingPhase(string FormattedPrice, long PriceMicros, strin
 public sealed record Offer(string BasePlanId, string? OfferId, string OfferToken, IReadOnlyList<PricingPhase> Phases);
 public sealed record ProductInfo(string ProductId, string Name, string Title, string Description, Price? OneTimePrice, IReadOnlyList<Offer> Offers);
 public sealed record HttpReply(int Status, string Body);
+/// <summary>What the product shows to be logged in by the person's phone: the QR (QrPayload), the typed code and the check number.</summary>
+public sealed record LoginStart(string QrPayload, string ShortCode, string CheckNumber, string ExpiresAt);
+public sealed record ApproveResult(ApproveOutcome Outcome, string? PassId);
+public sealed record LinkedDevice(string PassId, string Label, string LinkedAt);
+public sealed record CheckResult(PassKind Kind, IReadOnlyList<Entitlement> Entitlements);
+internal sealed record EntitlementsAnswer(IReadOnlyList<Entitlement> Entitlements);
+internal sealed record CodeAnswer(string Code);
 
 /// <summary>A library failure: the wire code or a device-side code (docs/function-diagram.md); the message is the code.</summary>
 public sealed class LoginBillingException(string code, int status) : Exception(code)
@@ -46,15 +67,22 @@ public sealed class LoginBillingException(string code, int status) : Exception(c
 [JsonSerializable(typeof(HttpReply))]
 [JsonSerializable(typeof(string[]))]
 [JsonSerializable(typeof(ReceiptOutcome))]
+[JsonSerializable(typeof(LoginStart))]
+[JsonSerializable(typeof(ApproveResult))]
+[JsonSerializable(typeof(LinkedDevice[]))]
+[JsonSerializable(typeof(CheckResult))]
+[JsonSerializable(typeof(EntitlementsAnswer))]
+[JsonSerializable(typeof(CodeAnswer))]
 internal sealed partial class Wire : JsonSerializerContext;
 
 /// <summary>
 /// The library's android part for a .NET Android app. One instance per app; every rule runs in the Kotlin part, this only translates.
 /// Answers arrive on the main thread. Call <see cref="StartAsync"/> at launch and on foreground.
 /// </summary>
-public sealed class LoginBilling(Context context, string serverClientId, string baseUrl)
+/// <param name="webReturn">Contract 1.20, web sign-in with Apple: the verified https App Link or the Auth Tab scheme the operator lists; null when not used.</param>
+public sealed class LoginBilling(Context context, string serverClientId, string baseUrl, string? webReturn = null)
 {
-    private readonly DotnetLoginBilling lb = new(context.ApplicationContext ?? context, serverClientId, baseUrl);
+    private readonly DotnetLoginBilling lb = new(context.ApplicationContext ?? context, serverClientId, baseUrl, webReturn);
 
     private sealed class Pending : Java.Lang.Object, ICallback
     {
@@ -110,7 +138,58 @@ public sealed class LoginBilling(Context context, string serverClientId, string 
     /// <summary>Removes pass, k, purchase mark and linked devices; if the server was not reached everything stays, so it can be retried.</summary>
     public Task SignOutAsync() => Call(lb.SignOut);
 
-    public PassKind PassKind => lb.PassKind() switch { "store" => PassKind.Store, "handoff" => PassKind.Handoff, _ => PassKind.None };
+    public PassKind PassKind => lb.PassKind() switch { "store" => PassKind.Store, "handoff" => PassKind.Handoff, "signed" => PassKind.Signed, _ => PassKind.None };
+
+    // ---- Contract 1.20 and the handoff ----
+
+    /// <summary>A product duty: call in the activity's OnCreate (before it starts), so the Auth Tab can hand the web sign-in's return back.</summary>
+    public void RegisterWebReturn(Activity activity) => lb.RegisterWebReturn(activity);
+
+    /// <summary>A product duty where the browser has no Auth Tab: hand the App Link intent over; true when it was this login's return.</summary>
+    public bool OnWebReturn(Intent? intent) => lb.OnWebReturn(intent);
+
+    /// <summary>Web sign-in (Apple on Android): signin_cancelled, signin_failed, or return_not_received when no return came.</summary>
+    public async Task<IReadOnlyList<Entitlement>> SignInWebAsync(Activity activity, string provider = "apple", bool stopOthers = false) =>
+        JsonSerializer.Deserialize((await Call(cb => lb.SignInWeb(activity, provider, stopOthers, cb)))!, Wire.Default.EntitlementsAnswer)!.Entitlements;
+
+    /// <summary>Being logged in by the person's phone (QR or typed code); null when this device already has access (nothing to receive).</summary>
+    public async Task<LoginStart?> StartLoginAsync(string? deviceLabel = null)
+    {
+        var json = await Call(cb => lb.StartLogin(Label(deviceLabel), cb));
+        return json is null ? null : JsonSerializer.Deserialize(json, Wire.Default.LoginStart);
+    }
+
+    /// <summary>Waits until the phone confirmed (slot_gone after 5 minutes).</summary>
+    public Task WaitForPassAsync() => Call(lb.WaitForPass);
+
+    /// <summary>Approves a scanned QR or typed code. <paramref name="confirm"/> is the product's screen (label, check number) and answers the person's choice.</summary>
+    public async Task<ApproveResult> ApproveAsync(string payload, Func<string, string, Task<bool>> confirm) =>
+        JsonSerializer.Deserialize((await Call(cb => lb.Approve(payload, new ConfirmBridge(confirm), cb)))!, Wire.Default.ApproveResult)!;
+
+    public IReadOnlyList<LinkedDevice> LinkedDevices => JsonSerializer.Deserialize(lb.LinkedDevicesJson(), Wire.Default.LinkedDeviceArray)!;
+
+    public Task StopAsync(string passId) => Call(cb => lb.Stop(passId, cb));
+
+    /// <summary>A one-use code for the user's own server at <paramref name="audience"/> (scheme://host[:port], the address this app connects to).</summary>
+    public async Task<string> ProveStartAsync(string audience, string nonce, string? ticketFor = null) =>
+        JsonSerializer.Deserialize((await Call(cb => lb.ProveStart(audience, nonce, ticketFor, cb)))!, Wire.Default.CodeAnswer)!.Code;
+
+    /// <summary>The kind and entitlements of the kept pass, asked of the server.</summary>
+    public async Task<CheckResult> CheckAsync() => JsonSerializer.Deserialize((await Call(lb.Check))!, Wire.Default.CheckResult)!;
+
+    private sealed class ConfirmBridge(Func<string, string, Task<bool>> confirm) : Java.Lang.Object, IConfirm
+    {
+        public void Confirm(string deviceLabel, string checkNumber, ConfirmAnswer answer) => _ = Run(deviceLabel, checkNumber, answer);
+
+        // The library waits for exactly one answer; a failing screen counts as "no".
+        private async Task Run(string deviceLabel, string checkNumber, ConfirmAnswer answer)
+        {
+            var yes = false;
+            try { yes = await confirm(deviceLabel, checkNumber); }
+            catch (Exception) { yes = false; }
+            finally { answer.Answer(yes); }
+        }
+    }
     public IReadOnlyList<Entitlement> Entitlements => JsonSerializer.Deserialize(lb.EntitlementsJson(), Wire.Default.EntitlementArray)!;
     /// <summary>Product ids of purchases on this device the server answered other_account in the last send.</summary>
     public IReadOnlyList<string> OtherAccountProducts => JsonSerializer.Deserialize(lb.OtherAccountProductsJson(), Wire.Default.StringArray)!;

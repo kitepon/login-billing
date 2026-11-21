@@ -1,4 +1,4 @@
-version = "0.10.1"
+version = "0.11.0"
 
 plugins {
     alias(libs.plugins.android.library)
@@ -20,5 +20,6 @@ dependencies {
     implementation(libs.play.services.auth)
     api(libs.billing.ktx)
     implementation(libs.code.scanner)
+    implementation(libs.androidx.browser)
     testImplementation(libs.junit)
 }

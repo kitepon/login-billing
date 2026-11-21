@@ -22,7 +22,7 @@ class HandoffPassTest : ServerTest() {
         server.enqueue(reply(200, started))
         server.enqueue(reply(200, """{"status":"pending"}"""))
         server.enqueue(reply(200, """{"status":"ready","pass":"HANDOFF-PASS"}"""))
-        val s = device.startLogin("Pixel")
+        val s = device.startLogin("Pixel")!!
         assertEquals("lbq1:$SLOT", s.qrPayload)
         assertEquals("42", s.checkNumber)
         device.waitForPass()
@@ -60,10 +60,10 @@ class HandoffPassTest : ServerTest() {
     @Test fun onePassPerDeviceStartLoginIsRefusedWhileAPassIsKept() = runBlocking {
         passes.set("STORE-PASS")
         account.set(Account("k", "m"))
-        assertEquals("signed_in", failure { device.startLogin("Pixel") }.code)
+        assertEquals("signed_in", failure { device.startLogin("Pixel")!! }.code)
         passes.set("HANDOFF-PASS")
         account.delete()
-        assertEquals("signed_in", failure { device.startLogin("Pixel") }.code)
+        assertEquals("signed_in", failure { device.startLogin("Pixel")!! }.code)
         assertEquals(0, server.requestCount)
         assertEquals("HANDOFF-PASS", passes.get())
     }
@@ -93,7 +93,7 @@ class HandoffPassTest : ServerTest() {
     @Test fun aSignInWhileTheQrWasOpenIsKeptAndTheTakenPassDropped() = runBlocking {
         server.enqueue(reply(200, started))
         server.enqueue(reply(200, """{"status":"ready","pass":"HANDOFF-PASS"}"""))
-        device.startLogin("Pixel")
+        device.startLogin("Pixel")!!
         passes.set("STORE-PASS") // the person signed in on this phone meanwhile
         account.set(Account("k", "m"))
         linked.add(LinkedDevice("p1", "PC", "t"))

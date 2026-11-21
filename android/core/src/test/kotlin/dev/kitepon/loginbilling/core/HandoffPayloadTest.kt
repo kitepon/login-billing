@@ -118,7 +118,7 @@ class HandoffPayloadTest : ServerTest() {
         server.enqueue(reply(200, started))
         server.enqueue(reply(200, """{"status":"pending"}"""))
         val ps = bytes("starter key")
-        val s = device.startLogin("Linux PC", ps)
+        val s = device.startLogin("Linux PC", ps)!!
         assertTrue(s.qrPayload, Regex("lbq2:$SLOT\\.[0-9A-HJKMNP-TV-Z]{16}").matches(s.qrPayload))
         assertTrue(s.shortCode, Regex("ABCD-2345 ([0-9A-HJKMNP-TV-Z]{4}-){3}[0-9A-HJKMNP-TV-Z]{4}").matches(s.shortCode))
         val secret = secretOf(s.qrPayload)
@@ -139,17 +139,19 @@ class HandoffPayloadTest : ServerTest() {
     @Test fun anEmptyPayloadIsStillCheckedAndTooBigIsRefusedBeforeAnyRequest() = runBlocking {
         val device = starter()
         server.enqueue(reply(200, started))
-        val s = device.startLogin("PC", ByteArray(0))
+        val s = device.startLogin("PC", ByteArray(0))!!
         val secret = secretOf(s.qrPayload)
         val start = take()
         assertEquals("", start.json()["payload"]!!.jsonPrimitive.content)
         assertEquals(starterTag(secret, ByteArray(0)), start.json()["tag"]!!.jsonPrimitive.content)
         server.enqueue(ready("P", "", approverTag(secret, SLOT, ByteArray(0), ByteArray(0))))
         assertEquals(0, device.waitForPass()!!.size)
-        assertEquals("bad_request", failure { starter().startLogin("PC", ByteArray(1025)) }.code)
+        assertEquals("bad_request", failure { starter().startLogin("PC", ByteArray(1025))!! }.code)
         assertEquals(2, server.requestCount)
+        // A new run with the pass kept from before asks check once for its kind (contract 1.20).
+        server.enqueue(reply(200, """{"k":"k","kind":"handoff","passId":"p","entitlements":[]}"""))
         server.enqueue(reply(200, started))
-        starter().startLogin("PC", ByteArray(1024)) // the largest payload goes
+        starter().startLogin("PC", ByteArray(1024))!! // the largest payload goes
         Unit
     }
 
@@ -157,7 +159,7 @@ class HandoffPayloadTest : ServerTest() {
         val device = starter()
         server.enqueue(reply(200, started))
         server.enqueue(ready("PASS-NEW"))
-        val s = device.startLogin("PC")
+        val s = device.startLogin("PC")!!
         assertEquals("lbq1:$SLOT", s.qrPayload)
         assertEquals("ABCD-2345", s.shortCode)
         assertEquals(setOf("deviceLabel"), take().json().keys)
@@ -183,7 +185,7 @@ class HandoffPayloadTest : ServerTest() {
             val store = MemoryPassStore()
             val device = starter(store = store)
             server.enqueue(reply(200, started))
-            val s = device.startLogin("PC", ps)
+            val s = device.startLogin("PC", ps)!!
             val secret = secretOf(s.qrPayload)
             val (payload, tag) = bad(secret)
             server.enqueue(ready("TAKEN-$i", payload, tag))
@@ -208,7 +210,7 @@ class HandoffPayloadTest : ServerTest() {
         var t = 5_000L
         val device = starter({ t })
         server.enqueue(reply(200, started)) // expiresAt: the fixed clock never reaches it
-        val s = device.startLogin("PC", bytes("k"))
+        val s = device.startLogin("PC", bytes("k"))!!
         val secret = secretOf(s.qrPayload)
         t += 5L * 60 * 1_000_000_000 - 1
         server.enqueue(ready("LATE", b64(ByteArray(0)), approverTag(secret, SLOT, bytes("k"), ByteArray(0))))
@@ -224,7 +226,7 @@ class HandoffPayloadTest : ServerTest() {
         val device = starter({ calls++ * 2L * 60 * 1_000_000_000 }) // every look is 2 minutes later: the start answer, then 2 polls, then over
         server.enqueue(reply(200, started))
         repeat(5) { server.enqueue(reply(200, """{"status":"pending"}""")) }
-        device.startLogin("PC", bytes("k"))
+        device.startLogin("PC", bytes("k"))!!
         assertEquals("slot_gone", failure { device.waitForPass() }.code)
         assertNull(passes.get())
         assertEquals(1 + 2, server.requestCount)
@@ -357,7 +359,7 @@ class HandoffPayloadTest : ServerTest() {
         val starterDevice = starter()
         val starterStore = passes
         server.enqueue(reply(200, started))
-        val s = starterDevice.startLogin("PC", ps)
+        val s = starterDevice.startLogin("PC", ps)!!
         val secret = secretOf(s.qrPayload)
         take()
         // The server copies the genuine payload and tag into a slot of its own and routes the typed code there.
@@ -389,7 +391,7 @@ class HandoffPayloadTest : ServerTest() {
     @Test fun noToStringAndNoExceptionShowsTheSecret() = runBlocking {
         val device = starter()
         server.enqueue(reply(200, started))
-        val s = device.startLogin("PC", ps)
+        val s = device.startLogin("PC", ps)!!
         val secretChars = s.qrPayload.takeLast(16)
         assertEquals("LoginStart(checkNumber=42, expiresAt=2026-11-20T00:05:00.000Z)", s.toString())
         for (shown in listOf(s.toString(), Handoff.parse(s.qrPayload).toString(), Handoff.parse(s.shortCode).toString(), "${Handoff.parse(s.shortCode)}")) {

@@ -18,7 +18,7 @@ class OtherDeviceTest : ServerTest() {
 
     @Test fun startLoginSendsTheLabelAndHidesTheTakeSecret() = runBlocking {
         server.enqueue(reply(200, started))
-        val s = device.startLogin("Linux PC")
+        val s = device.startLogin("Linux PC")!!
         val req = server.takeRequest()
         assertEquals("/auth/v1/handoff/start", req.url.encodedPath)
         assertEquals("Linux PC", req.json()["deviceLabel"]!!.jsonPrimitive.content)
@@ -33,7 +33,7 @@ class OtherDeviceTest : ServerTest() {
         server.enqueue(reply(200, """{"status":"pending"}"""))
         server.enqueue(reply(200, """{"status":"pending"}"""))
         server.enqueue(reply(200, """{"status":"ready","pass":"PASS-NEW"}"""))
-        device.startLogin("Linux PC")
+        device.startLogin("Linux PC")!!
         server.takeRequest()
         device.waitForPass()
         repeat(3) {
@@ -55,14 +55,14 @@ class OtherDeviceTest : ServerTest() {
         server.enqueue(reply(429, """{"error":"rate_limited"}"""))
         server.enqueue(reply(502, "<html>"))
         server.enqueue(reply(200, """{"status":"ready","pass":"PASS-NEW"}"""))
-        device.startLogin("Linux PC")
+        device.startLogin("Linux PC")!!
         device.waitForPass()
         assertEquals("PASS-NEW", passes.get())
         assertEquals(5, server.requestCount)
 
         server.enqueue(reply(200, started))
         server.enqueue(reply(403, """{"error":"origin_refused"}"""))
-        device.startLogin("Linux PC")
+        device.startLogin("Linux PC")!!
         assertEquals("origin_refused", failure { device.waitForPass() }.code)
     }
 
@@ -77,7 +77,7 @@ class OtherDeviceTest : ServerTest() {
         val d = OtherDevice(wire, passes, pollMs = 1, clock = ticking)
         server.enqueue(reply(200, started))
         repeat(10) { server.enqueue(reply(503, """{"error":"internal"}""")) }
-        d.startLogin("Linux PC")
+        d.startLogin("Linux PC")!!
         assertEquals("slot_gone", failure { d.waitForPass() }.code)
         assertEquals(1 + 5, server.requestCount)
         assertEquals("bad_request", failure { d.waitForPass() }.code)
@@ -87,7 +87,7 @@ class OtherDeviceTest : ServerTest() {
         server.enqueue(reply(200, started))
         server.enqueue(reply(200, """{"status":"pending"}"""))
         server.enqueue(reply(410, """{"error":"slot_gone"}"""))
-        device.startLogin("Linux PC")
+        device.startLogin("Linux PC")!!
         assertEquals("slot_gone", failure { device.waitForPass() }.code)
         assertNull(passes.get())
         assertEquals("bad_request", failure { device.waitForPass() }.code)

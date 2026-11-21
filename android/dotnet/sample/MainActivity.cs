@@ -25,6 +25,15 @@ public class MainActivity : Activity
             _ = lb.Entitlements.Count + lb.OtherAccountProducts.Count;
             await lb.RefreshAsync();
             await lb.StopAllOthersAsync(this);
+            // 1.20 and the handoff
+            if (await lb.StartLoginAsync() is { } start) { Android.Util.Log.Info("sample", start.CheckNumber); await lb.WaitForPassAsync(); }
+            var approved = await lb.ApproveAsync("lbq1:AAAAAAAAAAAAAAAAAAAAAA", (label, number) => Task.FromResult(true));
+            if (approved.Outcome == ApproveOutcome.NotNeeded) { }
+            foreach (var d in lb.LinkedDevices) await lb.StopAsync(d.PassId);
+            _ = await lb.ProveStartAsync("https://home.example", "nonce-123");
+            _ = (await lb.CheckAsync()).Kind == PassKind.Signed;
+            _ = await lb.SignInWebAsync(this);
+            _ = lb.OnWebReturn(Intent);
             await lb.SignOutAsync();
         }
         catch (LoginBillingException e)

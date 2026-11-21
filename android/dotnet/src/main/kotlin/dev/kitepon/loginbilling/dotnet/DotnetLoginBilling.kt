@@ -17,16 +17,20 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.util.concurrent.ConcurrentHashMap
+import android.content.Intent
+import androidx.activity.result.ActivityResultCaller
+import dev.kitepon.loginbilling.core.ApproveResult
+import kotlinx.coroutines.CompletableDeferred
 
 /**
  * The android part for a .NET Android app (Mint's ruling on t14e): every call answers through [Callback] on the main thread.
  * Translation only: each function calls [AndroidLoginBilling] and turns its answer into JSON. The pass, k, purchase mark and
  * purchase tokens never come out, except the Authorization value of [passHeader] for the product's own HTTP stack (contract 1.8).
- * One instance per app. Handoff functions are not here yet (they wait for the Owner's word, t3k).
+ * One instance per app. [webReturn]: contract 1.20, the web sign-in's return address (see AndroidLoginBilling); null when not used.
  * shortcut: no cancellation from .NET, a started call always answers; add a cancel handle if a product needs one.
  */
-class DotnetLoginBilling(context: Context, serverClientId: String, baseUrl: String) {
-    private val lb = AndroidLoginBilling(context, serverClientId, baseUrl)
+class DotnetLoginBilling(context: Context, serverClientId: String, baseUrl: String, webReturn: String?) {
+    private val lb = AndroidLoginBilling(context, serverClientId, baseUrl, webReturn = webReturn)
     private val bridge = Bridge(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
     private val products = ConcurrentHashMap<String, ProductDetails>()
 
@@ -67,6 +71,58 @@ class DotnetLoginBilling(context: Context, serverClientId: String, baseUrl: Stri
     fun noteResponse(url: String, status: Int, renewedPass: String?, errorCode: String?, sent: String?) =
         lb.noteResponse(url, status, { if (it.equals(RENEWED_PASS_HEADER, ignoreCase = true)) renewedPass else null }, errorCode, sent)
 
+    // ---- Contract 1.20 and the handoff (t14f left it out until the contract settled) ----
+
+    /** A product duty: call in the activity's onCreate. The activity must be an androidx ComponentActivity (AppCompatActivity, Avalonia's). */
+    fun registerWebReturn(activity: Activity) =
+        lb.registerWebReturn(activity as? ActivityResultCaller ?: throw IllegalArgumentException("an androidx ComponentActivity is needed"))
+
+    fun onWebReturn(intent: Intent?): Boolean = lb.onWebReturn(intent)
+
+    /** Web sign-in (Apple on Android). Answers { entitlements }: the pass and K stay on this side. */
+    fun signInWeb(activity: Activity, provider: String, stopOthers: Boolean, cb: Callback) = bridge.run(cb) {
+        buildJsonObject { put("entitlements", lb.signInWeb(activity, provider, stopOthers).entitlements.json()) }.toString()
+    }
+
+    /** { qrPayload, shortCode, checkNumber, expiresAt } for the product to show, or null when this device already has access. */
+    fun startLogin(deviceLabel: String, cb: Callback) = bridge.run(cb) {
+        lb.startLogin(deviceLabel)?.let { buildJsonObject { put("qrPayload", it.qrPayload); put("shortCode", it.shortCode); put("checkNumber", it.checkNumber); put("expiresAt", it.expiresAt) }.toString() }
+    }
+
+    fun waitForPass(cb: Callback) = bridge.run(cb) { lb.waitForPass(); null }
+
+    /** { outcome: "approved" | "declined" | "not_needed", passId? }. [confirm] is the product's screen; it answers through ConfirmAnswer. */
+    fun approve(payload: String, confirm: Confirm, cb: Callback) = bridge.run(cb) {
+        val r = lb.approve(payload) { label, number, _ ->
+            val answer = CompletableDeferred<Boolean>()
+            confirm.confirm(label, number, ConfirmAnswer(answer))
+            answer.await()
+        }
+        buildJsonObject {
+            when (r) {
+                is ApproveResult.Approved -> { put("outcome", "approved"); put("passId", r.passId) }
+                ApproveResult.Declined -> put("outcome", "declined")
+                ApproveResult.NotNeeded -> put("outcome", "not_needed")
+            }
+        }.toString()
+    }
+
+    /** [{ passId, label, linkedAt }]: the devices this phone logged in (its own list, for stop). */
+    fun linkedDevicesJson(): String = JsonArray(lb.linkedDevices().map { buildJsonObject { put("passId", it.passId); put("label", it.label); put("linkedAt", it.linkedAt) } }).toString()
+
+    fun stop(passId: String, cb: Callback) = bridge.run(cb) { lb.stop(passId); null }
+
+    /** { code }: a one-use code for the user's own server at [audience]. */
+    fun proveStart(audience: String, nonce: String, ticketFor: String?, cb: Callback) = bridge.run(cb) {
+        buildJsonObject { put("code", lb.proveStart(audience, nonce, ticketFor)) }.toString()
+    }
+
+    /** { kind, entitlements } of the kept pass, asked of the server; K and the pass id stay on this side. */
+    fun check(cb: Callback) = bridge.run(cb) {
+        val c = lb.check()
+        buildJsonObject { put("kind", c.kind.word()); put("entitlements", c.entitlements.json()) }.toString()
+    }
+
     fun passKind(): String = lb.passKind.word()
     fun entitlementsJson(): String = lb.entitlements.json().toString()
     fun otherAccountProductsJson(): String = strings(lb.otherAccountProducts)
@@ -87,4 +143,13 @@ private fun ProductDetails.json() = buildJsonObject {
             })
         }
     })
+}
+
+/** The product's confirm screen: show [deviceLabel] and [checkNumber], then call [ConfirmAnswer.answer] once with the person's choice. */
+interface Confirm {
+    fun confirm(deviceLabel: String, checkNumber: String, answer: ConfirmAnswer)
+}
+
+class ConfirmAnswer internal constructor(private val answer: CompletableDeferred<Boolean>) {
+    fun answer(yes: Boolean) { answer.complete(yes) }
 }
