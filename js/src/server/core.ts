@@ -291,9 +291,12 @@ export function createLoginBilling(config: LoginBillingConfig) {
     } catch { /* nothing to refuse, or no room: the sign-in stands */ }
   }
 
-  async function signIn(input: { provider: Provider; idToken?: string; authCode?: string; nonce?: string; receipts?: Receipt[]; deviceLabel?: string; stopOthers?: boolean; replaces?: string }) {
+  async function signIn(input: { provider: Provider; idToken?: string; authCode?: string; nonce?: string; receipts?: Receipt[]; deviceLabel?: string; stopOthers?: boolean; replaces?: string; heldK?: string }) {
     // Only the subject leaves the sign-in check; it is used for K and then goes out of scope.
     const k = await deriveK(input.provider, await subjectOf(input));
+    // A device that holds an account stops that account only (contract 1.16): another account on the sheet is refused before any write.
+    // heldK comes from the client: a wrong one can only refuse the caller's own sign-in.
+    if (input.heldK !== undefined && input.heldK !== null && (typeof input.heldK !== "string" || input.heldK.toLowerCase() !== k)) fail("account_mismatch");
     await refuseReplaced(input.replaces);
     const { refs, credited, receiptResults } = await readReceipts(k, input.receipts, []);
     const { entitlements, kept } = await evaluate(k, refs);

@@ -181,17 +181,17 @@ class PlayBilling(
         scope.launch { onPurchasesUpdated(update, infos, waiter, delivery) }
     }
 
-    /** The receipts of every purchase Play still holds for this account (subscriptions and one-time products), minus those refused in this run. */
-    suspend fun receipts(): List<Receipt> {
+    /** The receipts of every purchase Play still holds for this account (subscriptions and one-time products), minus those refused in this run unless [all]. */
+    suspend fun receipts(all: Boolean = false): List<Receipt> {
         connect()
-        val all = listOf(BillingClient.ProductType.SUBS, BillingClient.ProductType.INAPP).flatMap { type ->
+        val purchases = listOf(BillingClient.ProductType.SUBS, BillingClient.ProductType.INAPP).flatMap { type ->
             val r = client.queryPurchasesAsync(QueryPurchasesParams.newBuilder().setProductType(type).build())
             if (r.billingResult.responseCode != BillingClient.BillingResponseCode.OK) throw LoginBillingException("billing_unavailable")
             r.purchasesList.map { it.info() }
         }
-        val held = receiptsOf(all)
+        val held = receiptsOf(purchases)
         delivery.held(held)
-        return delivery.fresh(held)
+        return if (all) held else delivery.fresh(held)
     }
 
     /** Product ids of purchases on this device the server answered other_account (contract 1.13); empty when none. */

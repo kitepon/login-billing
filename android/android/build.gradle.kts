@@ -1,4 +1,4 @@
-version = "0.7.1"
+version = "0.7.2"
 
 plugins {
     alias(libs.plugins.android.library)
