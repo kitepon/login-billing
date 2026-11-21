@@ -580,6 +580,9 @@ class OtherDevice(
                             beforeKeep()
                             passStore.set(pass)
                             signIn++
+                            memoryKind = PassKind.HANDOFF
+                            memoryK = null
+                            memoryEntitlements = null
                         }
                     }
                     return theirs
