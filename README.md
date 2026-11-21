@@ -10,6 +10,7 @@ Apple/Google sign-in only, App Store / Google Play only, and nothing about login
 | web | `js/src/web` | browser / desktop entry of the same npm package |
 | apple | `Package.swift`, `apple/` | Swift package (iOS 17, macOS 14) |
 | android | `android/core`, `android/android` | Kotlin JVM core + Android library |
+| android .NET | `android/dotnet` | facade over the android part + C# layer, a NuGet package for .NET Android apps |
 
 Diagrams (the source of truth for structure, updated before code): [function diagram](docs/function-diagram.md), [data flow](docs/data-flow.md), [wire contract v1](docs/wire-v1.md). Test vectors: `vectors/`.
 
@@ -18,6 +19,7 @@ Pin one release and its checksum:
 - npm: `npm install https://github.com/kitepon/login-billing/releases/download/vX.Y.Z/kitepon-login-billing-X.Y.Z.tgz`, then check the sha256 in the release notes. Private repo: download with `gh release download` and vendor the tgz.
 - Swift: add the package at tag `vX.Y.Z` (exact version).
 - Android: the `.aar` / `.jar` assets of the release, verified by sha256.
+- .NET Android (net10.0-android, SupportedOSPlatformVersion 26 or higher): download `Kitepon.LoginBilling.Android.X.Y.Z.nupkg`, check its sha256, put it in a folder listed as a package source in your nuget.config, and add one `<PackageReference Include="Kitepon.LoginBilling.Android" Version="X.Y.Z" />`. Its NuGet dependencies (AndroidX Credentials, Play Billing, Play services, Kotlin) come with it. Do not also reference Xamarin.Android.Google.BillingClient yourself at another version, and do not keep your own Play Billing code (one BillingClient per app). Use `new Kitepon.LoginBilling.LoginBilling(context, serverClientId, baseUrl)` once per app; every call is a Task, failures are `LoginBillingException(Code, Status)`. For your own HttpClient use `new HttpClient(lb.CreateHttpHandler())`. The handoff calls (QR login) are not in the .NET part yet.
 
 ## Boundaries
 Canonical text: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/boundaries.md (Owner, 2026-11-20 10:12 JST).
@@ -53,4 +55,5 @@ authorizedRequest is the simple path. A product that keeps its own HTTP stack us
 ## Development
 - JS: `cd js && npm ci && npm test` (build + node --test; `npm run test:workerd` runs the handler under workerd).
 - Kotlin: `cd android && ./gradlew test` (JDK 21, Android SDK platform 36).
+- .NET Android: `android/dotnet/build.sh` (needs dotnet 10 with the android workload): facade tests, the .nupkg in `android/dotnet/out`, and a Release build of the sample with R8 warnings on.
 - Swift: `swift test` on a Mac (no signing); StoreKit and Keychain tests need an app process: `cd apple/StoreKitHost && xcodebuild test -project StoreKitHost.xcodeproj -scheme StoreKitHost -destination 'platform=iOS Simulator,name=<device>' CODE_SIGNING_ALLOWED=NO` (the Keychain test runs only with a signed host and `TEST_RUNNER_LB_KEYCHAIN_TEST=1`).

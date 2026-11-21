@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The .NET Android part (docs/function-diagram.md "Android .NET part"). Built by android/dotnet/build.sh after gradle. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Kitepon.LoginBilling</RootNamespace>
+    <PackageId>Kitepon.LoginBilling.Android</PackageId>
+    <Version>0.9.0</Version>
+    <Authors>kitepon</Authors>
+    <Description>login-billing for .NET Android: Google sign-in, the pass, Play purchases and receipts through the library's Kotlin android part.</Description>
+    <LibVersion>$(Version)</LibVersion>
+    <!-- BG8605/8606 report the facade's Kotlin-internal helpers (public in bytecode) being dropped before Transforms/Metadata.xml runs.
+         The bound surface is checked elsewhere: LoginBilling.cs calls every member it needs, and the sample's R8 run has warnings on. -->
+    <NoWarn>$(NoWarn);BG8605;BG8606</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <AndroidLibrary Include="../build/outputs/aar/dotnet-release.aar" />
+    <AndroidLibrary Include="../../android/build/outputs/aar/android-release.aar" Bind="false" />
+    <AndroidLibrary Include="../../core/build/libs/core-$(LibVersion).jar" Bind="false" />
+    <!-- No NuGet binding of billing-ktx past 7.1.1: the Maven artifact itself, unbound; billing itself comes from Xamarin.Android.Google.BillingClient. -->
+    <AndroidMavenLibrary Include="com.android.billingclient:billing-ktx" Version="9.1.0" Repository="Google" Bind="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Xamarin.AndroidX.Credentials" Version="1.6.0.1" />
+    <PackageReference Include="Xamarin.AndroidX.Credentials.PlayServicesAuth" Version="1.6.0.2" />
+    <PackageReference Include="Xamarin.Google.Android.Libraries.Identity.GoogleId" Version="1.1.0.16" />
+    <PackageReference Include="Xamarin.GooglePlayServices.Auth" Version="122.0.0" />
+    <PackageReference Include="Xamarin.Android.Google.BillingClient" Version="9.1.0.2" />
+    <PackageReference Include="Xamarin.GooglePlayServices.Code.Scanner" Version="116.1.0.17" />
+    <PackageReference Include="Xamarin.KotlinX.Serialization.Json" Version="1.11.0.1" />
+    <PackageReference Include="Xamarin.KotlinX.Coroutines.Android" Version="1.11.0.1" />
+    <PackageReference Include="Xamarin.KotlinX.Coroutines.Core" Version="1.11.0.1" />
+    <PackageReference Include="Xamarin.Kotlin.StdLib" Version="2.4.0.1" />
+  </ItemGroup>
+</Project>

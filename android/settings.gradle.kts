@@ -5,4 +5,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "login-billing"
-include(":core", ":android")
+include(":core", ":android", ":dotnet")
