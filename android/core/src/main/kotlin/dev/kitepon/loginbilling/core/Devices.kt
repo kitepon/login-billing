@@ -97,17 +97,36 @@ private class TakeReply(val status: String, val pass: String? = null)
 
 private fun receiptsJson(receipts: List<Receipt>) = wireJson.encodeToJsonElement(ListSerializer(Receipt.serializer()), receipts)
 
-/** The phone side: signs in, holds the pass, approves other devices. */
+/** What the phone holds (contract 1.10): no pass, a pass from its own sign-in, or a pass another phone approved by QR. */
+enum class PassKind { NONE, STORE, HANDOFF }
+
+/** The phone side: signs in, holds the pass, approves other devices; or is itself logged in by a store device of the other store. */
 class StoreDevice(
     wire: WireClient,
     passStore: PassStore,
     private val linked: LinkedDevicesStore,
     private val clock: Clock = Clock.systemUTC(),
     private val account: AccountStore = MemoryAccountStore(),
+    pollMs: Long = 2_000,
 ) : PassSession(wire, passStore) {
     /** The live entitlements the server last answered with (empty until sign-in or attachReceipts). */
     var entitlements: List<Entitlement> = emptyList()
         private set
+
+    // Takes a handoff pass into the same pass store; what an earlier sign-in left goes first, so the kind reads right.
+    private val receiver = OtherDevice(wire, passStore, pollMs, clock, beforeKeep = ::forgetAccount)
+
+    /** Only signIn writes the account, so a pass without one is a handoff pass. */
+    val passKind: PassKind get() = when {
+        passStore.get() == null -> PassKind.NONE
+        account.get() != null -> PassKind.STORE
+        else -> PassKind.HANDOFF
+    }
+
+    /** Refuses before any request what only a store pass may do (the server would answer not_store_device). */
+    fun checkStoreDevice() {
+        if (passKind == PassKind.HANDOFF) throw LoginBillingException("not_store_device")
+    }
 
     /** The mark for purchases, from the last sign-in (null when signed out). */
     val purchaseMark: String? get() = account.get()?.purchaseMark
@@ -115,7 +134,29 @@ class StoreDevice(
     /** The mark a purchase needs. No pass (or no mark) means no purchase: the store would charge and the server could never acknowledge it. */
     fun requirePurchaseMark(): String {
         passStore.get() ?: throw LoginBillingException("pass_invalid")
+        checkStoreDevice()
         return purchaseMark ?: throw LoginBillingException("pass_invalid")
+    }
+
+    /** Devices this phone logged in; a handoff pass has none. */
+    fun linkedDevices(): List<LinkedDevice> {
+        checkStoreDevice()
+        return linked.list()
+    }
+
+    /** Being logged in by a store device of the other store (QR or short code). One pass per device: refused while a pass is kept. */
+    suspend fun startLogin(deviceLabel: String): LoginStart {
+        if (passStore.get() != null) throw LoginBillingException("signed_in")
+        return receiver.startLogin(deviceLabel)
+    }
+
+    /** Polls until the other phone confirmed, then keeps the handoff pass (see [OtherDevice.waitForPass]). */
+    suspend fun waitForPass() = receiver.waitForPass()
+
+    private fun forgetAccount() {
+        entitlements = emptyList()
+        account.delete()
+        linked.clear()
     }
 
     /** A fresh server-issued nonce (valid 5 minutes, used once) for [signIn]. */
@@ -159,6 +200,7 @@ class StoreDevice(
      * receiptResults holds one verdict per receipt, in order. A receipt never fails the call.
      */
     suspend fun attachReceipts(receipts: List<Receipt>): ReceiptResult {
+        checkStoreDevice()
         var credited = emptyList<Credited>()
         var results = emptyList<ReceiptOutcome>()
         for (chunk in receipts.chunked(MAX_RECEIPTS_PER_CALL).ifEmpty { listOf(emptyList()) }) {
@@ -176,6 +218,7 @@ class StoreDevice(
      * ("Log in <label>? Number NN") and answers the user's choice. Returns the issued pass id, or null when declined.
      */
     suspend fun approve(input: String, confirm: suspend (deviceLabel: String, checkNumber: String) -> Boolean): String? {
+        checkStoreDevice()
         val body = when (val target = Handoff.parse(input)) {
             is SlotId -> buildJsonObject { put("slotId", target.id) }
             is ShortCode -> buildJsonObject { put("shortCode", target.code) }
@@ -190,19 +233,19 @@ class StoreDevice(
     /** Everything of this account leaves the device: pass, k, purchase mark, linked-device list. A call that did not reach the server keeps it all, so sign-out can be retried. */
     override suspend fun signOut() {
         super.signOut()
-        entitlements = emptyList()
-        account.delete()
-        linked.clear()
+        forgetAccount()
     }
 
     /** Stops one device this phone logged in. */
     suspend fun stop(passId: String) {
+        checkStoreDevice()
         authed("refuse", buildJsonObject { put("passId", passId) }, JsonObject.serializer())
         linked.remove(passId)
     }
 
     /** Lost or stolen device: every other pass of this account that logged in before now stops; this device's pass is re-issued and kept. */
     suspend fun stopAllOthers() {
+        checkStoreDevice()
         val r = authed("stop-all-others", buildJsonObject {}, StopAllReply.serializer())
         r.pass?.let(passStore::set)
         linked.clear()
@@ -215,7 +258,13 @@ private class StopAllReply(val ok: Boolean = false, val pass: String? = null)
 class LoginStart(val qrPayload: String, val shortCode: String, val checkNumber: String, val expiresAt: String)
 
 /** A device without a store (Linux desktop and the like): logged in by a store device through QR or short code. */
-class OtherDevice(wire: WireClient, passStore: PassStore, private val pollMs: Long = 2_000, private val clock: Clock = Clock.systemUTC()) : PassSession(wire, passStore) {
+class OtherDevice(
+    wire: WireClient,
+    passStore: PassStore,
+    private val pollMs: Long = 2_000,
+    private val clock: Clock = Clock.systemUTC(),
+    private val beforeKeep: () -> Unit = {},
+) : PassSession(wire, passStore) {
     private var slotId: String? = null
     private var takeSecret: String? = null // never leaves this object
     private var expiresAt: Instant? = null
@@ -247,7 +296,9 @@ class OtherDevice(wire: WireClient, passStore: PassStore, private val pollMs: Lo
                 null
             }
             if (t?.status == "ready") {
-                passStore.set(t.pass ?: throw LoginBillingException("internal"))
+                val pass = t.pass ?: throw LoginBillingException("internal")
+                beforeKeep()
+                passStore.set(pass)
                 forgetSlot()
                 return
             }

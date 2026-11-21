@@ -1,6 +1,17 @@
 import AuthenticationServices
 import Foundation
 
+/// What this device holds (contract 1.10): no pass, a pass from its own sign-in, or a pass a phone of the other store approved by QR.
+public enum PassKind: String, Sendable { case none, store, handoff }
+
+/// What a phone of the other store needs to log this device in: show qrPayload as a QR, the short code and the check number.
+public struct LoginStart: Equatable, Sendable {
+    public let qrPayload: String
+    public let shortCode: String
+    public let checkNumber: String
+    public let expiresAt: Date
+}
+
 /// The apple part's public face (docs/function-diagram.md). Errors are LoginBillingError: the wire code only.
 public actor LoginBillingClient {
     /// The server takes at most 20 receipts per call.
@@ -14,6 +25,9 @@ public actor LoginBillingClient {
     /// Transaction ids the server called other_account or invalid: kept unfinished and not sent again in this run.
     private var skipped = Set<String>()
     private var listener: Task<Void, Never>?
+    /// The open handoff slot of startLogin; the take secret never leaves the actor.
+    private var handoff: (slotId: String, takeSecret: String, expiresAt: Date)?
+    var pollNanoseconds: UInt64 = 2_000_000_000
 
     /// Throws bad_base_url unless baseURL is https (http only for localhost, 127.0.0.1, [::1]): the pass goes only to this base.
     public init(baseURL: URL, store: PassStore = KeychainPassStore(), configuration: URLSessionConfiguration = .ephemeral) throws {
@@ -34,19 +48,66 @@ public actor LoginBillingClient {
     public var k: String? { store.readString(Account.k) }
     /// What a purchase carries (appAccountToken); nil when signed out.
     public var purchaseMark: String? { store.readString(Account.purchaseMark) }
+    /// Only signIn writes K, so a pass without K is a handoff pass.
+    public var passKind: PassKind { pass == nil ? .none : k != nil ? .store : .handoff }
+
+    /// Refuses before any request what only a store pass may do (the server would answer not_store_device).
+    private func requireStoreDevice() throws {
+        if passKind == .handoff { throw LoginBillingError(code: "not_store_device") }
+    }
+
+    /// Being logged in by a phone of the other store (QR or short code; contract 1.10). One pass per device: refused with signed_in while a pass is kept.
+    public func startLogin(deviceLabel: String) async throws -> LoginStart {
+        guard pass == nil else { throw LoginBillingError(code: "signed_in") }
+        let a = try await wire.handoffStart(deviceLabel: deviceLabel)
+        guard let expiresAt = parseDate(a.expiresAt) else { throw LoginBillingError(code: "bad_response") }
+        handoff = (a.slotId, a.takeSecret, expiresAt)
+        return LoginStart(qrPayload: a.qrPayload, shortCode: a.shortCode, checkNumber: a.checkNumber, expiresAt: expiresAt)
+    }
+
+    /// Polls until the other phone confirmed, then keeps the handoff pass. Network errors, 5xx and 429 keep polling until expiresAt;
+    /// slot_gone (expired, wrong tries) or any other error ends the wait. Cancelling the task stops at once and keeps nothing.
+    public func waitForPass() async throws {
+        guard let h = handoff else { throw LoginBillingError(code: "slot_gone") }
+        while true {
+            guard Date() <= h.expiresAt else { handoff = nil; throw LoginBillingError(code: "slot_gone") }
+            var answer: TakeAnswer?
+            do {
+                answer = try await wire.handoffTake(slotId: h.slotId, takeSecret: h.takeSecret)
+            } catch let error as LoginBillingError where error.code == "network" || error.status >= 500 || error.status == 429 {
+            } catch {
+                handoff = nil
+                throw error
+            }
+            try Task.checkCancellation()
+            if answer?.status == "ready" {
+                handoff = nil
+                guard let pass = answer?.pass else { throw LoginBillingError(code: "bad_response") }
+                // What an earlier sign-in left goes first, so the pass is read as a handoff pass.
+                try linkedDeviceList()?.clear()
+                try store.delete(Account.purchaseMark)
+                try store.delete(Account.k)
+                entitlements = []
+                credited = []
+                try slot.set(pass)
+                return
+            }
+            try await Task.sleep(nanoseconds: pollNanoseconds)
+        }
+    }
 
     /// Call at launch and whenever the app comes to the foreground. Starts the listener for purchases that complete outside purchase()
-    /// (once, however often this is called), then sends what StoreKit holds. Signed out: only the listener starts.
+    /// (once, however often this is called), then sends what StoreKit holds. Signed out or a handoff pass: only the listener starts, nothing is sent.
     public func start() async throws {
         if listener == nil {
             listener = StoreKitReceipts.listen { [weak self] pending in await self?.deliver(pending) }
         }
-        if pass != nil { try await refresh() }
+        if passKind == .store { try await refresh() }
     }
 
     private func deliver(_ pending: PendingReceipt) async {
         // Signed out or failed: it stays unfinished and the next refresh or signIn sends it.
-        guard pass != nil else { return }
+        guard passKind == .store else { return }
         try? await send([pending])
     }
 
@@ -103,19 +164,22 @@ public actor LoginBillingClient {
     /// Buys with the purchase mark as appAccountToken, sends the receipt, and finishes the transaction when the server says attached.
     /// A pending purchase (Ask to Buy) that completes later arrives through the listener of start().
     public func purchase(_ productId: String) async throws -> PurchaseResult {
+        try requireStoreDevice()
         guard pass != nil, let mark = purchaseMark.flatMap(UUID.init(uuidString:)) else { throw LoginBillingError(code: "not_signed_in") }
         let (result, pending) = try await StoreKitReceipts.buy(productId, mark: mark)
         if let pending { try await send([pending]) }
         return result
     }
 
-    /// Sends the receipts StoreKit holds (also those an earlier send left unfinished) and renews entitlements.
+    /// Sends the receipts StoreKit holds (also those an earlier send left unfinished) and renews entitlements. A handoff pass: nothing.
     public func refresh() async throws {
+        if passKind == .handoff { return }
         try await send(await StoreKitReceipts.pending())
     }
 
     /// In chunks of 20; at least one call, so entitlements renew even with nothing to send.
     func send(_ pending: [PendingReceipt]) async throws {
+        if passKind == .handoff { return }
         let todo = unsent(pending)
         let chunks = todo.isEmpty ? [[]] : stride(from: 0, to: todo.count, by: Self.chunkSize).map { Array(todo[$0..<min($0 + Self.chunkSize, todo.count)]) }
         for (i, chunk) in chunks.enumerated() {
@@ -146,6 +210,7 @@ public actor LoginBillingClient {
     /// Approves another device's QR payload ("lbq1:<slotId>") or short code, asks the product's screen, and only on true confirms.
     /// Returns the linked device, or nil when the user declined (the slot just expires).
     public func approveQr(_ input: String, confirm: @Sendable (_ deviceLabel: String, _ checkNumber: String) async -> Bool) async throws -> LinkedDevice? {
+        try requireStoreDevice()
         let target = try Self.parseHandoffInput(input)
         let devices = try linkedDeviceList()
         let shown: ApproveAnswer
@@ -163,7 +228,8 @@ public actor LoginBillingClient {
 
     /// Throws when the list cannot be read; an empty list is only ever "nothing stored".
     public func linkedDevices() throws -> [LinkedDevice] {
-        try linkedDeviceList()?.list() ?? []
+        try requireStoreDevice()
+        return try linkedDeviceList()?.list() ?? []
     }
 
     private func linkedDeviceList() throws -> LinkedDevices? {
@@ -172,12 +238,14 @@ public actor LoginBillingClient {
 
     /// Refuses a pass this device issued, and forgets it.
     public func stop(passId: String) async throws {
+        try requireStoreDevice()
         try await wire.refuse(passId: passId)
         try linkedDeviceList()?.remove(passId: passId)
     }
 
     /// Refuses every other pass of this account issued before now; this device keeps the re-issued pass and forgets its linked-device list.
     public func stopAllOthers() async throws {
+        try requireStoreDevice()
         let a = try await wire.stopAllOthers()
         if let pass = a.pass { try slot.set(pass) }
         try linkedDeviceList()?.clear()

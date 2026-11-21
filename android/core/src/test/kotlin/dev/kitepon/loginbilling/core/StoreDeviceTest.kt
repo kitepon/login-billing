@@ -20,6 +20,9 @@ class StoreDeviceTest : ServerTest() {
     private val entitlement = """{"productId":"pro","kind":"subscription","store":"google","expiresAt":"2026-12-01T00:00:00Z"}"""
     private val signedIn = """{"pass":"PASS1","k":"11111111-1111-4111-8111-111111111111","purchaseMark":"11111111-1111-4111-8111-111111111111","entitlements":[$entitlement],"credited":[{"purchaseId":"google:o1","productId":"coins","quantity":3}],"receiptResults":[{"result":"attached"},{"result":"other_account"},{"result":"invalid"},{"result":"store_unreachable"},{"result":"whatever"}]}"""
 
+    /** A signed-in store device: the pass and the account sign-in wrote (a pass alone is a handoff pass). */
+    private fun storePass() { passes.set("PASS1"); account.set(Account("k", "m")) }
+
     @Test fun signInSendsTheBodyAndKeepsThePass() = runBlocking {
         server.enqueue(reply(200, signedIn))
         val r = device.signIn("google", "ID-TOKEN", "NONCE", listOf(Receipt("google", productId = "pro", purchaseToken = "TOK")), "Pixel")
@@ -48,7 +51,7 @@ class StoreDeviceTest : ServerTest() {
     }
 
     @Test fun signInNonceAsksTheServerWithoutAPass() = runBlocking {
-        passes.set("PASS1")
+        storePass()
         server.enqueue(reply(200, """{"nonce":"N-1","expiresAt":"2026-11-20T00:05:00.000Z"}"""))
         assertEquals("N-1", device.signInNonce())
         val req = server.takeRequest()
@@ -64,7 +67,7 @@ class StoreDeviceTest : ServerTest() {
     }
 
     @Test fun attachReceiptsSendsChunksOfTwentyAndJoinsTheVerdicts() = runBlocking {
-        passes.set("PASS1")
+        storePass()
         val ok = """{"result":"attached"}"""
         server.enqueue(reply(200, """{"pass":"PASS2","entitlements":[],"credited":[{"purchaseId":"a","productId":"c","quantity":1}],"receiptResults":[${List(20) { ok }.joinToString(",")}]}"""))
         server.enqueue(reply(200, """{"pass":"PASS3","entitlements":[$entitlement],"credited":[],"receiptResults":[{"result":"invalid"}]}"""))
@@ -81,7 +84,7 @@ class StoreDeviceTest : ServerTest() {
     }
 
     @Test fun receiptsAreSentAlsoWhenThereIsNoneToAskForEntitlements() = runBlocking {
-        passes.set("PASS1")
+        storePass()
         server.enqueue(reply(200, """{"pass":"PASS2","entitlements":[$entitlement]}"""))
         assertEquals(1, device.attachReceipts(emptyList()).entitlements.size)
         assertEquals("[]", server.takeRequest().json()["receipts"]!!.jsonArray.toString())
@@ -98,12 +101,12 @@ class StoreDeviceTest : ServerTest() {
 
     @Test fun deadPassAnswersDeleteTheStoredPass() = runBlocking {
         for (code in listOf("pass_invalid", "pass_expired", "pass_refused")) {
-            passes.set("PASS1")
+            storePass()
             server.enqueue(reply(401, """{"error":"$code"}"""))
             assertEquals(code, failure { device.attachReceipts(emptyList()) }.code)
             assertNull(passes.get())
         }
-        passes.set("PASS1")
+        storePass()
         server.enqueue(reply(403, """{"error":"not_store_device"}"""))
         failure { device.stopAllOthers() }
         assertEquals("PASS1", passes.get())
@@ -132,7 +135,7 @@ class StoreDeviceTest : ServerTest() {
     }
 
     @Test fun stopAllOthersKeepsTheReissuedPassAndClearsTheList() = runBlocking {
-        passes.set("PASS1")
+        storePass()
         linked.add(LinkedDevice("p1", "PC", "2026-11-20T00:00:00Z"))
         server.enqueue(reply(200, """{"ok":true,"pass":"PASS2"}"""))
         device.stopAllOthers()
@@ -144,7 +147,7 @@ class StoreDeviceTest : ServerTest() {
     }
 
     @Test fun storeDeviceAuthorizedRequestKeepsARenewal() = runBlocking {
-        passes.set("PASS1")
+        storePass()
         server.enqueue(reply(200, "{}", "Login-Billing-Pass" to "PASS2"))
         val r = device.authorizedRequest(server.url("/api/me").toString())
         assertEquals(200, r.status)
@@ -153,7 +156,7 @@ class StoreDeviceTest : ServerTest() {
     }
 
     @Test fun passHeaderOnlyForTheBaseOrigin() {
-        passes.set("PASS1")
+        storePass()
         assertEquals("Bearer PASS1", device.passHeader(server.url("/api/items").toString()))
         assertNull(device.passHeader("https://evil.example/api/items"))
         passes.delete()
@@ -162,7 +165,7 @@ class StoreDeviceTest : ServerTest() {
 
     @Test fun noteResponseKeepsARenewalDropsADeadPassAndIgnoresForeignOrStaleAnswers() {
         val base = server.url("/api/items").toString()
-        passes.set("PASS1")
+        storePass()
         device.noteResponse("https://evil.example/x", 200, { if (it == "Login-Billing-Pass") "EVIL" else null })
         assertEquals("PASS1", passes.get())
         device.noteResponse(base, 200, { if (it == "Login-Billing-Pass") "PASS2" else null }, sent = "Bearer PASS1")
@@ -188,7 +191,7 @@ class StoreDeviceTest : ServerTest() {
     }
 
     @Test fun attachReceiptsReplacesThePass() = runBlocking {
-        passes.set("PASS1")
+        storePass()
         server.enqueue(reply(200, """{"pass":"PASS2","entitlements":[$entitlement],"credited":[]}"""))
         val r = device.attachReceipts(listOf(Receipt("google", productId = "pro", purchaseToken = "TOK")))
         val req = server.takeRequest()
@@ -205,7 +208,7 @@ class StoreDeviceTest : ServerTest() {
     }
 
     @Test fun approveByQrConfirmedRecordsTheIssuedDevice() = runBlocking {
-        passes.set("PASS1")
+        storePass()
         server.enqueue(reply(200, """{"slotId":"$SLOT","deviceLabel":"Linux PC","checkNumber":"42"}""", "Login-Billing-Pass" to "PASS-RENEWED"))
         server.enqueue(reply(200, """{"issuedPassId":"PID-9"}"""))
         var shown: Pair<String, String>? = null
@@ -224,7 +227,7 @@ class StoreDeviceTest : ServerTest() {
     }
 
     @Test fun approveByShortCodeSendsTheNormalizedCode() = runBlocking {
-        passes.set("PASS1")
+        storePass()
         server.enqueue(reply(200, """{"slotId":"$SLOT","deviceLabel":"Mac","checkNumber":"07"}"""))
         server.enqueue(reply(200, """{"issuedPassId":"PID-1"}"""))
         device.approve(" abcd-2345 ") { _, _ -> true }
@@ -232,7 +235,7 @@ class StoreDeviceTest : ServerTest() {
     }
 
     @Test fun approveDeclinedConfirmsNothing() = runBlocking {
-        passes.set("PASS1")
+        storePass()
         server.enqueue(reply(200, """{"slotId":"$SLOT","deviceLabel":"Linux PC","checkNumber":"42"}"""))
         assertNull(device.approve("lbq1:$SLOT") { _, _ -> false })
         assertEquals(1, server.requestCount)
@@ -240,7 +243,7 @@ class StoreDeviceTest : ServerTest() {
     }
 
     @Test fun approveErrorsPassThroughAndBadInputIsNotSent() = runBlocking {
-        passes.set("PASS1")
+        storePass()
         server.enqueue(reply(402, """{"error":"no_entitlement"}"""))
         assertEquals("no_entitlement", failure { device.approve("lbq1:$SLOT") { _, _ -> true } }.code)
         assertEquals("bad_request", failure { device.approve("not a code!") { _, _ -> true } }.code)
@@ -248,7 +251,7 @@ class StoreDeviceTest : ServerTest() {
     }
 
     @Test fun stopRefusesAndForgetsTheDevice() = runBlocking {
-        passes.set("PASS1")
+        storePass()
         linked.add(LinkedDevice("PID-9", "Linux PC", "t"))
         server.enqueue(reply(200, """{"ok":true}"""))
         device.stop("PID-9")
@@ -259,7 +262,7 @@ class StoreDeviceTest : ServerTest() {
     }
 
     @Test fun stopFailureKeepsTheDeviceInTheList() = runBlocking {
-        passes.set("PASS1")
+        storePass()
         linked.add(LinkedDevice("PID-9", "Linux PC", "t"))
         server.enqueue(reply(400, """{"error":"bad_request"}"""))
         failure { device.stop("PID-9") }
@@ -291,14 +294,14 @@ class StoreDeviceTest : ServerTest() {
     }
 
     @Test fun signOutOfADeadPassStillClears() = runBlocking {
-        passes.set("PASS1")
+        storePass()
         server.enqueue(reply(401, """{"error":"pass_expired"}"""))
         device.signOut()
         assertNull(passes.get())
     }
 
     @Test fun signOutFailureKeepsThePassForARetry() = runBlocking {
-        passes.set("PASS1")
+        storePass()
         server.enqueue(reply(500, """{"error":"internal"}"""))
         account.set(Account("k", "m"))
         linked.add(LinkedDevice("p1", "PC", "t"))
