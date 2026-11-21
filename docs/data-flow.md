@@ -34,6 +34,17 @@ Each flow names the function, the wire path (docs/wire-v1.md) and everything wri
    - The access and refresh tokens are revoked and never kept.
    Then as flow 1 step 4 (receipts).
 
+## 1c. Web sign-in (contract 1.20; design-reading3.md 2.2-2.3)
+1. Device -> websignin/start { provider, return, secretHash, stopOthers?, heldK? }. The return is checked against the product's forms; the server writes weblogin:<loginId> { provider, return, secret hash, nonce, PKCE verifier (Google), stopOthers, heldK, callback address } and wstate:<state> -> loginId, 10 minutes. Answer { loginId, providerUrl }.
+2. The system browser opens providerUrl; the person signs in at Apple or Google (no scope).
+3. Provider -> GET websignin/callback?code&state. The server takes wstate (one use), exchanges the code (Google: client secret and verifier; Apple: a client-secret JWT signed per exchange), checks the id token as signin does (Apple nonce claim = sha256hex(nonce)), derives K, and writes K and the hash of a new result code into the record (60 s). A provider error, a failed exchange or token check deletes the record and redirects with error=signin_cancelled or signin_failed.
+4. The callback answers a 302 of that same browser to the stored return with result=<code> (no-referrer, no-store). An unknown or used state gets a plain page.
+5. Device -> websignin/take { loginId, secret, resultCode }. The record is taken (one use) before any comparison; all three must fit, constant time. heldK of another account: account_mismatch, nothing written. stopOthers: notBefore = now for K in this step (onPassEnded allExcept). Answer { pass (signed, new pass id), k, entitlements }.
+Written: the web-login record and its state (10 minutes or pickup). No identity, no e-mail, no subject.
+
+## 1d. One-use records (contract 1.20)
+Every one-use record is spent by Storage.take, a single read-and-delete call: the sign-in nonce, the ready handoff slot at take, the web-login state and record, the proof code. Of two parallel requests exactly one gets it. A get followed by a delete let both pass across Durable Object calls (BellTeam's Worker on 0.7.2).
+
 ## 2. Other device logged in by QR or short code (design 4.2)
 1. Other device -> POST handoff/start { deviceLabel } -> { slotId, qrPayload, shortCode, takeSecret, checkNumber, expiresAt }. Written: slot:<slotId> = { label, checkNumber, takeHash, tries 0, state "open" } and code:<shortCode> = slotId, both for 5 minutes.
 2. Store device scans the QR (scanners ignore codes without lbq1:) or types the short code -> POST handoff/approve { slotId | shortCode } with its pass.
@@ -68,6 +79,19 @@ The apple or android part runs flow 2 as the other device: startLogin(deviceLabe
 - An answer of the current sign-in is applied in full: receipt words, entitlements, credited items, finishing, the run's memory of refused purchases; purchase() answers the server's word, never pass_changed because another call of the same sign-in renewed the pass meanwhile.
 - No attached contract is lost through two answers of one sign-in: receipts go one call at a time (each carries the pass the previous answer gave), a pass from a receipt answer replaces the current pass, and a pass from a plain renewal (Login-Billing-Pass, noteResponse) is kept only while the pass it was sent with is still current. noteResponse without the sent header does nothing.
 - A sign-in over a kept pass sends it as replaces; on the answer the part removes the kept pass first, then writes K and the purchase mark, then the new pass. An interrupted sign-in leaves no pass. The server refuses the replaced pass id in the same call.
+
+## 2d. Receiving the contract from the phone (contract 1.20; design-reading3.md 3)
+1. A signed device -> handoff/start with its pass: the slot records its K and pass id; QR, short code, check number and payloads as in 2 and 2a.
+2. The phone approves with its store pass: another K -> account_mismatch, nothing written; the starter's K already entitled (exempt, billing off) -> { outcome: "not_needed" }; no live contract -> no_entitlement.
+3. The phone shows label and check number; confirm compares the account again and keeps the phone's contract refs in the slot; issuedPassId is the starter's own pass id.
+4. The starter takes with its pass and take secret: the pass must be the slot's starter; the slot is taken (one use); the starter's pass is re-issued with its refs plus the phone's: kind signed, same pass id, same login start.
+5. The phone records the pass id and label in its device list as today; stop and stop-all-others end it.
+While oldHandoff is on, a handoff/start without a pass runs flow 2 unchanged and its confirm issues a handoff pass; when off, it is refused.
+
+## 2e. Proof to a user's own server and the ticket (contract 1.20; design-reading3.md 4.2, 4.6)
+1. App -> prove/start { audience, nonce, ticketFor? } with its store or signed pass (a handoff pass: not_store_device). The server keeps proof:<code> with what check answers now (k, pass id, entitlements, refs, login start), the audience, nonce and ticketFor, 60 seconds.
+2. The app gives the code to its server; the server -> prove/take { code, audience, nonce }: the code is taken (one use) and compared; a wrong audience or nonce has spent it (proof_gone). Answer { k, passId, entitlements, ticket? }.
+3. The ticket (when ticketFor was given) is sealed with its own AAD: k, pass id, login start, refs, value, issue time. ticket/check opens it, ends it when its pass id is refused, notBefore passed its login start or after 14 days, else asks the stores for its refs. Nothing is stored for it. A ticket never opens where a pass is expected and a pass never as a ticket.
 
 ## 3. Every request (design 4.3)
 1. Device -> the product's route (or a library path) with the pass: Bearer, or the cookie plus the Origin check (wire-v1: Origin headers, Sec-Fetch-* headers and the method only; the URL the server sees is never trusted, since a proxy rewrites it). Clients send the pass only to the base origin over https (localhost excepted).
