@@ -233,6 +233,47 @@ foreach (var provider in new[] { "google", "apple" })
         && HomeConnection.AudienceOf("http://192.168.1.5:4180/") == "http://192.168.1.5:4180" && HomeConnection.AudienceOf("ftp://x") is null, "the audience is scheme://host[:port]");
 }
 
+// 9. Contract 1.23: a store that does not exist yet (a fresh install: no file, no folder) is "no pass", never an error.
+// Each case below starts from an app folder that does not exist: <tmp>/lb-fresh-<guid>/App/login-billing/pass, nothing of it on disk.
+{
+    var top = Path.Combine(Path.GetTempPath(), "lb-fresh-" + Guid.NewGuid().ToString("N"));
+    string Fresh(string name) => Path.Combine(top, name, "App", "login-billing", "pass");
+    try
+    {
+        var empty = new FilePassStore(Fresh("empty"));
+        Check(empty.Read() is null, "fresh: read answers no pass");
+        empty.Delete();
+        Check(!Directory.Exists(Path.Combine(top, "empty")), "fresh: delete succeeds and changes nothing");
+
+        var first = new DesktopLoginBilling(api, new FilePassStore(Fresh("signin")));
+        await first.SignInWebAsync("google", Browser("person-i"));
+        Check(first.PassKind == PassKind.Signed && File.Exists(Fresh("signin")), "fresh: the first web sign-in keeps its pass (the first write makes the folder)");
+        if (!OperatingSystem.IsWindows()) Check(File.GetUnixFileMode(Fresh("signin")) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "fresh: the new pass file is 0600");
+        await first.SignOutAsync();
+        Check(!File.Exists(Fresh("signin")), "the sign-out after it removes the pass");
+
+        await new DesktopLoginBilling(api, new FilePassStore(Fresh("signout"))).SignOutAsync();
+        Check(!Directory.Exists(Path.Combine(top, "signout")), "fresh: a sign-out with nothing stored succeeds and writes nothing");
+
+        var owner = new DesktopLoginBilling(api, new FilePassStore(Fresh("home")));
+        await owner.SignInWebAsync("apple", Browser("person-d"));
+        var homeStore = new MemoryHomeStore();
+        var s9 = await new HomeConnection(homeStore, owner.ProveStartAsync).ConnectHomeAsync(root + "/home/v1", "desktop");
+        Check(s9.SessionId.Length > 0 && homeStore.Record is not null, "fresh: a home connection from a new machine (a later login of the owner)");
+
+        if (!OperatingSystem.IsWindows())
+        {
+            var locked = new FilePassStore(Fresh("locked"));
+            locked.Write(new StoredPass("P", "signed", "K"));
+            var folder = Path.GetDirectoryName(Fresh("locked"))!;
+            File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            try { Check((await Fails(() => { locked.Delete(); return Task.CompletedTask; })).Code == "pass_store_unavailable", "a delete that fails for another reason (folder not writable) is pass_store_unavailable"); }
+            finally { File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+        }
+    }
+    finally { if (Directory.Exists(top)) Directory.Delete(top, true); }
+}
+
 Console.WriteLine("desktop checks: all passed");
 return 0;
 

@@ -122,6 +122,7 @@ signIn audiences (Apple bundle ids, Google client ids); stores (Apple bundleId, 
 
 ## Client functions (contract section 3)
 1.22 in every part that signs in on the web: the provider address from websignin/start is opened only when it is https on accounts.google.com (google) or appleid.apple.com (apple), else signin_failed and nothing opens; heldK goes only with stopOthers and then whenever a pass is kept (the JVM OtherDevice asks check first when it does not know the account in this run). Desktop .NET, an unreadable pass store: silent calls answer pass_store_unavailable; a plain sign-in and a sign-out the person asks for go through and replace or remove the record (a stopOthers sign-in over it: pass_store_unavailable); startLogin asks check before the QR.
+1.23, every file store the library ships (desktop FilePassStore on both the file and the DPAPI path, JVM LibraryFiles): a store that does not exist yet (no file, no folder) is "no pass": read answers none, delete succeeds and changes nothing, the first write makes the folder. pass_store_unavailable only for a record that exists and cannot be read or removed (a JVM delete that leaves the file is now that error, no longer a silent success).
 
 | Part | Functions |
 |---|---|
