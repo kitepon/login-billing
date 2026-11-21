@@ -14,6 +14,9 @@ import java.security.SecureRandom
 /** How long a web sign-in lives at the operator (contract 1.20, webLoginMinutes); a part waits for its return this long at most. */
 const val WEB_LOGIN_MS = 10 * 60_000L
 
+/** A platform return (the Auth Tab) puts the platform's numeric failure reason under this key; it becomes LoginBillingException.reason. */
+const val REASON_PARAM = "lb_reason"
+
 /**
  * Where the operator sends the browser that signed in (contract 1.20, design 2.3): a place on this same machine that only this app reads.
  * [await] answers the return's query parameters (result, or error) or null when nothing came in time. A part never accepts a result typed in by hand.

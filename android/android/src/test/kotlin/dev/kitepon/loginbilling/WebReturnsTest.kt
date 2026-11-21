@@ -29,4 +29,16 @@ class WebReturnsTest {
         assertEquals(mapOf("error" to "signin_failed"), returnParams("dev.example.app:/lb?error=signin_failed", "dev.example.app:/lb"))
         assertNull(returnParams("other.app:/lb?result=x", "dev.example.app:/lb"))
     }
+
+    @Test fun aPlatformFailureCarriesItsNumber() = runBlocking {
+        val r = AuthTabReturn(link)
+        assertTrue(r.failed(3))
+        assertEquals(mapOf("error" to "signin_failed", "lb_reason" to "3"), r.await(1000))
+    }
+
+    @Test fun theProvidersReasonIsTheNumberOnly() {
+        assertEquals(28444, providerReason(Exception("[28444] Developer console is not set up correctly.")))
+        assertEquals(null, providerReason(Exception("no number here")))
+        assertEquals(10, providerReason(RuntimeException("wrapped", com.google.android.gms.common.api.ApiException(com.google.android.gms.common.api.Status(10)))))
+    }
 }

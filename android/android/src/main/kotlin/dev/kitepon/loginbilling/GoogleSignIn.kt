@@ -28,8 +28,8 @@ object GoogleSignIn {
             CredentialManager.create(activity).getCredential(activity, request).credential
         } catch (_: GetCredentialCancellationException) {
             throw LoginBillingException("signin_cancelled")
-        } catch (_: GetCredentialException) {
-            throw LoginBillingException("signin_failed")
+        } catch (e: GetCredentialException) {
+            throw LoginBillingException("signin_failed", 0, providerReason(e))
         }
         if (credential !is CustomCredential || credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) throw LoginBillingException("signin_failed")
         try {
@@ -38,4 +38,17 @@ object GoogleSignIn {
             throw LoginBillingException("signin_failed")
         }
     }
+}
+
+/**
+ * The provider's numeric reason behind a Credential Manager failure: the status of a Play services ApiException in the cause chain, or the
+ * bracketed number Google puts at the start of the message ("[28444] ..."). A number only: no text of the message is kept.
+ */
+internal fun providerReason(e: Throwable): Int? {
+    var c: Throwable? = e
+    while (c != null) {
+        if (c is com.google.android.gms.common.api.ApiException) return c.statusCode
+        c = c.cause
+    }
+    return Regex("\\[(\\d{1,9})]").find(e.message ?: return null)?.groupValues?.get(1)?.toIntOrNull()
 }

@@ -18,8 +18,12 @@ import java.io.InputStream
 
 const val RENEWED_PASS_HEADER = "Login-Billing-Pass"
 
-/** The message is the code. No token, pass, subject, e-mail, name or purchase token ever goes into an error. */
-class LoginBillingException(val code: String, val status: Int = 0) : Exception(code)
+/**
+ * The message is the code. No token, pass, subject, e-mail, name or purchase token ever goes into an error.
+ * [reason] (device side only): the provider's own numeric reason where the platform gives one (Google's 28444 "not registered for OAuth",
+ * an Auth Tab result code), so a first run can be read from the error. A number only; never sent to the server, never logged by the library.
+ */
+class LoginBillingException(val code: String, val status: Int = 0, val reason: Int? = null) : Exception(code)
 
 internal val wireJson = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
