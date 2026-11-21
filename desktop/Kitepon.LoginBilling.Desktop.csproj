@@ -10,6 +10,7 @@
     <Authors>kitepon</Authors>
     <Description>login-billing for .NET desktop apps (Windows, Linux): web sign-in with a loopback return, the pass in a per-OS store, handoff, proof.</Description>
     <IsTrimmable>true</IsTrimmable>
+    <DefineConstants>$(DefineConstants);LB_DESKTOP</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="tests/**;out/**" />

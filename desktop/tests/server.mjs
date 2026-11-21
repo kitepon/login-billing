@@ -3,12 +3,15 @@
 import http from "node:http";
 import { createLoginBilling, createHandler, MemoryStorage, deriveKWith } from "../../js/dist/server/index.js";
 import { createTestKit } from "../../js/dist/testing/index.js";
+import { createHomePart, createHomeHandler } from "../../js/dist/home/index.js";
 
 const kit = await createTestKit();
 const KKEY = new Uint8Array(32).fill(7);
 const BUNDLE = "dev.example.app";
 const exemptK = await deriveKWith(KKEY, "google", "exempt-person");
-let lb, handler;
+let lb, handler, home, homeHandle;
+let homeDoc, homeOffset = 0; // the home part's own clock: a test moves it with /test/home/advance
+const sessionIds = [];
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
@@ -38,6 +41,14 @@ const server = http.createServer(async (req, res) => {
       await lb.handoffApprove(pass, { slotId });
       await lb.handoffConfirm(pass, { slotId });
       return send(200, "{}");
+    }
+    if (url.pathname === "/test/home/setup") return send(200, JSON.stringify({ code: (await home.setupCode()).code }));
+    if (url.pathname === "/test/home/advance") { homeOffset += Number(url.searchParams.get("ms")); return send(200, "{}"); }
+    if (url.pathname === "/test/home/sweep") return send(200, JSON.stringify((await home.sweep({ used: sessionIds, streaming: [], budgetMs: 5000 })).events));
+    if (url.pathname.startsWith("/home/v1/")) {
+      const r = await homeHandle({ method: req.method, path: url.pathname.slice("/home/v1/".length), headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, String(v)])), body: body || undefined, peer: req.socket.remoteAddress });
+      for (const e of r.events) if (e.type === "session.created") sessionIds.push(e.sessionId);
+      return send(r.status, r.body, r.headers);
     }
     if (url.pathname === "/test/redirect") return send(302, "", { location: "https://evil.example/" });
     if (url.pathname === "/api/me") {
@@ -72,5 +83,13 @@ server.listen(0, "127.0.0.1", () => {
     webSignIn: { publicOrigin: "http://127.0.0.1:" + port, ...kit.webClients(), returns: { loopback: true } },
   });
   handler = createHandler(lb, { prefix: "/auth/v1" });
+  // The real home part, asking this operator in-process; its clock moves apart from the operator's.
+  home = createHomePart({
+    operator: "http://127.0.0.1:" + port + "/auth/v1",
+    store: { load: async () => homeDoc && structuredClone(homeDoc), save: async (d) => { homeDoc = structuredClone(d); } },
+    fetch: async (u, i) => (await handler.handle(new Request(u, i))) ?? new Response("", { status: 404 }),
+    now: () => Date.now() + homeOffset,
+  });
+  homeHandle = createHomeHandler(home);
   console.log("PORT " + port);
 });

@@ -179,6 +179,9 @@ public sealed class LoginBilling(Context context, string serverClientId, string 
     public async Task<string> ProveStartAsync(string audience, string nonce, string? ticketFor = null) =>
         JsonSerializer.Deserialize((await Call(cb => lb.ProveStart(audience, nonce, ticketFor, cb)))!, Wire.Default.CodeAnswer)!.Code;
 
+    /// <summary>The home calls for the user's own server (selfhosted-form.md section 6): this device's pass proves to it; <paramref name="store"/> is the product's.</summary>
+    public HomeConnection HomeConnection(IHomeStore store, TimeSpan? reproveEvery = null) => new(store, (a, n, t, _) => ProveStartAsync(a, n, t), reproveEvery);
+
     /// <summary>The kind and entitlements of the kept pass, asked of the server.</summary>
     public async Task<CheckResult> CheckAsync() => JsonSerializer.Deserialize((await Call(lb.Check))!, Wire.Default.CheckResult)!;
 

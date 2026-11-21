@@ -227,6 +227,9 @@ public sealed class DesktopLoginBilling
         return (await Authed("prove/start", body, ct).ConfigureAwait(false))["code"]!.GetValue<string>();
     }
 
+    /// <summary>The home calls for the user's own server (selfhosted-form.md section 6): this device's pass proves to it; <paramref name="store"/> is the product's.</summary>
+    public HomeConnection HomeConnection(IHomeStore store, TimeSpan? reproveEvery = null) => new(store, ProveStartAsync, reproveEvery);
+
     /// <summary>A request to the product's own routes (base origin only) with the pass; a renewed pass is kept, a dead one dropped. Any status comes back.</summary>
     public async Task<(int Status, string Body)> AuthorizedRequestAsync(string url, string method = "GET", string? body = null, string contentType = "application/json", CancellationToken ct = default)
     {
