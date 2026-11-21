@@ -122,7 +122,7 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
         const asCookie = b.carrier === "cookie";
         if (asCookie) originAllowed(request);
         const r = await lb.handoffTake(b as never);
-        if (r.status !== "ready" || !asCookie) return json(200, r);
+        if (r.status !== "ready" || !asCookie || !("pass" in r) || !r.pass) return json(200, r);
         const headers = new Headers();
         passHeaders(headers, "cookie", r.pass);
         const { pass: _cookie, ...rest } = r;

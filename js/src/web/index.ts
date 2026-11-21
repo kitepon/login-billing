@@ -98,11 +98,11 @@ export function createWebClient(options: WebClientOptions) {
     return json;
   }
 
-  /** A pass taken in a check that failed is never kept: it is refused at the server (cookie mode: the cookie the take set). */
+  /** Bearer: a pass taken in a check that failed is never kept, and it is refused at the server. */
   async function signOutTaken(taken: string | undefined) {
-    const headers = new Headers({ "content-type": "application/json" });
-    if (carrier === "bearer") { if (!taken) return; headers.set("authorization", "Bearer " + taken); }
-    try { await f(base + "/signout", { method: "POST", headers, body: "{}", credentials: carrier === "cookie" ? "include" : "omit" }); } catch { /* it ends with its approver's login at the latest */ }
+    if (!taken) return;
+    const headers = new Headers({ "content-type": "application/json", authorization: "Bearer " + taken });
+    try { await f(base + "/signout", { method: "POST", headers, body: "{}", credentials: "omit" }); } catch { /* it ends with its approver's login at the latest */ }
   }
 
   return {
@@ -124,7 +124,13 @@ export function createWebClient(options: WebClientOptions) {
       const body = { deviceLabel: deviceLabel ?? "", payload: b64u(own), tag: b64u(await tag(secret, starterInput(own))) };
       const r = await post("handoff/start", body, false) as { slotId: string; takeSecret: string } & LoginStart;
       slot = { slotId: r.slotId, takeSecret: r.takeSecret, expiresAt: Date.parse(r.expiresAt), bind: { secret, payload: own, until: mono() + CHECKED_WAIT_MS } };
-      return { qrPayload: "lbq2:" + r.slotId + "." + crockford(secret), shortCode: typedForm(r.shortCode, secret), checkNumber: r.checkNumber, expiresAt: r.expiresAt };
+      // qrPayload and shortCode carry the secret: readable, but left out of JSON, console output and object spread (contract 1.17 N2).
+      const start = { checkNumber: r.checkNumber, expiresAt: r.expiresAt } as LoginStart;
+      Object.defineProperties(start, {
+        qrPayload: { value: "lbq2:" + r.slotId + "." + crockford(secret), enumerable: false },
+        shortCode: { value: typedForm(r.shortCode, secret), enumerable: false },
+      });
+      return start;
     },
 
     /**
@@ -154,10 +160,15 @@ export function createWebClient(options: WebClientOptions) {
               let theirs: Uint8Array | undefined;
               try { theirs = typeof r.payload === "string" ? fromB64u(r.payload) : undefined; } catch { theirs = undefined; }
               const ok = theirs !== undefined && await verify(s.bind.secret, approverInput(s.slotId, s.bind.payload, theirs), r.tag);
+              const take = { slotId: s.slotId, takeSecret: s.takeSecret, carrier };
               if (!ok) {
-                await signOutTaken(taken);
+                // Cookie carrier: the server held the slot and set no cookie; dropping it is best effort, a held slot ends at its time anyway.
+                if (carrier === "cookie") await post("handoff/take", { ...take, accept: false }, false).catch(() => undefined);
+                else await signOutTaken(taken);
                 throw new LoginBillingClientError("binding_failed", 0);
               }
+              // Only now the cookie (contract 1.17 N1). A lost answer is not retried: the slot is gone and the login starts again.
+              if (carrier === "cookie") await post("handoff/take", { ...take, accept: true }, false, signal);
               if (carrier === "bearer" && taken) await store!.set(taken);
               return theirs!;
             }

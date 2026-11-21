@@ -33,7 +33,7 @@ public struct QRScannerView: UIViewControllerRepresentable {
             guard !done else { return }
             for case .barcode(let code) in addedItems {
                 // Other QR codes in view are ignored and the scan goes on.
-                if let payload = code.payloadStringValue, (payload.hasPrefix("lbq1:") || payload.hasPrefix("lbq2:")) {
+                if let payload = code.payloadStringValue, (payload.hasPrefix("lbq1:") || (payload.hasPrefix("lbq2:") && (try? LoginBillingClient.parseHandoffInput(payload)) != nil)) {
                     done = true
                     scanner.stopScanning()
                     return onPayload(payload)

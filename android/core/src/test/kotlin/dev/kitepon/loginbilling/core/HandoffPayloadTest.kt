@@ -88,7 +88,14 @@ class HandoffPayloadTest : ServerTest() {
 
     @Test fun qrAndTypedFormsParseAndEverythingElseIsBadRequest() {
         val secret = "008J4CT4ANK7F24S"
-        assertEquals(SlotId(SLOT, secret), Handoff.parse("https://app.example/login?c=lbq2:$SLOT.$secret&x=1"))
+        assertEquals(SlotId(SLOT, secret), Handoff.parse(" lbq2:$SLOT.$secret\n"))
+        // F1 (contract 1.17): a checked payload is read only as the whole scanned text, never inside a link or other text.
+        for (wrapped in listOf("https://app.example/login?c=lbq2:$SLOT.$secret&x=1", "https://app.example/#lbq2:$SLOT.$secret", "see lbq2:$SLOT.$secret", "lbq1:$SLOT lbq2:$SLOT.$secret")) {
+            assertEquals(wrapped, "bad_request", failureOf { Handoff.parse(wrapped) }.code)
+            assertFalse(wrapped, Handoff.isQr(wrapped))
+        }
+        assertTrue(Handoff.isQr("lbq2:$SLOT.$secret"))
+        assertTrue("the plain payload may still be wrapped", Handoff.isQr("https://app.example/login?c=lbq1:$SLOT"))
         assertEquals("O reads as 0", ShortCode("ABCD2345", "008J4CT4ANK7F24S") as Any, Handoff.parse(" abcd-2345 oo8j-4ct4-ank7-f24s") as Any)
         assertEquals(SlotId(SLOT), Handoff.parse("lbq1:$SLOT"))
         for (bad in listOf("lbq2:$SLOT", "lbq2:$SLOT.${secret.dropLast(1)}", "lbq2:$SLOT.${secret}A", "lbq2:$SLOT.00000000000000U0", "ABCD-2345 008J-4CT4-ANK7", "ABCD-2345 008J-4CT4-ANK7-F24SX", "ABCD-2345 008J-4CT4-ANK7-F24U")) {
@@ -260,7 +267,7 @@ class HandoffPayloadTest : ServerTest() {
         storePass()
         server.enqueue(genuine())
         server.enqueue(reply(200, confirmBody))
-        device.approve("https://app.example/x?c=lbq2:$SLOT.$secretText", null) { _, _, _ -> true }
+        device.approve("lbq2:$SLOT.$secretText", null) { _, _, _ -> true }
         take()
         val confirm = take()
         assertEquals("", confirm.json()["payload"]!!.jsonPrimitive.content)
