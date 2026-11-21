@@ -37,5 +37,8 @@ Body { error: CODE }. "Cannot judge" (503) is never 401; only 401 lets an app de
 
 Vectors: vectors/home/sequence.json is one real run (a first binding, a later login, a stranger refused, a reprove, a stop ending the session at the next ticket check, the 401 after it).
 
+## The client side (0.16.0)
+The client parts' HomeConnection speaks this wire: audience = the origin of the base URL the app connects to (never an answer's), ticketFor always sent (the product's value or a random one kept), session/prove at the product's interval (default 7 days), DELETE sessions/{own id} to end, the record deleted only on 401 (and on 404 at the end). A product sends its own requests to the home server with homeHeader(url).
+
 ## The guard set
 The part publishes `{ v: 1, hashes: { <sha256 hex of a token>: <session id> } }` (publishedSet) for the stateless guard (`home-guard`) on the product's request path: `guard(set, headers)` answers { sessionId }, { none: true }, or { cannotJudge: true } for a set version it does not know.

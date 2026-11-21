@@ -96,6 +96,16 @@ Device-side codes added: `return_not_received`, `signin_cancelled`, `signin_fail
 A store that cannot be read makes every call answer SESSION_STORE_UNAVAILABLE until a later call reads it again. Caps per peer on nonce, prove and console login, counted after the cheap checks.
 `home-guard`: `guard(set, headers)` -> { sessionId } | { none: true } | { cannotJudge: true } (an unknown set version); no storage, network or state.
 
+### Home calls of the client parts (0.16.0; selfhosted-form.md section 6)
+One `HomeConnection` per home server, on every part that holds a pass: JVM core `HomeConnection(store, proveStart, reproveEvery, clock)` (android: `AndroidLoginBilling.homeConnection(store)`), apple `HomeConnection(client:store:)`, one C# file `HomeConnection.cs` shared by desktop .NET and .NET Android (proveStart from the facade).
+| Call | Does |
+|---|---|
+| connectHome(baseUrl, kind, setupCode?, ticketFor?) | baseUrl is where the product mounted the home wire (http or https, a path prefix allowed); audience = its origin (scheme://host[:port], lowercase host, default port dropped), taken from the app's own URL, never from an answer. A kept session is ended first (best effort). login/nonce, then proveStart at the operator with that audience and the ticketFor (the product's, at most 64 bytes, or a random value the part keeps), then login/prove; the record { base, token, sessionId, ticketFor, provedAt } is kept through the product's store; answers { sessionId, state, entitlements } |
+| homeHeader(url) | "Bearer <token>" only for a URL of the audience origin, else none |
+| reproveIfDue(ticketFor?) | none when no session or not due; due when reproveEvery (the product's; default 7 days, inside the ticket's 14) has passed since the last proof, or the ticketFor changed: login/nonce, proveStart, session/prove with the token; provedAt renewed |
+| endHomeSession() | DELETE sessions/{own id}; 2xx, 401 or 404 delete the record; any other failure keeps it for a retry |
+Every home call: only a definite 401 deletes the record (503, 429 and unreachable keep it); errors carry the home code (UPPER_CASE, docs/home-wire-v1.md) and status only; redirects are never followed; the token and ticketFor never reach a log, an error or a description.
+
 ## Handoff payloads (contract 1.17; docs/wire-v1.md "Handoff payloads")
 Every part that starts a handoff takes an optional payload in startLogin and returns the approver's from waitForPass; every part that approves takes an optional payload in approveQr and hands the starter's to the confirm step. The secret, the slot and the pass stay inside the part; the secret lives in memory only, never in a request, log, error or description, and is dropped when the handoff ends either way. The check is HMAC-SHA-256 with the platform's crypto (WebCrypto, CryptoKit, javax.crypto) and a constant-time compare; device-side code binding_failed.
 | Part | Starts (startLogin / waitForPass) | Approves (approveQr) |

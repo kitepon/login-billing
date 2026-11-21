@@ -28,6 +28,7 @@ import dev.kitepon.loginbilling.core.Receipt
 import dev.kitepon.loginbilling.core.ReceiptOutcome
 import dev.kitepon.loginbilling.core.ReceiptResult
 import dev.kitepon.loginbilling.core.SignInResult
+import dev.kitepon.loginbilling.core.HomeConnection
 import dev.kitepon.loginbilling.core.StoreDevice
 import dev.kitepon.loginbilling.core.WireClient
 
@@ -155,6 +156,9 @@ class AndroidLoginBilling(
 
     /** Contract 1.20: a one-use code for the user's own server at [audience] (scheme://host[:port], the address this app connects to). */
     suspend fun proveStart(audience: String, nonce: String, ticketFor: String? = null): String = device.proveStart(audience, nonce, ticketFor)
+
+    /** Contract 1.21: this app's session at one user's own home server ([store]: the product's, one per home server; docs/function-diagram.md "Home calls"). */
+    fun homeConnection(store: PassStore, reproveEvery: java.time.Duration = java.time.Duration.ofDays(7)) = HomeConnection(store, ::proveStart, reproveEvery)
 
     /** Contract 1.20: the public face of the kept pass (k, kind, passId, entitlements). */
     suspend fun check(): CheckAnswer = device.check()
