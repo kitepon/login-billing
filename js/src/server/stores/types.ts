@@ -7,6 +7,8 @@ export type Answer = {
   expiresAt?: string;
   /** appAccountToken / obfuscatedExternalAccountId, lowercased; absent when the purchase carries no mark. */
   mark?: string;
+  /** The store stated the purchase is over for everybody (expired, refunded, revoked). Never set from a missing or unreadable answer. */
+  ended?: true;
 };
 
 export interface StoreClient {

@@ -93,14 +93,17 @@ export class GoogleStore implements StoreClient {
     const state = sub.subscriptionState ?? "";
     // CANCELED keeps access until the paid period ends.
     const alive = !!line && (ALIVE.has(state) || (state === "SUBSCRIPTION_STATE_CANCELED" && !Number.isNaN(expiry) && expiry > now));
+    // Over only on a state Google stated: EXPIRED, or CANCELED with a stated expiry already past. ON_HOLD, PAUSED, PENDING can come back.
+    const ended = !!line && (state === "SUBSCRIPTION_STATE_EXPIRED" || (state === "SUBSCRIPTION_STATE_CANCELED" && !Number.isNaN(expiry) && expiry <= now));
     const m = sub.externalAccountIdentifiers?.obfuscatedExternalAccountId;
-    return { alive, productId, ...(expiresAt ? { expiresAt } : {}), ...(m ? { mark: m.toLowerCase() } : {}) };
+    return { alive, productId, ...(expiresAt ? { expiresAt } : {}), ...(ended ? { ended: true as const } : {}), ...(m ? { mark: m.toLowerCase() } : {}) };
   }
 
   static productAnswer(productId: string, p: PlayProduct | undefined): Answer {
     if (!p) return { alive: false, productId };
     const m = p.obfuscatedExternalAccountId;
-    return { alive: p.purchaseState === 0, productId, ...(m ? { mark: m.toLowerCase() } : {}) };
+    // purchaseState 1: canceled (refunded or voided). 2 (pending) is not over.
+    return { alive: p.purchaseState === 0, productId, ...(p.purchaseState === 1 ? { ended: true as const } : {}), ...(m ? { mark: m.toLowerCase() } : {}) };
   }
 
   async ask(ref: Ref): Promise<Answer> {

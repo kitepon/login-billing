@@ -14,14 +14,15 @@ Each flow names the function, the wire path (docs/wire-v1.md) and everything wri
    - The id token is checked: signature (JWKS), iss, aud, exp. The nonce claim must be sha256hex(nonce) for Apple and the nonce itself for Google.
    - Only sub leaves the check (every other claim is dropped in memory) -> deriveK.
    - Each receipt is judged on its own (flow 4); a receipt never fails the call:
+     - ended (first, before the mark; contract 1.13): the store stated the purchase is over (flow 4).
      - attached: the store confirmed it, and its mark is K or absent.
-     - other_account: the mark is another K.
-     - invalid: unknown product, revoked, or billing off.
+     - other_account: the mark is another K. Nothing attached, acknowledged or credited.
+     - invalid: not this app, unknown product, malformed, a consumable with no credit(), billing off; also a contract not alive but not over, or unknown to the store.
      - store_unreachable: the store failed, or credit() failed.
    - A Google subscription or one-time purchase not yet acknowledged is acknowledged after the mark check.
    - A consumable: credit(k, item) is awaited, then consumed at Google.
 5. -> { pass (kind "store", refs = attached subscriptions/one-time purchases), k, purchaseMark = K, entitlements, credited, receiptResults }. Written: nonce deleted.
-6. App buys with purchaseMark (appAccountToken / obfuscatedAccountId), then POST receipt with its store pass -> new pass + receiptResults. The app finishes only attached transactions. It keeps other_account and invalid ones and does not send them again in this run. It sends store_unreachable ones again later. At most 20 receipts per call, so clients send in chunks.
+6. App buys with purchaseMark (appAccountToken / obfuscatedAccountId), then POST receipt with its store pass -> new pass + receiptResults. The app finishes only attached and ended transactions (Apple; Android has nothing to finish and stops sending ended ones in this run). It keeps other_account and invalid ones and does not send them again in this run. It sends store_unreachable ones again later. A purchase of another account therefore leaves the device only when its account signs in there (attached) or its contract ends (ended); the library never finishes it otherwise and raises no error for it. purchase() answers the server's word for that one purchase (attached, other_account, not yet confirmed = store_unreachable, invalid, ended); otherAccountProducts lists the product ids of purchases on the device answered other_account (updated by every send, pruned to what the store still holds on a full send, cleared by sign-in and sign-out). At most 20 receipts per call, so clients send in chunks.
 7. start() (product calls it at launch and on foreground): the phone parts listen for completed purchases (Transaction.updates / the Play purchases listener, also with no purchase in progress) and run refresh(), so a purchase that completes late or outside the app reaches the server. purchase() refuses to start without a pass.
 
 ## 1b. Google id-only sign-in (switch, off by default; Owner 2026-11-20 10:00 JST, tried with real tokens in t15)
@@ -69,12 +70,13 @@ The apple or android part runs flow 2 as the other device: startLogin(deviceLabe
 ## 4. Asking the store (design 4.4)
 - Apple:
   - Transaction info by transactionId: learns originalTransactionId, productId, appAccountToken, revocation.
-  - Subscriptions: all subscription statuses by originalTransactionId; alive = status 1 or 4, not revoked.
-  - One-time purchases: alive = not revoked.
+  - Subscriptions: all subscription statuses by originalTransactionId; alive = status 1 or 4, not revoked; ended = status 2 or 5, or a revocation date.
+  - One-time purchases and consumables: alive = not revoked; ended = a revocation date.
   - Production first, then sandbox on 404 (sandbox stays accepted by default: App Store review buys in the sandbox).
 - Google:
-  - subscriptionsv2.get: alive = ACTIVE, IN_GRACE_PERIOD, or CANCELED with expiry in the future.
-  - products.get: alive = purchaseState 0.
+  - subscriptionsv2.get: alive = ACTIVE, IN_GRACE_PERIOD, or CANCELED with expiry in the future; ended = EXPIRED, or CANCELED with a stated expiry not in the future.
+  - products.get: alive = purchaseState 0; ended = purchaseState 1 (refunded or voided). Pending (2) is neither.
+- ended is set only from a state the store stated in its answer. A 404, an item missing from a list, an unparsable or partial body and a timeout never give ended.
   - Mark = obfuscatedExternalAccountId.
 - Answers are kept in memory 10 minutes per ref. Store unreachable: the last answer in memory, otherwise "unknown" (served and asked again next time). A store answer that cannot be parsed counts as unreachable. No store text reaches the product.
 - The pass holds at most 10 refs (the oldest are dropped) and stays under 3500 bytes sealed.

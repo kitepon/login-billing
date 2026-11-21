@@ -37,8 +37,9 @@ data class Entitlement(val productId: String, val kind: String, val store: Strin
 data class Credited(val purchaseId: String, val productId: String, val quantity: Int)
 
 /** The server's verdict on one receipt (docs/wire-v1.md receiptResults). The caller finishes only ATTACHED ones; the server acknowledges and consumes. */
+/** The server's word on one receipt (docs/wire-v1.md). ENDED (contract 1.13): the store stated the purchase is over for everybody. */
 enum class ReceiptOutcome {
-    ATTACHED, OTHER_ACCOUNT, INVALID, STORE_UNREACHABLE;
+    ATTACHED, OTHER_ACCOUNT, INVALID, STORE_UNREACHABLE, ENDED;
 
     companion object {
         // An unknown word is treated like an unreachable store: kept, and sent again later.

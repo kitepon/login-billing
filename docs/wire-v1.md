@@ -32,10 +32,11 @@ A pass is "store" (issued by signin; kept through renewal, receipt and stop-all-
 Receipt: { store: "apple", transactionId } or { store: "google", productId, purchaseToken }. At most 20 per call (more: 400 bad_request); clients send one per contract and in chunks.
 receiptResults: one { result } per receipt, in the order sent. result is one of:
 - attached: the store confirmed it for this K. The client finishes the transaction.
-- other_account: it carries another K's mark. The client keeps it and does not send it again in this run.
-- invalid: unknown product, revoked, not this app, or billing "off". The client keeps it and does not send it again in this run.
+- ended (contract 1.13): the store stated the purchase is over for everybody: a subscription expired (Apple status 2, Google EXPIRED or CANCELED with expiry past) or revoked (Apple status 5 or a revocation date), a one-time purchase or consumable refunded or revoked (Apple revocation date, Google purchaseState 1). Judged before the mark, whatever K it carries. The client finishes it (Apple); at Google there is nothing to finish and the client stops sending it. Only a state the store stated: a 404, a subscription missing from the status list, a malformed or partial body or a timeout is never ended. Billing retry, grace, on hold, paused and pending are not ended.
+- other_account: it carries another K's mark. It gives this K nothing. The client keeps it and does not send it again in this run.
+- invalid: not this app, unknown product, malformed, a consumable with no credit callback, billing "off"; also a contract the store calls not alive but not over (billing retry, on hold, paused, pending) and a purchase the store does not know. The client keeps it and does not send it again in this run.
 - store_unreachable: the store could not be asked, or the product's credit() failed. The client keeps it and sends it again later.
-A receipt never fails the call.
+A receipt never fails the call. A client of 0.5.1 or older reads ended as store_unreachable (Kotlin's fallback for an unknown word; Swift keeps any other word unfinished).
 Entitlement: { productId, kind: "subscription" or "one_time", store: "apple" or "google" or "exempt", expiresAt? (ISO 8601) }.
 Credited: { purchaseId, productId, quantity } (consumables the product's credit callback accepted).
 qrPayload: `lbq1:<slotId>`. The product may wrap it in its own link; scanners ignore codes without the lbq1: prefix (after unwrapping).

@@ -15,6 +15,7 @@ import dev.kitepon.loginbilling.core.LoginStart
 import dev.kitepon.loginbilling.core.PassKind
 import dev.kitepon.loginbilling.core.PassStore
 import dev.kitepon.loginbilling.core.Receipt
+import dev.kitepon.loginbilling.core.ReceiptOutcome
 import dev.kitepon.loginbilling.core.ReceiptResult
 import dev.kitepon.loginbilling.core.SignInResult
 import dev.kitepon.loginbilling.core.StoreDevice
@@ -52,6 +53,7 @@ class AndroidLoginBilling(
      * With [withPurchases] the purchases Play already holds go along (restore on a new install); result.receiptResults tells what the server did with each.
      */
     suspend fun signIn(activity: Activity, deviceLabel: String = Build.MODEL, withPurchases: Boolean = true): SignInResult {
+        billing.forget()
         val nonce = device.signInNonce()
         val idToken = GoogleSignIn.idToken(activity, serverClientId, nonce)
         val receipts = if (withPurchases) heldReceipts() else emptyList()
@@ -63,15 +65,22 @@ class AndroidLoginBilling(
 
     /** Id-only route, step 2: the code from [authorizeIdOnly] or [GoogleAuthCode.codeFrom]. Same K as [signIn] for the same Google account. */
     suspend fun signInIdOnly(serverAuthCode: String, deviceLabel: String = Build.MODEL, withPurchases: Boolean = true): SignInResult {
+        billing.forget()
         val receipts = if (withPurchases) heldReceipts() else emptyList()
         return device.signInWithAuthCode(serverAuthCode, receipts, deviceLabel).also { billing.record(receipts, it.receiptResults) }
     }
 
     suspend fun productDetails(productIds: List<String>, subscription: Boolean) = billing.productDetails(productIds, subscription)
 
-    /** Needs a sign-in first: with no pass this throws pass_invalid before the billing flow opens. Null: cancelled or still pending. */
-    suspend fun purchase(activity: Activity, productDetails: ProductDetails, offerToken: String? = null): ReceiptResult? =
+    /**
+     * Needs a sign-in first: with no pass this throws pass_invalid before the billing flow opens.
+     * The server's word on that purchase (see [PlayBilling.purchase]); null: cancelled or still pending.
+     */
+    suspend fun purchase(activity: Activity, productDetails: ProductDetails, offerToken: String? = null): ReceiptOutcome? =
         billing.purchase(activity, productDetails, offerToken)
+
+    /** Product ids of purchases on this device the server answered other_account in the last send (contract 1.13); empty when none. */
+    val otherAccountProducts: List<String> get() = billing.otherAccountProducts
 
     /** Sends every purchase Play holds. With a handoff pass: nothing is sent, null. */
     suspend fun refresh(): ReceiptResult? = if (device.passKind == PassKind.HANDOFF) null else billing.refresh()
@@ -112,5 +121,8 @@ class AndroidLoginBilling(
         device.authorizedRequest(url, method, body, contentType)
 
     /** Removes pass, k, purchase mark and the linked-device list. If the call did not reach the server everything stays, so it can be retried. */
-    suspend fun signOut() = device.signOut()
+    suspend fun signOut() {
+        device.signOut()
+        billing.forget()
+    }
 }

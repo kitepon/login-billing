@@ -8,6 +8,12 @@ import org.junit.Test
 class ParsingTest {
     private val slot = "AbC-_9xyzAbC-_9xyzAbC-"
 
+    @Test fun receiptWordsIncludingEndedAndAnUnknownOneThatReadsAsNotYetConfirmed() {
+        assertEquals(ReceiptOutcome.ENDED, ReceiptOutcome.fromWire("ended"))
+        assertEquals(ReceiptOutcome.OTHER_ACCOUNT, ReceiptOutcome.fromWire("other_account"))
+        assertEquals(ReceiptOutcome.STORE_UNREACHABLE, ReceiptOutcome.fromWire("some_later_word"))
+    }
+
     @Test fun qrPayload() = assertEquals(SlotId(slot), Handoff.parse("lbq1:$slot"))
 
     @Test fun qrPayloadInsideAProductLink() = assertEquals(SlotId(slot), Handoff.parse("https://app.example/login?c=lbq1:$slot"))

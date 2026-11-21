@@ -80,7 +80,7 @@ export class AppleStore implements StoreClient {
       const signed = body?.signedTransactionInfo;
       if (typeof signed !== "string") return { alive: false, productId: ref.productId };
       const tx = jwsPayload(signed) as AppleTransaction;
-      return { alive: !tx.revocationDate, productId: tx.productId ?? ref.productId, ...mark(tx) };
+      return { alive: !tx.revocationDate, productId: tx.productId ?? ref.productId, ...(tx.revocationDate ? { ended: true as const } : {}), ...mark(tx) };
     }
     const body = await this.get(env, "/inApps/v1/subscriptions/" + ref.id);
     const items = ((body?.data as { lastTransactions?: unknown[] }[] | undefined) ?? []).flatMap((g) => g.lastTransactions ?? []) as { status?: number; originalTransactionId?: string; signedTransactionInfo?: string; signedRenewalInfo?: string }[];
@@ -90,8 +90,10 @@ export class AppleStore implements StoreClient {
     const renewal = item.signedRenewalInfo ? (jwsPayload(item.signedRenewalInfo) as { gracePeriodExpiresDate?: number }) : {};
     // 1 active, 4 billing grace period: paid. 2 expired, 3 billing retry, 5 revoked, anything else: not alive.
     const alive = (item.status === 1 || item.status === 4) && !tx.revocationDate;
+    // Over for everybody only when Apple says so: 2 expired, 5 revoked, or a revocation date. 3 (billing retry) can come back.
+    const ended = item.status === 2 || item.status === 5 || !!tx.revocationDate;
     const expiresAt = item.status === 4 ? iso(renewal.gracePeriodExpiresDate) ?? iso(tx.expiresDate) : iso(tx.expiresDate);
-    return { alive, productId: tx.productId ?? ref.productId, ...(expiresAt ? { expiresAt } : {}), ...mark(tx) };
+    return { alive, productId: tx.productId ?? ref.productId, ...(expiresAt ? { expiresAt } : {}), ...(ended ? { ended: true as const } : {}), ...mark(tx) };
   }
 }
 

@@ -47,7 +47,7 @@ class PlayBillingTest {
         val d = delivery(sent, listOf(ATTACHED))
         assertEquals(null, d.deliver(listOf(PurchaseInfo(listOf("pro"), "T2", purchased = false))))
         assertEquals(emptyList<List<Receipt>>(), sent)
-        assertEquals(listOf(ATTACHED), d.deliver(listOf(PurchaseInfo(listOf("pro"), "T1", true), PurchaseInfo(listOf("pro"), "T2", false)))!!.receiptResults)
+        assertEquals(mapOf("pro" to ATTACHED), d.deliver(listOf(PurchaseInfo(listOf("pro"), "T1", true), PurchaseInfo(listOf("pro"), "T2", false))))
         assertEquals(listOf(listOf(r("T1"))), sent)
     }
 
@@ -70,7 +70,7 @@ class PlayBillingTest {
 
     @Test fun theListenerDoesNotSendAPendingPurchase() = runBlocking {
         val sent = mutableListOf<List<Receipt>>()
-        val waiter = CompletableDeferred<ReceiptResult?>()
+        val waiter = CompletableDeferred<Map<String, ReceiptOutcome>?>()
         onPurchasesUpdated(Update.OK, listOf(PurchaseInfo(listOf("pro"), "PENDING", purchased = false)), waiter, delivery(sent))
         assertEquals(emptyList<List<Receipt>>(), sent)
         assertNull(waiter.await())
@@ -78,18 +78,46 @@ class PlayBillingTest {
 
     @Test fun theListenerDeliversFirstThenCompletesTheWaiter() = runBlocking {
         val sent = mutableListOf<List<Receipt>>()
-        val waiter = CompletableDeferred<ReceiptResult?>()
+        val waiter = CompletableDeferred<Map<String, ReceiptOutcome>?>()
         onPurchasesUpdated(Update.OK, listOf(PurchaseInfo(listOf("pro"), "NOW", true)), waiter, delivery(sent, listOf(ATTACHED)))
-        assertEquals(listOf(ATTACHED), waiter.await()!!.receiptResults)
+        assertEquals(mapOf("pro" to ATTACHED), waiter.await())
         assertEquals(1, sent.size)
     }
 
     @Test fun aFailedDeliveryWithNobodyWaitingIsQuietAndWithAWaiterIsReported() = runBlocking {
         val failing = ReceiptDelivery { throw LoginBillingException("unreachable") }
         onPurchasesUpdated(Update.OK, listOf(PurchaseInfo(listOf("pro"), "X", true)), null, failing)
-        val waiter = CompletableDeferred<ReceiptResult?>()
+        val waiter = CompletableDeferred<Map<String, ReceiptOutcome>?>()
         onPurchasesUpdated(Update.OK, listOf(PurchaseInfo(listOf("pro"), "X", true)), waiter, failing)
         assertEquals("unreachable", runCatching { waiter.await() }.exceptionOrNull()?.message)
+    }
+
+    @Test fun anEndedPurchaseIsNotSentAgainInThisRun() = runBlocking {
+        val sent = mutableListOf<List<Receipt>>()
+        val d = delivery(sent, listOf(ReceiptOutcome.ENDED, ATTACHED))
+        d.send(listOf(r("old"), r("new")))
+        assertEquals(listOf(r("new")), d.fresh(listOf(r("old"), r("new"))))
+    }
+
+    private fun g(product: String, token: String) = Receipt("google", productId = product, purchaseToken = token)
+
+    @Test fun otherAccountProductsFollowTheLastAnswerTheHeldPurchasesAndSignInOrOut() = runBlocking {
+        val d = delivery(mutableListOf(), listOf(OTHER_ACCOUNT, OTHER_ACCOUNT, ATTACHED), listOf(ReceiptOutcome.ENDED))
+        assertEquals(emptyList<String>(), d.otherAccountProducts())
+        d.send(listOf(g("pro", "A"), g("coins", "B"), g("unlock", "C")))
+        assertEquals(listOf("coins", "pro"), d.otherAccountProducts())
+        d.held(listOf(g("pro", "A"), g("unlock", "C"))) // Play no longer lists B
+        assertEquals(listOf("pro"), d.otherAccountProducts())
+        d.reset() // a sign-in: everything is sent again
+        assertEquals(listOf(g("pro", "A")), d.fresh(listOf(g("pro", "A"))))
+        d.send(listOf(g("pro", "A")))
+        assertEquals("its contract ended", emptyList<String>(), d.otherAccountProducts())
+    }
+
+    @Test fun aPurchaseIsAnsweredPerProductAndAStandingRefusalIsNoError() = runBlocking {
+        val waiter = CompletableDeferred<Map<String, ReceiptOutcome>?>()
+        onPurchasesUpdated(Update.OK, listOf(PurchaseInfo(listOf("pro"), "NOW", true)), waiter, delivery(mutableListOf(), listOf(OTHER_ACCOUNT)))
+        assertEquals(mapOf("pro" to OTHER_ACCOUNT), waiter.await())
     }
 
     @Test fun aSignInThatCarriedReceiptsRecordsTheirVerdicts() {

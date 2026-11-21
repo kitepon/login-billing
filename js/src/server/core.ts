@@ -12,7 +12,7 @@ import { ReceiptInvalid, StoreUnreachable, type Answer, type StoreClient } from 
 
 export type Product = { productId: string; store: Store; kind: Kind };
 export type Receipt = { store: "apple"; transactionId: string } | { store: "google"; productId: string; purchaseToken: string };
-export type ReceiptResult = { result: "attached" | "other_account" | "invalid" | "store_unreachable" };
+export type ReceiptResult = { result: "attached" | "ended" | "other_account" | "invalid" | "store_unreachable" };
 export type Entitlement = { productId: string; kind: "subscription" | "one_time"; store: Store | "exempt"; expiresAt?: string };
 export type Credited = { purchaseId: string; productId: string; quantity: number };
 
@@ -178,16 +178,20 @@ export function createLoginBilling(config: LoginBillingConfig) {
       const { tx, sandbox } = await apple.transaction(receipt.transactionId);
       const p = product("apple", tx.productId);
       if (!p || !tx.originalTransactionId || !tx.transactionId) return verdict("invalid");
-      if (tx.appAccountToken && tx.appAccountToken.toLowerCase() !== k) return verdict("other_account");
+      const foreign = !!tx.appAccountToken && tx.appAccountToken.toLowerCase() !== k;
       if (p.kind === "consumable") {
-        if (tx.revocationDate || !config.credit) return verdict("invalid");
+        // ended is judged before the mark (contract 1.13): a refunded purchase leaves every device, whoever bought it.
+        if (tx.revocationDate) return verdict("ended");
+        if (foreign) return verdict("other_account");
+        if (!config.credit) return verdict("invalid");
         const item = { purchaseId: "apple:" + tx.transactionId, productId: p.productId, quantity: tx.quantity ?? 1 };
         await config.credit(k, item);
         return { result: "attached", credited: item };
       }
       const ref: Ref = { store: "apple", kind: p.kind, id: tx.originalTransactionId, productId: p.productId, ...(sandbox ? { sandbox: true as const } : {}) };
       const a = await apple.ask(ref);
-      if (a.mark && a.mark !== k) return verdict("other_account");
+      if (a.ended) return verdict("ended");
+      if (foreign || (a.mark && a.mark !== k)) return verdict("other_account");
       answers.remember(ref, a);
       return a.alive ? { result: "attached", ref } : verdict("invalid");
     }
@@ -200,6 +204,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
         const sub = await google.subscription(token);
         if (!sub || !sub.lineItems?.some((l) => l.productId === p.productId)) return verdict("invalid");
         const a = GoogleStore.subscriptionAnswer(p.productId, sub, now());
+        if (a.ended) return verdict("ended");
         if (a.mark && a.mark !== k) return verdict("other_account");
         if (!a.alive) return verdict("invalid");
         if (sub.acknowledgementState === "ACKNOWLEDGEMENT_STATE_PENDING") await google.acknowledge("subscription", p.productId, token);
@@ -210,6 +215,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
       const purchase = await google.product(p.productId, token);
       if (!purchase) return verdict("invalid");
       const a = GoogleStore.productAnswer(p.productId, purchase);
+      if (a.ended) return verdict("ended");
       if (a.mark && a.mark !== k) return verdict("other_account");
       if (!a.alive) return verdict("invalid");
       if (p.kind === "consumable") {
