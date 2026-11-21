@@ -80,7 +80,7 @@ export class CodeExchange {
     const body = provider === "google"
       ? new URLSearchParams({ code, client_id: this.config.google!.clientId, client_secret: this.config.google!.clientSecret, grant_type: "authorization_code", redirect_uri: redirectUri, code_verifier: verifier! })
       : new URLSearchParams({ code, client_id: this.config.apple!.servicesId, client_secret: await this.appleSecret(), grant_type: "authorization_code", redirect_uri: redirectUri });
-    const res = await this.fetchFn(provider === "google" ? GOOGLE_TOKEN : APPLE_TOKEN, { method: "POST", headers: form, body: body.toString(), redirect: "error", signal: AbortSignal.timeout(15_000) });
+    const res = await this.fetchFn(provider === "google" ? GOOGLE_TOKEN : APPLE_TOKEN, { method: "POST", headers: form, body: body.toString(), signal: AbortSignal.timeout(15_000) });
     const answer = (await res.json().catch(() => ({}))) as { id_token?: unknown; access_token?: unknown; refresh_token?: unknown };
     if (provider === "google") {
       const grants = [answer.access_token, answer.refresh_token].filter((t): t is string => typeof t === "string" && t.length > 0);
