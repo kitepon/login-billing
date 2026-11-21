@@ -6,7 +6,7 @@ Between an app and its user's home server. The home part ships the handler: `han
 | Path | Session | Body | Answer |
 |---|---|---|---|
 | GET session | optional | - | the probe: { capability: "login-billing-home/1", bound, enforced, session?: { id, kind, state, entitlements } } |
-| POST login/nonce | - | {} | { nonce } (stateless, 120 s) |
+| POST login/nonce | optional (with a valid session: never counted against the peer cap) | {} | { nonce } (stateless, 120 s) |
 | POST login/prove | - (a console session: binds an account on a console-owned server) | { code, audience, nonce, kind, setupCode?, ticketFor? (the value the app gave the operator for its ticket, at most 64 bytes, so the product's push sender can find the session by it) } | { token (once), sessionId, state, entitlements }; the first proof of an unbound server binds it (setupCode required) |
 | POST login/console | - | { code } (from consoleIssue on the host) | { token (once), sessionId } (a console session) |
 | POST session/prove | account | { code, audience, nonce, ticketFor? } | { sessionId, state, entitlements } (reprove; never capped) |
@@ -19,7 +19,7 @@ Between an app and its user's home server. The home part ships the handler: `han
 A proof's audience is the address the app itself connects to: scheme://host[:port], lowercase host, default port dropped, no path. It must be in the list (an unbound server with the right setup code registers it first).
 
 ## Errors
-Body { error: CODE }. "Cannot judge" (503) is never 401; only 401 lets an app delete its token.
+Body { error: CODE }. A first proof whose setup code was spent with no binding (operator unreachable, proof refused) also returns the event setup.needed: the product calls setupCode and shows the new code. "Cannot judge" (503) is never 401; only 401 lets an app delete its token.
 | Code | HTTP |
 |---|---|
 | LOGIN_INPUT_INVALID | 400 |
@@ -30,6 +30,7 @@ Body { error: CODE }. "Cannot judge" (503) is never 401; only 401 lets an app de
 | LOGIN_CODE_INVALID | 403 (a wrong setup or console code) |
 | PROOF_REFUSED | 403 (the operator refused the proof code: unknown, used, expired, another audience or nonce) |
 | NOT_OWNER_ACCOUNT | 403 |
+| FORBIDDEN | 403 (a valid session asking for what it may not do: an account session's DELETE addresses, a console session's session/prove; the app keeps its token) |
 | SESSION_NOT_FOUND | 404 |
 | LOGIN_RATE_LIMITED | 429 |
 | LOGIN_OPERATOR_UNREACHABLE | 503 |

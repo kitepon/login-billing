@@ -80,7 +80,7 @@ class WebSignInTest : ServerTest() {
             val device = OtherDevice(wire, MemoryPassStore())
             server.enqueue(reply(200, started))
             val before = server.requestCount
-            assertEquals(code, failure { device.signInWeb("google", FakeReturn(answer), {}) }.code)
+            assertEquals(code, failure { device.signInWeb("apple", FakeReturn(answer), {}) }.code)
             assertEquals(before + 1, server.requestCount)
             server.takeRequest()
             assertNull(device.pass)
@@ -166,7 +166,7 @@ class WebSignInTest : ServerTest() {
         val device = OtherDevice(wire, MemoryPassStore())
         server.enqueue(reply(200, started))
         server.enqueue(reply(200, """{"pass":"PASS-SIGNED","k":"$k","entitlements":[$entitlement]}"""))
-        device.signInWeb("google", FakeReturn(mapOf("result" to "R")), {})
+        device.signInWeb("apple", FakeReturn(mapOf("result" to "R")), {})
         val before = server.requestCount
         assertNull(device.startLogin("Linux PC"))
         assertEquals(before, server.requestCount)
@@ -192,10 +192,63 @@ class WebSignInTest : ServerTest() {
         )
         for ((answer, expected) in cases) {
             server.enqueue(reply(200, started))
-            val e = failure { OtherDevice(wire, MemoryPassStore()).signInWeb("google", FakeReturn(answer), {}) }
+            val e = failure { OtherDevice(wire, MemoryPassStore()).signInWeb("apple", FakeReturn(answer), {}) }
             server.takeRequest()
             assertEquals(expected.first, e.code)
             assertEquals(expected.second, e.detail)
         }
+    }
+
+    // ---- 1.22 ----
+    @Test fun onlyTheProvidersOwnHttpsAddressIsOpened() = runBlocking {
+        for (url in listOf("http://appleid.apple.com/auth/authorize", "https://evil.example/auth", "https://appleid.apple.com.evil.example/x",
+            "https://accounts.google.com/o/oauth2/v2/auth", "https://user@appleid.apple.com/x", "https://appleid.apple.com:8443/x")) {
+            server.enqueue(reply(200, """{"loginId":"LOGIN-ID-0000000000000","providerUrl":"$url"}"""))
+            var opened = false
+            val e = failure { OtherDevice(wire, MemoryPassStore()).signInWeb("apple", FakeReturn(mapOf("result" to "R")), { opened = true }) }
+            server.takeRequest()
+            assertEquals(url, "signin_failed", e.code)
+            assertFalse(url, opened)
+        }
+        assertTrue(providerAddressOk("google", "https://accounts.google.com/o/oauth2/v2/auth?x=1"))
+    }
+
+    @Test fun aFreshOtherDeviceOverAKeptPassAsksCheckAndSendsHeldKWithStopOthers() = runBlocking {
+        val device = OtherDevice(wire, MemoryPassStore().apply { set("P-KEPT") })
+        server.enqueue(reply(200, """{"k":"$k","kind":"signed","passId":"PID","entitlements":[]}"""))
+        server.enqueue(reply(200, started))
+        server.enqueue(reply(200, taken))
+        device.signInWeb("apple", FakeReturn(mapOf("result" to "R")), {}, stopOthers = true)
+        assertEquals("/auth/v1/check", server.takeRequest().url.encodedPath)
+        val start = server.takeRequest().json()
+        assertEquals(k, start["heldK"]!!.jsonPrimitive.content)
+        assertEquals("P-KEPT", server.takeRequest().json()["replaces"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun aPlainSignInSendsNoHeldKAndAsksNoCheck() = runBlocking {
+        val device = OtherDevice(wire, MemoryPassStore().apply { set("P-KEPT") })
+        server.enqueue(reply(200, started))
+        server.enqueue(reply(200, taken))
+        device.signInWeb("apple", FakeReturn(mapOf("result" to "R")), {})
+        val start = server.takeRequest()
+        assertEquals("/auth/v1/websignin/start", start.url.encodedPath)
+        assertNull(start.json()["heldK"])
+    }
+
+    @Test fun anUnansweredCheckStartsNoStopOthersSignInAndADeadPassGoesOnAsNew() = runBlocking {
+        val passes = MemoryPassStore().apply { set("P-KEPT") }
+        server.enqueue(reply(503, """{"error":"internal"}"""))
+        assertEquals(503, failure { OtherDevice(wire, passes).signInWeb("apple", FakeReturn(mapOf("result" to "R")), {}, stopOthers = true) }.status)
+        server.takeRequest()
+        assertEquals("nothing else was sent", 1, server.requestCount)
+        assertEquals("P-KEPT", passes.get())
+        server.enqueue(reply(401, """{"error":"pass_expired"}"""))
+        server.enqueue(reply(200, started))
+        server.enqueue(reply(200, taken))
+        OtherDevice(wire, passes).signInWeb("apple", FakeReturn(mapOf("result" to "R")), {}, stopOthers = true)
+        server.takeRequest()
+        val start = server.takeRequest().json()
+        assertNull("a device that holds no account", start["heldK"])
+        assertEquals("PASS-SIGNED", passes.get())
     }
 }

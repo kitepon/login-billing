@@ -97,7 +97,7 @@ class HomeConnection(
 
     private suspend fun end(r: Record) {
         try {
-            call(r.base, r, "DELETE", "sessions/${r.sessionId}", null, JsonObject.serializer())
+            call(r.base, r, "DELETE", "sessions/" + java.net.URLEncoder.encode(r.sessionId, Charsets.UTF_8), null, JsonObject.serializer())
         } catch (e: LoginBillingException) {
             if (e.status != 404) throw e
         }

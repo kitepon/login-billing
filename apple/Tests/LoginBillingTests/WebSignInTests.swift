@@ -53,6 +53,20 @@ import Testing
         }
     }
 
+    @Test func aProviderAddressOffTheProvidersOwnHttpsHostIsNeverOpened() async throws {
+        for bad in ["http://accounts.google.com/o/oauth2/v2/auth", "https://evil.example/o/oauth2/v2/auth", "https://accounts.google.com.evil.example/o/oauth2/v2/auth",
+                    "https://appleid.apple.com/auth/authorize", "https://user@accounts.google.com/o/oauth2/v2/auth", "https://accounts.google.com:8443/o/oauth2/v2/auth"] {
+            let stub = Self.webStub(extra: { $0.path == "websignin/start" ? .init(body: #"{"loginId":"LOGIN-ID-0000000000000","providerUrl":"\#(bad)"}"#) : nil })
+            let client = try LoginBillingClient(baseURL: stub.baseURL, store: InMemoryPassStore(), configuration: stub.configuration)
+            let opened = Locked(false)
+            await #expect(throws: LoginBillingError(code: "signin_failed")) {
+                try await client.signInWeb(provider: "google", stopOthers: false, address: Self.address) { _ in opened.value = true; return URL(string: Self.address + "?result=R")! }
+            }
+            #expect(!opened.value && !stub.seen.contains { $0.path == "websignin/take" })
+            #expect(await client.pass == nil)
+        }
+    }
+
     @Test func aSignedDeviceReceivesTheContractIntoItsOwnPass() async throws {
         let polls = Locked(0)
         let stub = Self.webStub(extra: { seen in

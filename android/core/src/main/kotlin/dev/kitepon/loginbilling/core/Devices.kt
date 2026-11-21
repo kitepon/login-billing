@@ -104,6 +104,8 @@ abstract class PassSession internal constructor(protected val wire: WireClient, 
                         heldK?.let { put("heldK", it) }
                     }
                 }, WebStartReply.serializer()).value
+                // 1.22: the server's answer must not make the device open any page but the provider's own sign-in.
+                if (!providerAddressOk(provider, started.providerUrl)) throw LoginBillingException("signin_failed")
                 openBrowser(started.providerUrl)
                 val back = r.await(WEB_LOGIN_MS) ?: throw LoginBillingException("return_not_received")
                 back["error"]?.let { e ->
@@ -189,6 +191,13 @@ private fun outcomes(items: List<ResultItem>) = items.map { ReceiptOutcome.fromW
 /** A 1.20 slot whose starter is already entitled answers { outcome: "not_needed" } and nothing else. */
 @Serializable
 private class SeenReply(val slotId: String = "", val deviceLabel: String = "", val checkNumber: String = "", val payload: String? = null, val tag: String? = null, val outcome: String? = null)
+
+/** https on the provider's own host only (contract 1.22): accounts.google.com for google, appleid.apple.com for apple; no user info, default port. */
+internal fun providerAddressOk(provider: String, url: String): Boolean {
+    val u = try { java.net.URI(url) } catch (_: java.net.URISyntaxException) { return false }
+    val host = when (provider) { "google" -> "accounts.google.com"; "apple" -> "appleid.apple.com"; else -> return false }
+    return u.scheme == "https" && u.rawUserInfo == null && (u.port == -1 || u.port == 443) && u.host?.lowercase() == host
+}
 
 @Serializable
 private class WebStartReply(val loginId: String, val providerUrl: String)
@@ -492,10 +501,21 @@ class OtherDevice(
     }
 
     /** Contract 1.20: signs this device in with Apple or Google in the system browser (desktop: [ret] = LoopbackReturn()). See [PassSession.webSignIn]. */
-    suspend fun signInWeb(provider: String, ret: WebReturn, openBrowser: (String) -> Unit, stopOthers: Boolean = false): WebTake =
-        webSignIn(provider, ret, openBrowser, stopOthers, memoryK) { t ->
+    suspend fun signInWeb(provider: String, ret: WebReturn, openBrowser: (String) -> Unit, stopOthers: Boolean = false): WebTake {
+        // 1.22 (F2): a stop applies to the account this device holds, so its account is asked first when this run does not know it.
+        // Unreachable: the error ends the call before any sign-in. A dead pass was dropped by authed: the device holds no account, as when new.
+        if (stopOthers && memoryK == null && passStore.get() != null) {
+            try {
+                val c = check()
+                synchronized(passStore) { memoryKind = c.kind; memoryK = c.k; memoryEntitlements = c.entitlements }
+            } catch (e: LoginBillingException) {
+                if (e.code !in DEAD_PASS) throw e
+            }
+        }
+        return webSignIn(provider, ret, openBrowser, stopOthers, memoryK) { t ->
             memoryKind = PassKind.SIGNED; memoryK = t.k; memoryEntitlements = t.entitlements
         }
+    }
     private class Bind(val secret: ByteArray, val payload: ByteArray, val startedNs: Long)
 
     private var slotId: String? = null

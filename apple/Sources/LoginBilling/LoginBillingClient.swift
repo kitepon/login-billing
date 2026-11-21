@@ -110,6 +110,11 @@ public actor LoginBillingClient {
         let hash = SHA256.hash(data: Data(secret.utf8)).map { String(format: "%02x", $0) }.joined()
         let started = try await wire.webSignInStart(WebStartBody(provider: provider, return: address, secretHash: hash, stopOthers: stopOthers ? true : nil, heldK: stopOthers ? k : nil))
         guard let url = URL(string: started.providerUrl) else { throw LoginBillingError(code: "bad_response") }
+        // The server answer must not make the device open an arbitrary page: https on the provider's own host only (contract 1.22).
+        let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let ownHost = ["google": "accounts.google.com", "apple": "appleid.apple.com"][provider]
+        guard let parts, parts.scheme == "https", parts.user == nil, parts.password == nil, parts.port == nil || parts.port == 443,
+              let ownHost, parts.host?.lowercased() == ownHost else { throw LoginBillingError(code: "signin_failed") }
         let back = try await open(url)
         // Only this login's return address counts.
         guard back.absoluteString.split(separator: "?", maxSplits: 1).first.map(String.init) == address.split(separator: "?", maxSplits: 1).first.map(String.init) else {
