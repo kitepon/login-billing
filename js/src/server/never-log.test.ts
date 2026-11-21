@@ -32,8 +32,11 @@ test("no person data in logs, errors or answers", async () => {
   }
 });
 
-test("the server part has no console calls at all", () => {
+test("the server part has no console calls but the one log line of log.ts (1.21)", () => {
   const dir = new URL("./", import.meta.url);
   const walk = (d: URL): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(new URL(e.name + "/", d)) : e.name.endsWith(".js") && !e.name.endsWith(".test.js") ? [new URL(e.name, d).pathname] : []);
-  for (const file of walk(dir)) assert.ok(!/\bconsole\./.test(readFileSync(file, "utf8")), file);
+  for (const file of walk(dir)) {
+    const n = (readFileSync(file, "utf8").match(/\bconsole\./g) ?? []).length;
+    assert.equal(n, file.endsWith("/log.js") ? 1 : 0, file);
+  }
 });

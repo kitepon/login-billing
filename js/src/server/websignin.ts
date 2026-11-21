@@ -49,6 +49,9 @@ export function withParam(ret: string, name: string, value: string): string {
   return base + (base.includes("?") ? "&" : "?") + name + "=" + encodeURIComponent(value) + frag;
 }
 
+/** An OAuth error code as RFC 6749 spells them; anything else is "other". */
+const oauthCode = (error: unknown, ok: boolean) => (typeof error === "string" && /^[a-z_]{1,40}$/.test(error) ? error : ok ? "no_id_token" : "other");
+
 export const pkceChallenge = async (verifier: string) => b64u(await sha256(utf8(verifier)));
 
 /** Google: scope openid, S256 PKCE, the nonce as is. Apple: query mode, no scope, the SHA-256 hex of the nonce (as the native sheet). */
@@ -87,7 +90,8 @@ export class CodeExchange {
       // Best effort, as the id-only route: the grant is openid only, and it is dropped from memory either way.
       await Promise.all(grants.map((t) => this.fetchFn(GOOGLE_REVOKE, { method: "POST", headers: form, body: "token=" + encodeURIComponent(t), signal: AbortSignal.timeout(10_000) }).catch(() => undefined)));
     }
-    if (!res.ok || typeof answer.id_token !== "string") return fail("signin_invalid");
+    // The provider's OAuth error code (RFC 6749 5.2: invalid_grant, invalid_client, redirect_uri_mismatch ...), nothing else of its answer.
+    if (!res.ok || typeof answer.id_token !== "string") return fail("signin_invalid", "exchange:" + oauthCode((answer as { error?: unknown }).error, res.ok));
     return answer.id_token;
   }
 }

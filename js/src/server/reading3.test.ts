@@ -487,3 +487,38 @@ test("1.21 every call out asks redirect manual and refuses a 3xx (workerd refuse
   const w2 = await webUpTo(lb2, "google");
   assert.ok("location" in w2.cb && new URL(w2.cb.location).searchParams.get("error") === "signin_failed");
 });
+
+test("1.21 web reasons: signin_failed says why from a fixed list, in the redirect and in the one log line; cancel stays signin_cancelled", async () => {
+  const lines: string[] = [];
+  const lb = make({ ...webConfig(), log: (l) => lines.push(l) });
+  const reasonOf = (cb: { location: string } | { page: true }) => ("location" in cb ? [new URL(cb.location).searchParams.get("error"), new URL(cb.location).searchParams.get("reason")] : ["page", null]);
+  const start = async () => {
+    const s = (await lb.webSignInStart({ provider: "google", return: LOOPBACK, secretHash: await sha(SECRET) }, "/cb")) as Started;
+    return { s, state: new URL(s.providerUrl).searchParams.get("state")! };
+  };
+  // The person cancels: no reason, no line.
+  assert.deepEqual(reasonOf((await webUpTo(lb, "google", { cancel: true })).cb), ["signin_cancelled", null]);
+  // The provider says no for another reason.
+  let st = await start();
+  assert.deepEqual(reasonOf(await lb.webSignInCallback({ error: "server_error", state: st.state })), ["signin_failed", "provider_denied"]);
+  // The token endpoint refuses the code: its OAuth error code.
+  st = await start();
+  assert.deepEqual(reasonOf(await lb.webSignInCallback({ code: "not-a-code", state: st.state })), ["signin_failed", "exchange_failed:invalid_grant"]);
+  // The id token fails a check: its name.
+  for (const [claims, check] of [[{ aud: "someone-else" }, "audience"], [{ nonce: "other" }, "nonce"], [{ iss: "https://evil.example" }, "issuer"]] as const) {
+    st = await start();
+    const back = new URL(await kit.signInAtProvider(st.s.providerUrl, { sub: SUB, claims }));
+    assert.deepEqual(reasonOf(await lb.webSignInCallback({ code: back.searchParams.get("code")!, state: back.searchParams.get("state")! })), ["signin_failed", "token_invalid:" + check]);
+  }
+  // Anything else (here a token endpoint that redirects): internal.
+  const lb2 = make({ ...webConfig(), log: (l) => lines.push(l), fetch: ((input: Parameters<typeof fetch>[0], init?: RequestInit) => String(input).includes("oauth2.googleapis.com/token") ? Promise.resolve(new Response(null, { status: 302, headers: { location: "https://x/" } })) : kit.fetch(input, init)) as typeof fetch });
+  assert.deepEqual(reasonOf((await webUpTo(lb2, "google")).cb), ["signin_failed", "internal"]);
+  assert.deepEqual(lines, [
+    "login-billing websignin signin_failed provider_denied",
+    "login-billing websignin signin_failed exchange_failed:invalid_grant",
+    "login-billing websignin signin_failed token_invalid:audience",
+    "login-billing websignin signin_failed token_invalid:nonce",
+    "login-billing websignin signin_failed token_invalid:issuer",
+    "login-billing websignin signin_failed internal",
+  ]);
+});

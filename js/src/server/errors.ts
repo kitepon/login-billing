@@ -25,11 +25,17 @@ export type ErrorCode = keyof typeof STATUS;
 
 export class LoginBillingError extends Error {
   readonly code: ErrorCode;
-  constructor(code: ErrorCode) {
+  /**
+   * 1.21, the web way: which check failed, from a fixed list (signature, issuer, audience, expiry, nonce; or a provider's OAuth error code).
+   * Never in a wire answer; only in the web sign-in's redirect reason and the server's log line.
+   */
+  readonly detail?: string;
+  constructor(code: ErrorCode, detail?: string) {
     super(code);
     this.name = "LoginBillingError";
     this.code = code;
+    if (detail !== undefined) this.detail = detail;
   }
 }
 
-export const fail = (code: ErrorCode): never => { throw new LoginBillingError(code); };
+export const fail = (code: ErrorCode, detail?: string): never => { throw new LoginBillingError(code, detail); };
