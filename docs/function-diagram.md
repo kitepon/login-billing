@@ -1,6 +1,6 @@
 # Function diagram
 
-Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.19; library 0.8.2) and design-qr-pass.md. This file is the library's own diagram; code follows it.
+Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.20; library 0.10.0), design-qr-pass.md and design-reading3.md. This file is the library's own diagram; code follows it.
 
 ## Parts
 | Part | Runs in | Owns | Never |
@@ -155,5 +155,6 @@ Packaging: `Kitepon.LoginBilling.Android.X.Y.Z.nupkg`, a release asset beside th
   - `down` (both stores answer 503).
 - `appleStore(bundleId)`, `googleStore(packageName)`: store configs with fake keys.
 - `appleIdToken({ aud, sub, nonce })`: the nonce claim is sha256hex(nonce). `googleIdToken({ aud, sub, nonce })`: the nonce claim is the value. `signIdToken(claims, kid?)`: any claims.
+- 1.20: `webClients()` (fake Google web client and Apple Services ID with a fake Sign in with Apple key, for config.webSignIn) and `signInAtProvider(providerUrl, { sub, claims?, cancel? })`, which acts as the person at the provider and answers the callback address; the fake token endpoints exchange that code once (Google checks the PKCE verifier).
 - `reset()`.
 Never loaded by the server or web entry (a test asserts it). The library's own server tests use this kit.
