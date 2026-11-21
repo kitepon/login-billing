@@ -55,6 +55,12 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
     throw new LoginBillingError("pass_invalid");
   }
 
+  /** 1.20 handoff: a Bearer pass when one is sent (no browser client signs in by the web way, so no cookie here). */
+  function bearer(request: Request): string | undefined {
+    const auth = request.headers.get("authorization");
+    return auth && /^bearer /i.test(auth) ? auth.slice(7).trim() : undefined;
+  }
+
   function passHeaders(headers: Headers, carrier: "bearer" | "cookie", pass: string | undefined) {
     if (!pass) return;
     if (carrier === "cookie") headers.append("set-cookie", cookie(pass, lb.passLifetimeSeconds));
@@ -87,6 +93,21 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
 
   async function route(path: string, request: Request): Promise<Response | undefined> {
     switch (path) {
+      case "websignin/start":
+        return json(200, await lb.webSignInStart((await readBody(request)) as never, prefix + "/websignin/callback"));
+      case "websignin/take":
+        return json(200, await lb.webSignInTake((await readBody(request)) as never));
+      case "prove/start": {
+        const c = carried(request);
+        const { renewedPass, ...r } = await lb.proveStart(c.token, (await readBody(request)) as never);
+        const headers = new Headers();
+        passHeaders(headers, c.carrier, renewedPass);
+        return json(200, r, headers);
+      }
+      case "prove/take":
+        return json(200, await lb.proveTake((await readBody(request)) as never));
+      case "ticket/check":
+        return json(200, await lb.ticketCheck((await readBody(request)) as never));
       case "signin/nonce":
         return json(200, await lb.signInNonce());
       case "signin": {
@@ -102,7 +123,7 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
         return json(200, r);
       }
       case "handoff/start":
-        return json(200, await lb.handoffStart((await readBody(request)) as never));
+        return json(200, await lb.handoffStart((await readBody(request)) as never, bearer(request)));
       case "handoff/approve": {
         const c = carried(request);
         const { renewedPass, ...r } = await lb.handoffApprove(c.token, (await readBody(request)) as never);
@@ -121,7 +142,7 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
         const b = await readBody(request);
         const asCookie = b.carrier === "cookie";
         if (asCookie) originAllowed(request);
-        const r = await lb.handoffTake(b as never);
+        const r = await lb.handoffTake(b as never, bearer(request));
         if (r.status !== "ready" || !asCookie || !("pass" in r) || !r.pass) return json(200, r);
         const headers = new Headers();
         passHeaders(headers, "cookie", r.pass);
@@ -145,11 +166,31 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
     }
   }
 
+  /** A redirect of the browser that signed in, or a plain page; never cached, never a referrer. Nothing of the request is echoed. */
+  async function callback(q: URLSearchParams): Promise<Response> {
+    const headers = new Headers({ "referrer-policy": "no-referrer", "cache-control": "no-store" });
+    let r: { location: string } | { page: true };
+    try {
+      r = await lb.webSignInCallback({ code: q.get("code") ?? undefined, state: q.get("state") ?? undefined, error: q.get("error") ?? undefined });
+    } catch {
+      r = { page: true };
+    }
+    if ("location" in r) {
+      headers.set("location", r.location);
+      return new Response(null, { status: 302, headers });
+    }
+    headers.set("content-type", "text/plain; charset=utf-8");
+    return new Response("This sign-in has ended or was already used. Start the sign-in again in the app.", { status: 400, headers });
+  }
+
   return {
     /** Answers the wire paths under the prefix; anything else: undefined (the product's own routes). */
     async handle(request: Request): Promise<Response | undefined> {
       const path = new URL(request.url).pathname;
       if (!path.startsWith(prefix + "/")) return undefined;
+      const rest = path.slice(prefix.length + 1);
+      // The one GET that changes state (contract 1.20): guarded by the state value, one use, and the record it belongs to.
+      if (request.method === "GET" && rest === "websignin/callback") return callback(new URL(request.url).searchParams);
       if (request.method !== "POST") return undefined;
       try {
         return await route(path.slice(prefix.length + 1), request);

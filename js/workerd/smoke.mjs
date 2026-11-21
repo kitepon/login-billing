@@ -1,12 +1,13 @@
 // Runs the bundled server part under workerd (miniflare): K vector, sign-in with a server nonce (RS256 + AES-GCM pass),
-// a full QR handoff to a cookie pass with the Origin check, stop all others as a sign-in (1.14) and sign-out.
+// a full QR handoff to a cookie pass with the Origin check, stop all others as a sign-in (1.14) and sign-out; from 1.20 on the
+// library's Durable Object storage: one-use nonce under parallel requests, a one-use proof code, and per-kind budgets.
 import { build } from "esbuild";
 import { Miniflare } from "miniflare";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const out = await build({ entryPoints: [new URL("./worker.js", import.meta.url).pathname], bundle: true, format: "esm", platform: "neutral", write: false, conditions: ["worker", "browser"] });
-const mf = new Miniflare({ modules: true, script: out.outputFiles[0].text, compatibilityDate: "2026-01-01" });
+const mf = new Miniflare({ modules: true, script: out.outputFiles[0].text, compatibilityDate: "2026-01-01", durableObjects: { LB_STORAGE: "LBStorage" } });
 const post = async (path, body, headers = {}) => mf.dispatchFetch("https://x/auth/v1/" + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
 try {
   const vectors = JSON.parse(readFileSync(new URL("../../vectors/k.json", import.meta.url), "utf8"));
@@ -36,6 +37,21 @@ try {
   assert.equal(dead.status, 401);
   assert.match(dead.headers.get("set-cookie") ?? "", /Max-Age=0/);
   assert.equal((await post("signin", { provider: "nope", idToken: "x" })).status, 401);
+  // 1.20 on the Durable Object storage: of two parallel sign-ins with one nonce exactly one passes (take inside the object).
+  const n3 = (await (await post("signin/nonce", {})).json()).nonce;
+  const t3 = (await (await mf.dispatchFetch("https://x/demo-token?nonce=" + n3)).json()).idToken;
+  const both = await Promise.all([post("signin", { provider: "apple", idToken: t3, nonce: n3 }), post("signin", { provider: "apple", idToken: t3, nonce: n3 })]);
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 401], "one nonce, one sign-in");
+  const p3 = (await both.find((r) => r.status === 200).json()).pass;
+  // A proof code is one use.
+  const proof = await (await post("prove/start", { audience: "https://home.example", nonce: "smoke-nonce" }, { authorization: "Bearer " + p3 })).json();
+  assert.equal((await post("prove/take", { code: proof.code, audience: "https://home.example", nonce: "smoke-nonce" })).status, 200);
+  assert.equal((await post("prove/take", { code: proof.code, audience: "https://home.example", nonce: "smoke-nonce" })).status, 410);
+  // The nonce budget (40 in this worker) fills: rate_limited for nonces only; a handoff slot can still be made.
+  let status = 200;
+  for (let i = 0; i < 45 && status === 200; i++) status = (await post("signin/nonce", {})).status;
+  assert.equal(status, 429, "a full kind answers rate_limited");
+  assert.equal((await post("handoff/start", { deviceLabel: "Edge" })).status, 200, "other kinds are not pushed out");
   console.log("workerd smoke: ok");
 } finally {
   await mf.dispose();

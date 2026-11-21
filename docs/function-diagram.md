@@ -1,11 +1,11 @@
 # Function diagram
 
-Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.19; library 0.8.2) and design-qr-pass.md. This file is the library's own diagram; code follows it.
+Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.20; library 0.10.0), design-qr-pass.md and design-reading3.md. This file is the library's own diagram; code follows it.
 
 ## Parts
 | Part | Runs in | Owns | Never |
 |---|---|---|---|
-| server (`js/src/server`) | the product's server process (Node >= 22 or workerd) | id-token check, K, store asking, pass issue/check/renew, QR handoff, refused pass ids, per-K memory | writes anything but nonces, handoff slots, refused ids and notBefore records; logs anything (no output at all) |
+| server (`js/src/server`) | the product's server process (Node >= 22 or workerd) | id-token check, K, store asking, pass issue/check/renew, web sign-in (1.20), QR handoff (old and 1.20), proof and ticket (1.20), refused pass ids, per-K memory; a Durable Object storage for workerd | writes anything but nonces, handoff slots, refused ids, notBefore records, web-login records and proof codes; spends a one-use record other than by Storage.take; redirects to a return the product did not configure; logs anything (no output at all) |
 | testing (`js/src/testing`, npm `@kitepon/login-billing/testing`) | a product's tests only | fake Apple/Google sign-in keys and token maker, fake App Store Server API and Google Play Developer API answers behind one fetch; the library's own tests use it | is loaded by the server or web entry; talks to the network |
 | web (`js/src/web`) | browser, or a desktop JS client | start a handoff, show QR / short code / check number, wait for the pass, send authorized requests | reads the cookie pass (it is HttpOnly) |
 | apple (`apple/`) | iPhone / iPad / Mac app | Sign in with Apple, StoreKit 2 purchase with the mark, receipt, Keychain pass, QR scan or short code, approve, linked devices, stop; being logged in by a store device of the other store (start, wait, handoff pass) | offers any other sign-in; logs or puts into an error anything but a wire code |
@@ -19,15 +19,17 @@ Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/librar
 |---|---|---|
 | crypto.ts | b64url, hmacSha256, aesGcm seal/open, ES256/RS256 sign and verify, sha256 | WebCrypto |
 | k.ts | deriveK(provider, subject) -> K (lowercase UUID), purchaseMark = K | crypto |
-| pass.ts | PassCodec seal/open (compact body: k, kind store/handoff, refs, pid, label, login start ms, renewed ms; current key, then previous; at most 10 refs, under 3500 bytes), newPassId / passIdBelongsTo | crypto |
+| pass.ts | PassCodec seal/open (compact body: k, kind store/handoff/signed (letters s, h, w; an unknown letter reads as handoff), refs, pid, label, login start ms, renewed ms; current key, then previous; at most 10 refs, under 3500 bytes), newPassId / passIdBelongsTo; TicketCodec (1.20: its own AAD and prefix, never opens a pass nor a pass a ticket) | crypto |
 | idtoken.ts | IdTokens.subject(provider, token, audiences, nonce): Apple claim = sha256hex(nonce), Google claim = nonce; sub only; JWKS refetch at most once a minute | crypto, fetch (JWKS) |
 | googlecode.ts | subjectFromGoogleCode(config, code): token-endpoint exchange, refusal on e-mail scope/claims, revoke of access/refresh tokens (id-only route, off unless signIn.googleCode is set) | idtoken, fetch |
 | stores/apple.ts | App Store Server API JWT; subscription statuses; transaction info; state mapping (alive; ended only on status 2, 5 or a revocation date the store gave); mark | crypto, fetch |
 | stores/google.ts | service-account OAuth token; subscriptionsv2.get; products.get; acknowledge; consume; state mapping (alive; ended only on EXPIRED, CANCELED with a stated past expiry, purchaseState 1); mark | crypto, fetch |
 | answers.ts | per-ref store answer cache (10 min), last answer when the store is unreachable, per-K memory (known, onNone) | - |
-| storage.ts | Storage interface { get, put(key, value, ttlMs), delete }, MemoryStorage(now, maxEntries) throwing StorageFull | - |
-| core.ts | createLoginBilling(config): signInNonce, signIn, attachReceipt, check, handoffStart, handoffApprove, handoffConfirm, handoffTake, refuse, signOut, deriveK, known, onNone; per-receipt judgement (ended before the mark, contract 1.13; then other_account, attached, invalid); store-pass rule | all above |
-| handler.ts | createHandler(lb, { prefix, cookie, origins }): handle(request) -> Response or undefined (wire v1 under the prefix); authenticate(request) for the product's own routes; errorResponse(code, request?); cookie carrier, Origin check (contract 1.9 section 4: Origin in the allow list; without Origin, GET/HEAD with Sec-Fetch-Site absent, same-origin or none, or a top-level navigation; never reads request.url scheme or host), cookie cleared on pass_* | core |
+| storage.ts | Storage interface { get, put(key, value, ttlMs), delete, take (1.20: read and delete in one call, required) }, MemoryStorage(now, maxEntries) throwing StorageFull | - |
+| durable.ts (1.20) | LoginBillingStorageObject (Durable Object: get/put/delete/take inside the object, so take is atomic; expiry by alarm; a budget per record kind: nonce, slot, short code, web login, proof code; none for refused ids and notBefore; a full kind throws StorageFull for that kind only) and durableObjectStorage(namespace, name?, budgets?) -> Storage over RPC | storage |
+| websignin.ts (1.20) | returnAllowed (the strict return check), providerUrl (Google: openid, S256 PKCE, nonce; Apple: query mode, no scope, sha256hex nonce), exchange (Google token endpoint with the verifier; Apple's with an ES256 client-secret JWT), revoke of Google's access token | crypto, idtoken, fetch |
+| core.ts | createLoginBilling(config): signInNonce, signIn, attachReceipt, check, handoffStart, handoffApprove, handoffConfirm, handoffTake, refuse, signOut, deriveK, known, onNone; 1.20: webSignInStart, webSignInCallback, webSignInTake, proveStart, proveTake, ticketCheck, the account rule and re-issue in the handoff, oldHandoff; per-receipt judgement (ended before the mark, contract 1.13; then other_account, attached, invalid); store-pass rule | all above |
+| handler.ts | createHandler(lb, { prefix, cookie, origins }): handle(request) -> Response or undefined (wire v1 under the prefix; 1.20: websignin/start, GET websignin/callback, websignin/take, prove/start, prove/take, ticket/check, an optional bearer pass on handoff/start and handoff/take); authenticate(request) for the product's own routes; errorResponse(code, request?); cookie carrier, Origin check (contract 1.9 section 4: Origin in the allow list; without Origin, GET/HEAD with Sec-Fetch-Site absent, same-origin or none, or a top-level navigation; never reads request.url scheme or host), cookie cleared on pass_* | core |
 
 ## Server functions (contract section 2)
 | Function | Input | Output | Fails with |
@@ -46,6 +48,21 @@ Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/librar
 | known | K | active, none, unknown | - |
 | onNone | callback(K) | - | - |
 | onPassEnded | callback({ k, passId } or { k, allExcept: passId }) (contract 1.19) | called after the refusal is written, in refuse, signOut, a replaced pass in signIn (with that pass's own k) and signIn with stopOthers (allExcept = the new pass); never for an expiry; a throwing listener never fails the call; nothing stored or retried | - |
+
+## Every device signs in (contract 1.20; server part 0.10.0)
+| Function | Input | Output | Fails with |
+|---|---|---|---|
+| webSignInStart | provider, return, secretHash, stopOthers?, heldK?; the handler adds the callback address | loginId, providerUrl; writes weblogin:<loginId> and wstate:<state> for webLoginMinutes (10) | return_refused, provider_unknown, bad_request |
+| webSignInCallback | code or error, state | { location: return + result= or error= } or { page } for an unknown or used state; the state is spent by take; a provider error or a failed exchange or token check spends the record (signin_cancelled when the person cancelled, else signin_failed) | - |
+| webSignInTake | loginId, secret, resultCode | pass (signed), k, entitlements; the record is spent by take before any check | login_gone, account_mismatch (heldK, nothing written) |
+| handoffStart (1.20) | signed pass, deviceLabel, payload?, tag? | as today; the slot records sk (K) and spid (pass id). No pass: today's flow while oldHandoff is "on", else pass_invalid | not_store_device (store or handoff pass), pass_* |
+| handoffApprove (1.20 slot) | store pass, slotId or shortCode | as today; or { outcome: "not_needed" } when the starter's K is already entitled (exempt, billing off) | account_mismatch (another K, nothing written), no_entitlement, slot_gone |
+| handoffConfirm (1.20 slot) | store pass, slotId, payload?, tag? | issuedPassId = the starter's pass id; the slot keeps the approver's contract refs | account_mismatch, slot_gone |
+| handoffTake (1.20 slot) | the starter's pass, slotId, takeSecret | the starter's pass re-issued: kind signed, its refs plus the approver's, same pass id, login start and label; the ready slot is spent by take | slot_gone, pass_* |
+| proveStart | store or signed pass, audience, nonce, ticketFor? | code (128 bits) kept with k, pass id, entitlements, refs, login start, audience, nonce, ticketFor for proofCodeSeconds (60) | not_store_device (handoff pass), bad_request, pass_* |
+| proveTake | code, audience, nonce | k, passId, entitlements, ticket? (sealed by TicketCodec); the code is spent by take before the comparison | proof_gone |
+| ticketCheck | ticket | entitlements (asked as check does), value | ticket_invalid, ticket_ended (pass id refused, notBefore after its login start, older than ticketDays = 14) |
+Configuration (1.20): webSignIn { publicOrigin, google { clientId, clientSecret }, apple { servicesId, teamId, keyId, privateKey }, returns { loopback, links[], sessionSchemes[] } } (the web client ids are added to the audiences by the library), oldHandoff "on" | "off", webLoginMinutes, resultCodeSeconds, proofCodeSeconds, ticketDays.
 
 ## Handoff payloads (contract 1.17; docs/wire-v1.md "Handoff payloads")
 Every part that starts a handoff takes an optional payload in startLogin and returns the approver's from waitForPass; every part that approves takes an optional payload in approveQr and hands the starter's to the confirm step. The secret, the slot and the pass stay inside the part; the secret lives in memory only, never in a request, log, error or description, and is dropped when the handoff ends either way. The check is HMAC-SHA-256 with the platform's crypto (WebCrypto, CryptoKit, javax.crypto) and a constant-time compare; device-side code binding_failed.
@@ -138,5 +155,6 @@ Packaging: `Kitepon.LoginBilling.Android.X.Y.Z.nupkg`, a release asset beside th
   - `down` (both stores answer 503).
 - `appleStore(bundleId)`, `googleStore(packageName)`: store configs with fake keys.
 - `appleIdToken({ aud, sub, nonce })`: the nonce claim is sha256hex(nonce). `googleIdToken({ aud, sub, nonce })`: the nonce claim is the value. `signIdToken(claims, kid?)`: any claims.
+- 1.20: `webClients()` (fake Google web client and Apple Services ID with a fake Sign in with Apple key, for config.webSignIn) and `signInAtProvider(providerUrl, { sub, claims?, cancel? })`, which acts as the person at the provider and answers the callback address; the fake token endpoints exchange that code once (Google checks the PKCE verifier).
 - `reset()`.
 Never loaded by the server or web entry (a test asserts it). The library's own server tests use this kit.

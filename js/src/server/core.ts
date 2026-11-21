@@ -4,11 +4,12 @@ import { fail, LoginBillingError } from "./errors.js";
 import { subjectFromGoogleCode, type GoogleCodeConfig } from "./googlecode.js";
 import { IdTokens } from "./idtoken.js";
 import { deriveKWith, isK, type Provider } from "./k.js";
-import { newPassId, PassCodec, passIdBelongsTo, type Kind, type PassBody, type PassKeys, type PassKind, type Ref, type Store } from "./pass.js";
+import { newPassId, PassCodec, passIdBelongsTo, TicketCodec, type Kind, type PassBody, type PassKeys, type PassKind, type Ref, type Store } from "./pass.js";
 import type { Storage } from "./storage.js";
 import { AppleStore, type AppleStoreConfig } from "./stores/apple.js";
 import { GoogleStore, type GoogleStoreConfig } from "./stores/google.js";
 import { ReceiptInvalid, StoreUnreachable, type Answer, type StoreClient } from "./stores/types.js";
+import { CodeExchange, providerUrl, returnAllowed, withParam, type WebSignInConfig } from "./websignin.js";
 
 export type Product = { productId: string; store: Store; kind: Kind };
 export type Receipt = { store: "apple"; transactionId: string } | { store: "google"; productId: string; purchaseToken: string };
@@ -31,6 +32,14 @@ export type LoginBillingConfig = {
   renewAfterHours?: number;
   storeAnswerMinutes?: number;
   handoffMinutes?: number;
+  /** 1.20: web sign-in (off when absent). */
+  webSignIn?: WebSignInConfig;
+  /** 1.20: "on" (default) while installed apps still log devices in by the old handoff; "off" refuses handoff/start without a pass. */
+  oldHandoff?: "on" | "off";
+  webLoginMinutes?: number;
+  resultCodeSeconds?: number;
+  proofCodeSeconds?: number;
+  ticketDays?: number;
   storage: Storage;
   /** Consumables only. Must be safe to call twice with the same purchaseId. */
   credit?: (k: string, item: Credited) => Promise<void>;
@@ -47,7 +56,8 @@ export type Checked = { k: string; kind: PassKind; passId: string; pid: string; 
 /** sp/st: the starter's payload and tag, ap/at: the approver's (contract 1.17). Stored and handed on, never read. */
 type Bound = { payload: string; tag: string };
 /** held: a checked slot answered once to a cookie take (its tags, no cookie yet; contract 1.17 N1). */
-type Slot = { label: string; check: string; take: string; code: string; state: "open" | "seen" | "ready"; seenBy?: string; pass?: string; tries: number; until: number; sp?: Bound; ap?: Bound; held?: true };
+/** sk / spid (1.20): the starter's account and pass id; refs: the approver's contracts, kept at confirm for the re-issue at take. */
+type Slot = { label: string; check: string; take: string; code: string; state: "open" | "seen" | "ready"; seenBy?: string; pass?: string; tries: number; until: number; sp?: Bound; ap?: Bound; held?: true; sk?: string; spid?: string; refs?: Ref[] };
 
 const MAX_PAYLOAD = 1024;
 /** Both or neither; base64url of at most 1024 bytes and of exactly 32 bytes. Only the sizes are looked at. */
@@ -103,6 +113,21 @@ export function createLoginBilling(config: LoginBillingConfig) {
   const lifetimeMs = (config.passLifetimeDays ?? 14) * 86_400_000;
   const renewMs = (config.renewAfterHours ?? 24) * 3_600_000;
   const handoffMs = (config.handoffMinutes ?? 5) * 60_000;
+  const web = config.webSignIn;
+  const webLoginMs = (config.webLoginMinutes ?? 10) * 60_000;
+  const resultMs = (config.resultCodeSeconds ?? 60) * 1000;
+  const proofMs = (config.proofCodeSeconds ?? 60) * 1000;
+  const ticketMs = (config.ticketDays ?? 14) * 86_400_000;
+  const oldHandoff = config.oldHandoff !== "off";
+  const tickets = new TicketCodec(config.passKeys);
+  const exchange = web ? new CodeExchange(web, fetchFn, now) : undefined;
+  if (web && !/^https:\/\/[^/]+$/.test(web.publicOrigin) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(web.publicOrigin)) throw new Error("webSignIn.publicOrigin must be an https origin");
+  /** Accepted id-token audiences: the product's lists plus, from 1.20, the web clients of web sign-in (so a product lists neither twice). */
+  const audiencesFor = (provider: Provider): string[] => [
+    ...(config.signIn[provider] ?? []),
+    ...(provider === "google" && web?.google ? [web.google.clientId] : []),
+    ...(provider === "apple" && web?.apple ? [web.apple.servicesId] : []),
+  ];
   const answers = new Answers((config.storeAnswerMinutes ?? 10) * 60_000, now);
   const stores: Partial<Record<Store, StoreClient>> = {
     ...(config.stores?.apple ? { apple: new AppleStore(config.stores.apple, fetchFn, now) } : {}),
@@ -300,12 +325,11 @@ export function createLoginBilling(config: LoginBillingConfig) {
       if (!config.signIn.googleCode) return fail("signin_invalid");
       return subjectFromGoogleCode(config.signIn.googleCode, input.authCode, tokens, fetchFn);
     }
-    const audiences = input && (input.provider === "apple" || input.provider === "google") ? config.signIn[input.provider] : undefined;
+    const audiences = input && (input.provider === "apple" || input.provider === "google") ? audiencesFor(input.provider) : undefined;
     if (!audiences?.length || typeof input.idToken !== "string") return fail("signin_invalid");
     if (typeof input.nonce !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(input.nonce)) return fail("signin_invalid");
-    // Single use: the nonce is gone before the token is even looked at.
-    if (!(await config.storage.get("nonce:" + input.nonce))) return fail("signin_invalid");
-    await config.storage.delete("nonce:" + input.nonce);
+    // Single use: the nonce is gone before the token is even looked at; take, so two parallel sign-ins cannot both spend it.
+    if (!(await config.storage.take("nonce:" + input.nonce))) return fail("signin_invalid");
     return tokens.subject(input.provider, input.idToken, audiences, input.nonce);
   }
 
@@ -319,6 +343,142 @@ export function createLoginBilling(config: LoginBillingConfig) {
     } catch { /* nothing to refuse, or no room: the sign-in stands */ }
   }
 
+  /**
+   * A new login of K: a new pass id and its start. Stop all others takes its authority from this sign-in, in this call (SEC-058):
+   * every older pass of K is refused, this one starts now.
+   */
+  async function newLogin(k: string, stopOthers: boolean): Promise<{ pid: string; iat: number }> {
+    let iat = now();
+    const pid = await newPassId(kKey, k);
+    if (stopOthers) {
+      iat = Math.max(iat, Number((await config.storage.get("notbefore:" + k)) ?? 0));
+      await config.storage.put("notbefore:" + k, String(iat), lifetimeMs);
+      passEnded({ k, allExcept: pid });
+    }
+    return { pid, iat };
+  }
+
+  /** sh: hex SHA-256 of the device's secret; k and rc (hex SHA-256 of the result code, until rcUntil) are added by the callback. */
+  type WebLogin = { p: Provider; ret: string; sh: string; n: string; v?: string; so?: true; hk?: string; ru: string; until: number; k?: string; rc?: string; rcUntil?: number };
+  const ID22 = /^[A-Za-z0-9_-]{22}$/;
+  const hashHex = async (s: string) => hex(await sha256(utf8(s)));
+  const sameHex = (a: string, b: string) => a.length === b.length && constantTimeEqual(utf8(a), utf8(b));
+
+  /** 1.20 web sign-in, step 1. callbackPath is prefix + "/websignin/callback" (the handler knows the prefix); the callback is publicOrigin + callbackPath. */
+  async function webSignInStart(input: { provider?: unknown; return?: unknown; secretHash?: unknown; stopOthers?: unknown; heldK?: unknown }, callbackPath: string) {
+    const provider = input?.provider;
+    if (!web || (provider !== "apple" && provider !== "google") || !web[provider]) return fail("provider_unknown");
+    if (!returnAllowed(input.return, web.returns)) return fail("return_refused");
+    if (typeof input.secretHash !== "string" || !/^[0-9a-f]{64}$/.test(input.secretHash)) return fail("bad_request");
+    if (input.stopOthers !== undefined && typeof input.stopOthers !== "boolean") return fail("bad_request");
+    if (input.heldK !== undefined && input.heldK !== null && (typeof input.heldK !== "string" || !isK(input.heldK.toLowerCase()))) return fail("bad_request");
+    const callbackUrl = web.publicOrigin + callbackPath;
+    const loginId = b64u(randomBytes(16));
+    const state = b64u(randomBytes(16));
+    const rec: WebLogin = {
+      p: provider, ret: input.return, sh: input.secretHash, n: b64u(randomBytes(16)), ru: callbackUrl, until: now() + webLoginMs,
+      ...(provider === "google" ? { v: b64u(randomBytes(32)) } : {}),
+      ...(input.stopOthers === true ? { so: true as const } : {}),
+      ...(typeof input.heldK === "string" ? { hk: input.heldK.toLowerCase() } : {}),
+    };
+    await config.storage.put("weblogin:" + loginId, JSON.stringify(rec), webLoginMs);
+    await config.storage.put("wstate:" + state, loginId, webLoginMs);
+    return { loginId, providerUrl: await providerUrl(provider, web, { state, nonce: rec.n, verifier: rec.v, redirectUri: callbackUrl }) };
+  }
+
+  /**
+   * 1.20 web sign-in, step 3: the provider's GET. The state is spent by take. A valid state always ends in a redirect to the stored return:
+   * a result code, or error=signin_cancelled / signin_failed (the record is spent). An unknown or used state: a plain page, no redirect.
+   */
+  async function webSignInCallback(query: { code?: unknown; state?: unknown; error?: unknown }): Promise<{ location: string } | { page: true }> {
+    if (typeof query?.state !== "string" || !ID22.test(query.state)) return { page: true };
+    const loginId = await config.storage.take("wstate:" + query.state);
+    const raw = loginId ? await config.storage.take("weblogin:" + loginId) : undefined;
+    const rec = raw ? (JSON.parse(raw) as WebLogin) : undefined;
+    if (!loginId || !rec || rec.until <= now() || rec.k) return { page: true };
+    if (query.error !== undefined) {
+      return { location: withParam(rec.ret, "error", query.error === "access_denied" || query.error === "user_cancelled_authorize" ? "signin_cancelled" : "signin_failed") };
+    }
+    let k: string;
+    try {
+      if (typeof query.code !== "string") return fail("signin_invalid");
+      const idToken = await exchange!.idToken(rec.p, query.code, rec.ru, rec.v);
+      // Only the subject leaves the check; Apple's claim is the SHA-256 of the nonce, as on the native sheet.
+      k = await deriveK(rec.p, await tokens.subject(rec.p, idToken, audiencesFor(rec.p), rec.n));
+    } catch {
+      return { location: withParam(rec.ret, "error", "signin_failed") };
+    }
+    const resultCode = b64u(randomBytes(16));
+    await config.storage.put("weblogin:" + loginId, JSON.stringify({ ...rec, k, rc: await hashHex(resultCode), rcUntil: now() + resultMs }), resultMs);
+    return { location: withParam(rec.ret, "result", resultCode) };
+  }
+
+  /** 1.20 web sign-in, step 5: the record is taken before any comparison, so every attempt spends it. */
+  async function webSignInTake(input: { loginId?: unknown; secret?: unknown; resultCode?: unknown }) {
+    if (typeof input?.loginId !== "string" || !ID22.test(input.loginId)) return fail("login_gone");
+    const raw = await config.storage.take("weblogin:" + input.loginId);
+    const rec = raw ? (JSON.parse(raw) as WebLogin) : undefined;
+    if (!rec?.k || !rec.rc || !rec.rcUntil || rec.rcUntil <= now()) return fail("login_gone");
+    const secretOk = typeof input.secret === "string" && input.secret.length <= 512 && sameHex(await hashHex(input.secret), rec.sh);
+    const codeOk = typeof input.resultCode === "string" && input.resultCode.length <= 512 && sameHex(await hashHex(input.resultCode), rec.rc);
+    if (!secretOk || !codeOk) return fail("login_gone");
+    // The 1.16 rule in the web way: a device that holds an account stops that account only; nothing is written for another one.
+    if (rec.hk && rec.hk !== rec.k) return fail("account_mismatch");
+    const { entitlements } = await evaluate(rec.k, []);
+    const { pid, iat } = await newLogin(rec.k, rec.so === true);
+    const pass = await issue({ k: rec.k, kind: "signed", refs: [], pid, label: "", iat });
+    noteK(rec.k, entitlements);
+    return { pass, k: rec.k, entitlements };
+  }
+
+  /** An exact origin: scheme://host[:port], lowercase host, default port dropped, no path (1.20). */
+  function exactOrigin(a: unknown): a is string {
+    if (typeof a !== "string" || a.length > 512) return false;
+    try {
+      const u = new URL(a);
+      return (u.protocol === "https:" || u.protocol === "http:") && u.origin === a;
+    } catch { return false; }
+  }
+
+  type Proof = { k: string; pid: string; ent: Entitlement[]; refs: Ref[]; iat: number; aud: string; n: string; tf?: string };
+
+  /**
+   * 1.20 proof to a user's own server, step 1: keeps what check answers for this pass now, with the audience the app is connecting to.
+   * A handoff pass never proved its account, so it may not prove one to a server (Mint's ruling).
+   */
+  async function proveStart(token: string, input: { audience?: unknown; nonce?: unknown; ticketFor?: unknown }) {
+    const body = await openValid(token);
+    if (body.kind === "handoff") return fail("not_store_device");
+    if (!exactOrigin(input?.audience)) return fail("bad_request");
+    if (typeof input.nonce !== "string" || input.nonce.length < 8 || input.nonce.length > 256) return fail("bad_request");
+    if (input.ticketFor !== undefined && (typeof input.ticketFor !== "string" || utf8(input.ticketFor).length > 64)) return fail("bad_request");
+    const c = await check(token);
+    const code = b64u(randomBytes(16));
+    const proof: Proof = { k: c.k, pid: c.pid, ent: c.entitlements, refs: c.refs, iat: body.iat, aud: input.audience, n: input.nonce, ...(typeof input.ticketFor === "string" ? { tf: input.ticketFor } : {}) };
+    await config.storage.put("proof:" + code, JSON.stringify(proof), proofMs);
+    return { code, ...(c.renewedPass ? { renewedPass: c.renewedPass } : {}) };
+  }
+
+  /** 1.20 proof, step 4 (the user's server, anonymous): the code is taken before the comparison, so a wrong audience or nonce has spent it. */
+  async function proveTake(input: { code?: unknown; audience?: unknown; nonce?: unknown }) {
+    if (typeof input?.code !== "string" || !ID22.test(input.code)) return fail("proof_gone");
+    const raw = await config.storage.take("proof:" + input.code);
+    const p = raw ? (JSON.parse(raw) as Proof) : undefined;
+    if (!p || p.aud !== input.audience || p.n !== input.nonce) return fail("proof_gone");
+    const ticket = p.tf !== undefined ? await tickets.seal({ k: p.k, pid: p.pid, iat: p.iat, refs: p.refs, value: p.tf, t: now() }) : undefined;
+    return { k: p.k, passId: p.pid, entitlements: p.ent, ...(ticket ? { ticket } : {}) };
+  }
+
+  /** 1.20 ticket: its one power. Ended with its login (refused pass id, notBefore after its start) or after ticketDays; else asks as check does. */
+  async function ticketCheck(input: { ticket?: unknown }) {
+    const t = await tickets.open(input?.ticket as string);
+    if (await config.storage.get("refused:" + t.pid)) return fail("ticket_ended");
+    const notBefore = await config.storage.get("notbefore:" + t.k);
+    if ((notBefore && t.iat < Number(notBefore)) || now() - t.t > ticketMs) return fail("ticket_ended");
+    const { entitlements } = await evaluate(t.k, t.refs);
+    return { entitlements, value: t.value };
+  }
+
   async function signIn(input: { provider: Provider; idToken?: string; authCode?: string; nonce?: string; receipts?: Receipt[]; deviceLabel?: string; stopOthers?: boolean; replaces?: string; heldK?: string }) {
     // Only the subject leaves the sign-in check; it is used for K and then goes out of scope.
     const k = await deriveK(input.provider, await subjectOf(input));
@@ -328,14 +488,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
     await refuseReplaced(input.replaces);
     const { refs, credited, receiptResults } = await readReceipts(k, input.receipts, []);
     const { entitlements, kept } = await evaluate(k, refs);
-    // Stop all others takes its authority from this sign-in, in this call (SEC-058): every older pass of K is refused, this one starts now.
-    let iat = now();
-    const pid = await newPassId(kKey, k);
-    if (input.stopOthers === true) {
-      iat = Math.max(iat, Number((await config.storage.get("notbefore:" + k)) ?? 0));
-      await config.storage.put("notbefore:" + k, String(iat), lifetimeMs);
-      passEnded({ k, allExcept: pid });
-    }
+    const { pid, iat } = await newLogin(k, input.stopOthers === true);
     const pass = await issue({ k, kind: "store", refs: kept, pid, label: cleanLabel(input.deviceLabel), iat });
     noteK(k, entitlements);
     return { pass, k, purchaseMark: k, entitlements, credited, receiptResults };
@@ -367,7 +520,19 @@ export function createLoginBilling(config: LoginBillingConfig) {
     await config.storage.delete(codeKey(slot.code));
   }
 
-  async function handoffStart(input: { deviceLabel?: string; payload?: string; tag?: string }) {
+  /**
+   * 1.20: with a pass, a signed device starts a handoff for its own account (the slot records K and pass id).
+   * Without one: the old flow while oldHandoff is on. A handoff pass never proved its account: not_store_device.
+   */
+  async function handoffStart(input: { deviceLabel?: string; payload?: string; tag?: string }, token?: string) {
+    let starter: PassBody | undefined;
+    if (token !== undefined) {
+      starter = await openValid(token);
+      if (starter.kind === "handoff") fail("not_store_device");
+      if (starter.kind !== "signed") fail("bad_request");
+    } else if (!oldHandoff) {
+      fail("pass_invalid");
+    }
     const sp = bound(input);
     const slotId = b64u(randomBytes(16));
     const takeSecret = b64u(randomBytes(16));
@@ -375,7 +540,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
     for (let i = 0; i < 5 && (await config.storage.get(codeKey(code))); i++) code = shortCode();
     const checkNumber = String(randomBelow(100)).padStart(2, "0");
     const until = now() + handoffMs;
-    await writeSlot(slotId, { label: cleanLabel(input?.deviceLabel), check: checkNumber, take: hex(await sha256(utf8(takeSecret))), code, state: "open", tries: 0, until, ...(sp ? { sp } : {}) });
+    await writeSlot(slotId, { label: cleanLabel(input?.deviceLabel), check: checkNumber, take: hex(await sha256(utf8(takeSecret))), code, state: "open", tries: 0, until, ...(sp ? { sp } : {}), ...(starter ? { sk: starter.k, spid: starter.pid } : {}) });
     await config.storage.put(codeKey(code), slotId, handoffMs);
     return { slotId, qrPayload: "lbq1:" + slotId, shortCode: code.slice(0, 4) + "-" + code.slice(4), takeSecret, checkNumber, expiresAt: new Date(until).toISOString() };
   }
@@ -389,7 +554,8 @@ export function createLoginBilling(config: LoginBillingConfig) {
   }
 
   async function handoffApprove(token: string, input: { slotId?: string; shortCode?: string }) {
-    const c = await entitledStoreDevice(token);
+    await openStore(token);
+    const c = await check(token);
     let slotId = input?.slotId;
     if (slotId === undefined && typeof input?.shortCode === "string") {
       const misses = codeMisses.get(c.pid);
@@ -404,7 +570,14 @@ export function createLoginBilling(config: LoginBillingConfig) {
       }
     }
     const slot = await readSlot(slotId);
-    if (!slot || slot.state === "ready") return fail("slot_gone");
+    if (!slot || slot.state === "ready" || (!slot.sk && !oldHandoff)) return fail("slot_gone");
+    if (slot.sk) {
+      // The account rule (1.20): an approval counts only for the same account; nothing is written or shown for another one.
+      if (slot.sk !== c.k) return fail("account_mismatch");
+      // Already entitled (exempt, billing off): nothing to hand over. An outcome, never an error.
+      if ((await evaluate(slot.sk, [])).entitlements.length) return { outcome: "not_needed" as const, ...(c.renewedPass ? { renewedPass: c.renewedPass } : {}) };
+    }
+    if (!c.entitlements.length) fail("no_entitlement");
     await writeSlot(slotId!, { ...slot, state: "seen", seenBy: c.pid });
     return { slotId: slotId!, deviceLabel: slot.label, checkNumber: slot.check, ...(slot.sp ?? {}), ...(c.renewedPass ? { renewedPass: c.renewedPass } : {}) };
   }
@@ -413,7 +586,14 @@ export function createLoginBilling(config: LoginBillingConfig) {
     const ap = bound(input);
     const c = await entitledStoreDevice(token);
     const slot = await readSlot(input?.slotId);
-    if (!slot || slot.state !== "seen" || slot.seenBy !== c.pid) return fail("slot_gone");
+    // The account rule again at confirm (1.20), before anything else is said about the slot.
+    if (slot?.sk && slot.sk !== c.k) return fail("account_mismatch");
+    if (!slot || slot.state !== "seen" || slot.seenBy !== c.pid || (!slot.sk && !oldHandoff)) return fail("slot_gone");
+    if (slot.sk) {
+      // The starter's own pass is re-issued at take with these contracts; no pass is minted here (1.20).
+      await writeSlot(input.slotId!, { ...slot, state: "ready", refs: c.refs, ...(ap ? { ap } : {}) });
+      return { issuedPassId: slot.spid!, ...(c.renewedPass ? { renewedPass: c.renewedPass } : {}) };
+    }
     const pid = await newPassId(kKey, c.k);
     const pass = await issue({ k: c.k, kind: "handoff", refs: c.refs, pid, label: slot.label, iat: c.iat });
     await writeSlot(input.slotId!, { ...slot, state: "ready", pass, ...(ap ? { ap } : {}) });
@@ -425,9 +605,16 @@ export function createLoginBilling(config: LoginBillingConfig) {
    * and the slot is held (its end unchanged). accept true then hands the pass (the cookie is set) and drops the slot; accept false drops it.
    * accept true on a slot never answered as held is refused. Bearer takes and unchecked slots ignore accept.
    */
-  async function handoffTake(input: { slotId?: string; takeSecret?: string; carrier?: string; accept?: boolean }): Promise<{ status: "pending" } | { status: "dropped" } | ({ status: "ready"; pass?: string } & Partial<Bound>)> {
+  async function handoffTake(input: { slotId?: string; takeSecret?: string; carrier?: string; accept?: boolean }, token?: string): Promise<{ status: "pending" } | { status: "dropped" } | ({ status: "ready"; pass?: string } & Partial<Bound>)> {
     const slot = await readSlot(input?.slotId);
     if (!slot || typeof input.takeSecret !== "string") return fail("slot_gone");
+    // 1.20: only the starter's own pass takes its slot.
+    let starter: PassBody | undefined;
+    if (slot.sk) {
+      if (token === undefined) return fail("pass_invalid");
+      starter = await openValid(token);
+      if (starter.pid !== slot.spid || starter.k !== slot.sk) return fail("slot_gone");
+    }
     let secret: Uint8Array;
     try { secret = fromB64u(input.takeSecret); } catch { secret = new Uint8Array(); }
     const ok = constantTimeEqual(utf8(hex(await sha256(utf8(input.takeSecret)))), utf8(slot.take)) && secret.length === 16;
@@ -437,7 +624,18 @@ export function createLoginBilling(config: LoginBillingConfig) {
       else await writeSlot(input.slotId!, { ...slot, tries });
       return fail("slot_gone");
     }
-    if (slot.state !== "ready" || !slot.pass) return { status: "pending" };
+    if (slot.state !== "ready" || (!slot.pass && !slot.refs)) return { status: "pending" };
+    if (starter) {
+      const taken = await config.storage.take(slotKey(input.slotId!));
+      const ready = taken ? (JSON.parse(taken) as Slot) : undefined;
+      if (!ready || ready.state !== "ready" || !ready.refs) return fail("slot_gone");
+      await config.storage.delete(codeKey(ready.code));
+      const mine = starter.refs;
+      const refs = [...mine, ...ready.refs.filter((r) => !mine.some((m) => m.store === r.store && m.id === r.id))];
+      // The same login, now with the phone's contracts: same pass id, login start and label (1.20).
+      const pass = await issue({ k: starter.k, kind: "signed", refs, pid: starter.pid, label: starter.label, iat: starter.iat });
+      return { status: "ready", pass, ...(ready.ap ?? {}) };
+    }
     if (slot.sp && input.carrier === "cookie") {
       if (input.accept === false) { await dropSlot(input.slotId!, slot); return { status: "dropped" }; }
       if (input.accept !== true) {
@@ -446,8 +644,12 @@ export function createLoginBilling(config: LoginBillingConfig) {
       }
       if (!slot.held) return fail("bad_request"); // the cookie only ever follows the answer that carried the tag
     }
-    await dropSlot(input.slotId!, slot);
-    return { status: "ready", pass: slot.pass, ...(slot.ap ?? {}) };
+    // The pickup is one use: of two parallel takes exactly one gets the pass (the slot read above may already be gone).
+    const taken = await config.storage.take(slotKey(input.slotId!));
+    const ready = taken ? (JSON.parse(taken) as Slot) : undefined;
+    if (!ready || ready.state !== "ready" || !ready.pass) return fail("slot_gone");
+    await config.storage.delete(codeKey(ready.code));
+    return { status: "ready", pass: ready.pass, ...(ready.ap ?? {}) };
   }
 
   async function refuse(token: string, passId: string) {
@@ -466,6 +668,12 @@ export function createLoginBilling(config: LoginBillingConfig) {
   }
 
   return {
+    webSignInStart,
+    webSignInCallback,
+    webSignInTake,
+    proveStart,
+    proveTake,
+    ticketCheck,
     signInNonce,
     signIn,
     attachReceipt,

@@ -42,7 +42,7 @@ test("browser: QR login, cookie pass, authorized request, sign-out", async () =>
   assert.match(qrSvg(s.qrPayload), /^<svg[^>]*viewBox/);
   const waiting = web.waitForPass();
   const slotId = slotIdFromQr(s.qrPayload)!;
-  const a = await lb.handoffApprove(phone.pass, { slotId });
+  const a = (await lb.handoffApprove(phone.pass, { slotId })) as { checkNumber: string };
   assert.equal(a.checkNumber, s.checkNumber);
   await lb.handoffConfirm(phone.pass, { slotId });
   assert.equal(await waiting, true);

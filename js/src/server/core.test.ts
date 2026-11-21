@@ -51,6 +51,8 @@ const sha = async (s: string) => Buffer.from(await crypto.subtle.digest("SHA-256
 const appleToken = (claims: Record<string, unknown> = {}) => kit.signIdToken({ iss: "https://appleid.apple.com", aud: BUNDLE, sub: SUB, exp: nowS() + 600, iat: nowS(), email: EMAIL, ...claims });
 const googleToken = (claims: Record<string, unknown> = {}) => kit.signIdToken({ iss: "https://accounts.google.com", aud: GCLIENT, sub: SUB, exp: nowS() + 600, email: EMAIL, name: NAME, picture: "https://example.com/p.png", ...claims });
 type LB = ReturnType<typeof make>;
+/** An approval of an old slot is never the 1.20 not_needed outcome. */
+type Approved = { slotId: string; deviceLabel: string; checkNumber: string };
 /** Sign in as the phone would: server nonce, Apple gets its SHA-256, Google the value. */
 async function signApple(lb: LB, rest: Record<string, unknown> = {}, claims: Record<string, unknown> = {}) {
   const { nonce } = await lb.signInNonce();
@@ -352,7 +354,7 @@ test("QR handoff: start, approve, confirm, take; the new pass has the same K and
   assert.match(s.checkNumber, /^\d{2}$/);
   assert.equal(s.qrPayload, "lbq1:" + s.slotId);
   assert.deepEqual(await lb.handoffTake({ slotId: s.slotId, takeSecret: s.takeSecret }), { status: "pending" });
-  const a = await lb.handoffApprove(phone.pass, { shortCode: s.shortCode.toLowerCase().replace("-", " ") });
+  const a = (await lb.handoffApprove(phone.pass, { shortCode: s.shortCode.toLowerCase().replace("-", " ") })) as Approved;
   assert.deepEqual([a.slotId, a.deviceLabel, a.checkNumber], [s.slotId, "Windows PC", s.checkNumber]);
   const c = await lb.handoffConfirm(phone.pass, { slotId: s.slotId });
   const t = await lb.handoffTake({ slotId: s.slotId, takeSecret: s.takeSecret });
@@ -385,7 +387,7 @@ test("handoff guards: no entitlement, confirm by another pass, wrong takeSecret 
   for (let i = 0; i < 5; i++) await assert.rejects(lb.handoffApprove(paid.pass, { shortCode: "ZZZZ-ZZZ" + i }), code("slot_gone"));
   const s2 = await lb.handoffStart({});
   await assert.rejects(lb.handoffApprove(paid.pass, { shortCode: s2.shortCode }), code("rate_limited"));
-  assert.equal((await lb.handoffApprove(paid2.pass, { shortCode: s2.shortCode })).slotId, s2.slotId, "other callers are not limited");
+  assert.equal(((await lb.handoffApprove(paid2.pass, { shortCode: s2.shortCode })) as Approved).slotId, s2.slotId, "other callers are not limited");
   clock += 6 * 60_000;
   await assert.rejects(lb.handoffConfirm(paid2.pass, { slotId: s2.slotId }), code("slot_gone"), "expired");
   const stranger = await signGoogle(lb);
@@ -473,6 +475,7 @@ test("SEC-058 N1 (contract 1.15): a confirm opened before a stopOthers sign-in a
     },
     put: (key: string, value: string, ttlMs: number) => inner.put(key, value, ttlMs),
     delete: (key: string) => inner.delete(key),
+    take: (key: string) => inner.take(key),
   } as unknown as MemoryStorage;
   const lb = make();
   const copied = await signApple(lb, { receipts: [{ store: "apple", transactionId: "1001" }] });

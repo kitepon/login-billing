@@ -1,8 +1,16 @@
-/** The only thing the library writes: nonces, handoff slots, refused pass ids and notBefore records, each with an expiry. Supplied by the product. */
+/**
+ * The only thing the library writes: nonces, handoff slots, refused pass ids, notBefore records and (1.20) web-login records and proof codes,
+ * each with an expiry. Supplied by the product, or durableObjectStorage on workerd.
+ */
 export interface Storage {
   get(key: string): Promise<string | undefined>;
   put(key: string, value: string, ttlMs: number): Promise<void>;
   delete(key: string): Promise<void>;
+  /**
+   * Reads and deletes in one call (contract 1.20, required): every one-use record is spent by it, so of two parallel requests exactly one gets it.
+   * A get followed by a delete let both pass across Durable Object calls (BellTeam's Worker on 0.7.2).
+   */
+  take(key: string): Promise<string | undefined>;
 }
 
 /** Thrown by a Storage that cannot take more entries; the handler answers rate_limited. */
@@ -37,4 +45,11 @@ export class MemoryStorage implements Storage {
   }
 
   async delete(key: string) { this.items.delete(key); }
+
+  // No await between the read and the delete: that is what makes it one call.
+  async take(key: string) {
+    const item = this.items.get(key);
+    this.items.delete(key);
+    return item && item.until > this.now() ? item.value : undefined;
+  }
 }

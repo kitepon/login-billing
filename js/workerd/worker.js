@@ -1,7 +1,10 @@
-// Smoke worker: the server part bundled for workerd.
-// MemoryStorage is for this single-isolate smoke ONLY. A product on workerd must supply a Storage backed by a Durable Object:
-// slots, nonces, refused ids and notBefore records must be shared by every isolate.
-import { createLoginBilling, createHandler, MemoryStorage } from "../dist/server/index.js";
+// Smoke worker: the server part bundled for workerd, on the library's Durable Object storage (1.20), as a product would run it.
+import { createLoginBilling, createHandler, durableObjectStorage, LoginBillingStorageObject, DEFAULT_BUDGETS } from "../dist/server/index.js";
+
+/** A small nonce budget, so the smoke can fill that kind and see the others still work. */
+export class LBStorage extends LoginBillingStorageObject {
+  budgets = { ...DEFAULT_BUDGETS, nonce: 40 };
+}
 
 const b64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const enc = new TextEncoder();
@@ -12,19 +15,25 @@ async function demoIdentity() {
   return identity;
 }
 
-const lb = createLoginBilling({
+let lb;
+let handler;
+function setup(env) {
+  if (lb) return;
+  lb = createLoginBilling({
   signIn: { apple: ["dev.example.app"] },
   products: [{ productId: "monthly", store: "apple", kind: "subscription" }],
   kKey: new Uint8Array(32).fill(7),
   passKeys: { current: { id: "k1", key: new Uint8Array(32).fill(9) } },
   billing: "off",
-  storage: new MemoryStorage(),
+  storage: durableObjectStorage(env.LB_STORAGE),
   fetch: async (url, init) => String(url).startsWith("https://appleid.apple.com/auth/keys") ? Response.json({ keys: [(await demoIdentity()).jwk] }) : fetch(url, init),
-});
-const handler = createHandler(lb, { prefix: "/auth/v1", origins: ["https://app.example"] });
+  });
+  handler = createHandler(lb, { prefix: "/auth/v1", origins: ["https://app.example"] });
+}
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
+    setup(env);
     const url = new URL(request.url);
     if (url.pathname === "/k") return Response.json({ k: await lb.deriveK("apple", url.searchParams.get("s") ?? "") });
     if (url.pathname === "/demo-token") {
