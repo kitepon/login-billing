@@ -114,7 +114,7 @@ class StoreDevice(
         private set
 
     // Takes a handoff pass into the same pass store; what an earlier sign-in left goes first, so the kind reads right.
-    private val receiver = OtherDevice(wire, passStore, pollMs, clock, beforeKeep = ::forgetAccount)
+    private val receiver = OtherDevice(wire, passStore, pollMs, clock, beforeKeep = ::makeRoomForHandoff)
 
     /** Only signIn writes the account, so a pass without one is a handoff pass. */
     val passKind: PassKind get() = when {
@@ -153,6 +153,12 @@ class StoreDevice(
     /** Polls until the other phone confirmed, then keeps the handoff pass (see [OtherDevice.waitForPass]). */
     suspend fun waitForPass() = receiver.waitForPass()
 
+    // A sign-in while the QR was open keeps its pass and account; the taken pass is dropped (contract 1.11).
+    private fun makeRoomForHandoff() {
+        if (passStore.get() != null) throw LoginBillingException("signed_in")
+        forgetAccount()
+    }
+
     private fun forgetAccount() {
         entitlements = emptyList()
         account.delete()
@@ -176,10 +182,11 @@ class StoreDevice(
     }
 
     private fun signedIn(r: SignInReply): SignInResult {
-        passStore.set(r.pass)
         // Another account on this phone must not inherit the previous one's linked devices.
         if (account.get()?.k != r.k) linked.clear()
         account.set(Account(r.k, r.purchaseMark))
+        // The pass last: an interrupted write leaves no new pass, never a store pass that reads as handoff.
+        passStore.set(r.pass)
         entitlements = r.entitlements
         return SignInResult(r.k, r.purchaseMark, r.entitlements, r.credited, outcomes(r.receiptResults))
     }
@@ -297,9 +304,9 @@ class OtherDevice(
             }
             if (t?.status == "ready") {
                 val pass = t.pass ?: throw LoginBillingException("internal")
+                forgetSlot()
                 beforeKeep()
                 passStore.set(pass)
-                forgetSlot()
                 return
             }
             if (!clock.instant().isBefore(until)) { forgetSlot(); throw LoginBillingException("slot_gone") }

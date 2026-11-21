@@ -83,6 +83,8 @@ public actor LoginBillingClient {
             if answer?.status == "ready" {
                 handoff = nil
                 guard let pass = answer?.pass else { throw LoginBillingError(code: "bad_response") }
+                // A sign-in while the QR was open keeps its pass and account; the taken pass is dropped (contract 1.11).
+                guard slot.current() == nil else { throw LoginBillingError(code: "signed_in") }
                 // What an earlier sign-in left goes first, so the pass is read as a handoff pass.
                 try linkedDeviceList()?.clear()
                 try store.delete(Account.purchaseMark)

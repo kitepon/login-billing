@@ -117,6 +117,25 @@ import Testing
         #expect(await client.passKind == .none)
     }
 
+    @Test func aSignInWhileTheQrWasOpenIsKeptAndTheTakenPassDropped() async throws {
+        let store = InMemoryPassStore()
+        let stub = Self.receiverStub(pending: 0)
+        let client = try Self.receiver(stub, store: store)
+        await client.setPoll(1_000_000)
+        _ = try await client.startLogin(deviceLabel: "iPhone")
+        try store.writeString(Account.k, testK) // the person signed in on this device meanwhile
+        try store.writeString(Account.purchaseMark, testMark)
+        try store.writeString(Account.pass, "pass-1")
+        try LinkedDevices(store: store, k: testK).add(LinkedDevice(passId: "p1", deviceLabel: "PC", date: Date(timeIntervalSince1970: 0)))
+        await #expect(throws: LoginBillingError(code: "signed_in")) { try await client.waitForPass() }
+        #expect(store.readString(Account.pass) == "pass-1")
+        #expect(store.readString(Account.k) == testK && store.readString(Account.purchaseMark) == testMark)
+        #expect(try await client.linkedDevices().map(\.passId) == ["p1"])
+        #expect(await client.passKind == .store)
+        await #expect(throws: LoginBillingError(code: "slot_gone")) { try await client.waitForPass() }
+        #expect(stub.seen.map(\.path) == ["handoff/start", "handoff/take"])
+    }
+
     @Test func signInOverAHandoffPassMakesItAStorePass() async throws {
         let stub = Self.receiverStub()
         let client = try Self.receiver(stub)

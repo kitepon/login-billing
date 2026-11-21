@@ -91,6 +91,35 @@ class HandoffPassTest : ServerTest() {
         assertEquals("Bearer HANDOFF-RENEWED", device.passHeader(server.url("/api/x").toString()))
     }
 
+    @Test fun aSignInWhileTheQrWasOpenIsKeptAndTheTakenPassDropped() = runBlocking {
+        server.enqueue(reply(200, started))
+        server.enqueue(reply(200, """{"status":"ready","pass":"HANDOFF-PASS"}"""))
+        device.startLogin("Pixel")
+        passes.set("STORE-PASS") // the person signed in on this phone meanwhile
+        account.set(Account("k", "m"))
+        linked.add(LinkedDevice("p1", "PC", "t"))
+        assertEquals("signed_in", failure { device.waitForPass() }.code)
+        assertEquals("STORE-PASS", passes.get())
+        assertEquals(Account("k", "m"), account.get())
+        assertEquals(1, linked.list().size)
+        assertEquals(PassKind.STORE, device.passKind)
+        assertEquals("bad_request", failure { device.waitForPass() }.code) // the slot is gone
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun anInterruptedSignInWriteNeverLeavesAPassThatReadsAsHandoff() = runBlocking {
+        val brokenAccount = object : AccountStore {
+            override fun get(): Account? = null
+            override fun set(account: Account) = throw java.io.IOException("disk full")
+            override fun delete() {}
+        }
+        val d = StoreDevice(wire, passes, linked, account = brokenAccount)
+        server.enqueue(reply(200, """{"pass":"STORE-PASS","k":"k1","purchaseMark":"m1","entitlements":[]}"""))
+        try { d.signIn("google", "ID", "N"); throw AssertionError("expected the write to fail") } catch (_: java.io.IOException) {}
+        assertNull(passes.get())
+        assertEquals(PassKind.NONE, d.passKind)
+    }
+
     @Test fun signInOverAHandoffPassMakesItAStorePass() = runBlocking {
         takeHandoffPass()
         server.enqueue(reply(200, """{"pass":"STORE-PASS","k":"k1","purchaseMark":"m1","entitlements":[]}"""))
