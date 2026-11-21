@@ -54,11 +54,13 @@ internal sealed record CodeAnswer(string Code);
 
 /// <summary>A library failure: the wire code or a device-side code (docs/function-diagram.md); the message is the code.</summary>
 /// <remarks><see cref="Reason"/>: the provider's numeric reason where the platform gives one (Google's 28444, an Auth Tab result); device side only.</remarks>
-public sealed class LoginBillingException(string code, int status, int? reason = null) : Exception(code)
+/// <remarks><see cref="Detail"/>: why a web sign-in failed, from the server's fixed list (provider_denied, exchange_failed:..., token_invalid:..., internal).</remarks>
+public sealed class LoginBillingException(string code, int status, int? reason = null, string? detail = null) : Exception(code)
 {
     public string Code { get; } = code;
     public int Status { get; } = status;
     public int? Reason { get; } = reason;
+    public string? Detail { get; } = detail;
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true)]
@@ -91,7 +93,8 @@ public sealed class LoginBilling(Context context, string serverClientId, string 
         private readonly TaskCompletionSource<string?> done = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<string?> Task => done.Task;
         public void OnResult(string? json) => done.TrySetResult(json);
-        public void OnError(string code, int status, int reason) => done.TrySetException(new LoginBillingException(code, status, reason < 0 ? null : reason));
+        public void OnError(string code, int status, int reason, string detail) =>
+            done.TrySetException(new LoginBillingException(code, status, reason < 0 ? null : reason, detail.Length == 0 ? null : detail));
     }
 
     private static Task<string?> Call(Action<ICallback> start)

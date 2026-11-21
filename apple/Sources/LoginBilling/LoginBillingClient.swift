@@ -116,7 +116,11 @@ public actor LoginBillingClient {
             throw LoginBillingError(code: "signin_failed")
         }
         let items = URLComponents(url: back, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        if let e = items.first(where: { $0.name == "error" })?.value { throw LoginBillingError(code: e == "signin_cancelled" ? e : "signin_failed") }
+        if let e = items.first(where: { $0.name == "error" })?.value {
+            let reason = items.first(where: { $0.name == "reason" })?.value
+            let known = reason.flatMap { $0.range(of: #"^(provider_denied|internal|exchange_failed:[a-z_]{1,40}|token_invalid:(signature|issuer|audience|expiry|nonce))$"#, options: .regularExpression) != nil ? $0 : nil }
+            throw LoginBillingError(code: e == "signin_cancelled" || e == "return_not_received" ? e : "signin_failed", detail: known)
+        }
         guard let result = items.first(where: { $0.name == "result" })?.value else { throw LoginBillingError(code: "signin_failed") }
         let previousK = k
         let a = try await wire.webSignInTake(WebTakeBody(loginId: started.loginId, secret: secret, resultCode: result, replaces: slot.current()))

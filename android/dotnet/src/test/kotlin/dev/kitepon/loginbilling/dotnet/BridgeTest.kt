@@ -20,7 +20,7 @@ class BridgeTest {
     private class Seen : Callback {
         val answers = mutableListOf<String>()
         override fun onResult(json: String?) { answers += "result:$json" }
-        override fun onError(code: String, status: Int, reason: Int) { answers += "error:$code:$status" + if (reason >= 0) ":$reason" else "" }
+        override fun onError(code: String, status: Int, reason: Int, detail: String) { answers += "error:$code:$status" + (if (reason >= 0) ":$reason" else "") + (if (detail.isNotEmpty()) ":$detail" else "") }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
@@ -32,6 +32,8 @@ class BridgeTest {
     @Test fun nullCrossesAsNull() = assertEquals(listOf("result:null"), run { null })
 
     @Test fun libraryErrorCrossesAsCodeAndStatus() = assertEquals(listOf("error:pass_expired:401"), run { throw LoginBillingException("pass_expired", 401) })
+
+    @Test fun theWebReasonCrossesAsAWord() = assertEquals(listOf("error:signin_failed:0:exchange_failed:invalid_grant"), run { throw LoginBillingException("signin_failed", 0, null, "exchange_failed:invalid_grant") })
 
     @Test fun theProvidersReasonCrossesAsANumber() = assertEquals(listOf("error:signin_failed:0:28444"), run { throw LoginBillingException("signin_failed", 0, 28444) })
 

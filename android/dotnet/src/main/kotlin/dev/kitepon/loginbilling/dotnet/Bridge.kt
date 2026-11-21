@@ -19,8 +19,8 @@ import kotlinx.serialization.json.put
 /** What a .NET caller gets back: a JSON string (null for no value) or a code and a status. Nothing Kotlin-specific crosses the binding. */
 interface Callback {
     fun onResult(json: String?)
-    /** [reason]: the provider's numeric reason (LoginBillingException.reason), or -1 when the platform gave none. */
-    fun onError(code: String, status: Int, reason: Int)
+    /** [reason]: the provider's numeric reason, or -1; [detail]: the web way's reason word (1.21), or "". */
+    fun onError(code: String, status: Int, reason: Int, detail: String)
 }
 
 /** Runs one call and answers [cb] exactly once. Only the code and status of a failure cross: no message, no stack. */
@@ -30,12 +30,12 @@ internal class Bridge(private val scope: CoroutineScope) {
             val json = try {
                 block()
             } catch (e: LoginBillingException) {
-                return@launch cb.onError(e.code, e.status, e.reason ?: -1)
+                return@launch cb.onError(e.code, e.status, e.reason ?: -1, e.detail ?: "")
             } catch (e: CancellationException) {
-                cb.onError("cancelled", 0, -1)
+                cb.onError("cancelled", 0, -1, "")
                 throw e
             } catch (_: Throwable) {
-                return@launch cb.onError("internal", 0, -1)
+                return@launch cb.onError("internal", 0, -1, "")
             }
             cb.onResult(json)
         }

@@ -117,6 +117,19 @@ import Testing
         #expect(stub.seen.count == before)
     }
 
+    @Test func theWebReasonComesBackAsTheDetail() async throws {
+        for (back, detail) in [("?error=signin_failed&reason=exchange_failed:invalid_grant", "exchange_failed:invalid_grant"), ("?error=signin_failed&reason=free%20text", nil)] as [(String, String?)] {
+            let stub = Self.webStub()
+            let client = try LoginBillingClient(baseURL: stub.baseURL, store: InMemoryPassStore(), configuration: stub.configuration)
+            do {
+                try await client.signInWeb(provider: "google", stopOthers: false, address: Self.address) { _ in URL(string: Self.address + back)! }
+                Issue.record("expected a failure")
+            } catch let e as LoginBillingError {
+                #expect(e.code == "signin_failed" && e.detail == detail)
+            }
+        }
+    }
+
     @Test func theReasonIsPartOfTheError() {
         #expect(LoginBillingError(code: "signin_failed", reason: 1001) != LoginBillingError(code: "signin_failed"))
         #expect(LoginBillingError(code: "signin_failed", reason: 1001).description == "signin_failed")

@@ -167,14 +167,7 @@ class AndroidLoginBilling(
      * return to this app.
      */
     fun registerWebReturn(activity: ActivityResultCaller) {
-        authTab = AuthTabIntent.registerActivityResultLauncher(activity) { r ->
-            val p = pendingReturn
-            when (r.resultCode) {
-                AuthTabIntent.RESULT_OK -> p?.complete(r.resultUri?.toString())
-                AuthTabIntent.RESULT_CANCELED -> p?.complete(null)
-                else -> p?.failed(r.resultCode)
-            }
-        }
+        authTab = AuthTabIntent.registerActivityResultLauncher(activity) { r -> pendingReturn?.let { authTabResult(it, r.resultCode, r.resultUri?.toString()) } }
     }
 
     /** Contract 1.20, a product duty where the browser has no Auth Tab: hand the App Link intent over. True when it was this login's return. */
@@ -189,21 +182,30 @@ class AndroidLoginBilling(
         val ret = AuthTabReturn(address)
         pendingReturn = ret
         try {
-            return device.signInWeb(provider, ret, { url -> openAuthTab(activity, Uri.parse(url), Uri.parse(address)) }, stopOthers)
+            return device.signInWeb(provider, ret, { url -> openAuthTab(activity, Uri.parse(url), Uri.parse(address), ret) }, stopOthers)
         } finally {
             if (pendingReturn === ret) pendingReturn = null
         }
     }
 
-    private fun openAuthTab(activity: Activity, url: Uri, ret: Uri) {
+    /**
+     * t4v (BellTeam's device run on 0.11.0): with the launcher registered, the Auth Tab intent is always used. Where the browser has no Auth Tab
+     * it opens a Custom Tab itself, and closing that tab still answers RESULT_CANCELED, so the login ends at once. A scheme return needs a real
+     * Auth Tab (in a Custom Tab it would go through the OS, where another app could claim it; contract 1.20), so without one the login ends
+     * with return_not_received at once, never opened. Only without a registered launcher does an https return go to a plain Custom Tab
+     * (the App Link comes back through onWebReturn; a closed tab is then only noticed at the login's end).
+     */
+    private fun openAuthTab(activity: Activity, url: Uri, ret: Uri, pending: AuthTabReturn) {
         val launcher = authTab
-        val browser = CustomTabsClient.getPackageName(activity, null)
-        if (launcher != null && browser != null && CustomTabsClient.isAuthTabSupported(activity, browser)) {
-            val tab = AuthTabIntent.Builder().build()
-            if (ret.scheme == "https") tab.launch(launcher, url, ret.host!!, ret.path ?: "/") else tab.launch(launcher, url, ret.scheme!!)
-        } else {
-            // The verified App Link brings the return back through the product's activity (onWebReturn).
-            CustomTabsIntent.Builder().build().launchUrl(activity, url)
+        val https = ret.scheme == "https"
+        val authTabThere = CustomTabsClient.getPackageName(activity, null)?.let { CustomTabsClient.isAuthTabSupported(activity, it) } == true
+        when (webLaunch(launcherRegistered = launcher != null, https = https, authTabSupported = authTabThere)) {
+            WebLaunch.AUTH_TAB -> {
+                val tab = AuthTabIntent.Builder().build()
+                if (https) tab.launch(launcher!!, url, ret.host!!, ret.path.takeUnless { it.isNullOrEmpty() } ?: "/") else tab.launch(launcher!!, url, ret.scheme!!)
+            }
+            WebLaunch.CUSTOM_TAB -> CustomTabsIntent.Builder().build().launchUrl(activity, url)
+            WebLaunch.NONE -> pending.notReceived()
         }
     }
 
