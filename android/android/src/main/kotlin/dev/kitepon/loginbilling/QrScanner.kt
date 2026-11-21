@@ -11,7 +11,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 object QrScanner {
-    /** Google's code scanner screen, QR only. Returns the raw payload of a "lbq1:" code (other codes are ignored: the screen opens again), or null when the user closed it. */
+    /** Google's code scanner screen, QR only. Returns the raw payload of a "lbq1:" or "lbq2:" code (other codes are ignored: the screen opens again), or null when the user closed it. */
     suspend fun scan(context: Context): String? {
         while (true) {
             val raw = scanOnce(context) ?: return null

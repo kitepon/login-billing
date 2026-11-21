@@ -48,6 +48,13 @@ Each flow names the function, the wire path (docs/wire-v1.md) and everything wri
    - an abort stops at once.
    "ready" -> the pass (bearer, stored in the product's PassStore) or a Set-Cookie (browser). Written: slot and code deleted on pickup.
 
+## 2a. A handoff with payloads (contract 1.17)
+1. Starting device: S = 10 random bytes (memory only). tagS = HMAC(S, "lbh1" 0x01 payloadS). POST handoff/start { deviceLabel, payload, tag }. Written on the server: payload and tag in slot:<id> with the rest. The device shows "lbq2:" + slotId + "." + S (16 Crockford characters) as the QR, or the server's code and S as 24 characters to type.
+2. Approving device: from the QR it takes slotId and S, from typed input the code and S; it sends only slotId or the code. The approve answer carries the starter's payload and tag. With a QR, an answer naming another slot fails (binding_failed). The part checks tagS; only then the product's confirm screen sees the starter's payload. Nothing is issued on a failed check.
+3. On confirm the approver sends its payload and tagA = HMAC(S, "lbh1" 0x02 slotId payloadS payloadA). Written: in the slot with the handoff pass.
+4. Starting device: take returns the pass with payloadA and tagA. The part checks tagA against its own slotId and payloadS before it keeps the pass; on a failed or missing check it does not keep it and signs it out. After 5 minutes on its own monotonic clock it takes nothing. S is dropped when the handoff ends, either way. Written on the device: the pass only (when the check passed).
+5. Guarantee: each device receives exactly the payload the other sent, unless the server saw the screen or the typed characters. A server that routes a typed code to another slot of its own gets only a pass it could mint anyway; the approver still holds the genuine starter payload and the starter refuses an approver's tag that names another slot.
+
 ## 2b. A phone of the other OS logged in by QR or short code (contract 1.10, section 3)
 The apple or android part runs flow 2 as the other device: startLogin(deviceLabel) -> handoff/start, waitForPass() -> handoff/take with carrier "bearer". Nothing new on the wire or the server.
 - startLogin refuses with signed_in, before any request, while the part keeps a pass (one pass per device).

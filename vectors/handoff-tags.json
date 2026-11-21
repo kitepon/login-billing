@@ -1,0 +1,46 @@
+{
+  "about": "Handoff payload tags (contract 1.17, docs/wire-v1.md 'Handoff payloads'). Made with node:crypto from the fixed inputs here; every part reads this file. Payloads and tags are base64url without padding.",
+  "starterTagInput": "\"lbh1\" || 0x01 || payloadS",
+  "approverTagInput": "\"lbh1\" || 0x02 || u8(len slotId) || slotId || u16be(len payloadS) || payloadS || payloadA",
+  "cases": [
+    {
+      "name": "both payloads",
+      "secretHex": "00112233445566778899",
+      "secretCrockford": "008J4CT4ANK7F24S",
+      "slotId": "AbCdEfGhIjKlMnOpQrSt_-",
+      "serverShortCode": "ABCD-2345",
+      "qrPayload": "lbq2:AbCdEfGhIjKlMnOpQrSt_-.008J4CT4ANK7F24S",
+      "typed": "ABCD-2345 008J-4CT4-ANK7-F24S",
+      "starterPayload": "c3RhcnRlciBwdWJsaWMga2V5IDE",
+      "approverPayload": "YXBwcm92ZXIgcHVibGljIGtleSAy",
+      "starterTag": "BPUVMYUMBgh-0WnpVUKeISvUIJmOWG9AoNyPsPHuTQk",
+      "approverTag": "XfbKzMASrNEs89nxjo4ZLJYFCIfSP2uHjtr8bLYNy64"
+    },
+    {
+      "name": "empty payloads",
+      "secretHex": "ffeeddccbbaa99887766",
+      "secretCrockford": "ZZQDVK5VNACRGXV6",
+      "slotId": "zzzzzzzzzzzzzzzzzzzzz0",
+      "serverShortCode": "WXYZ-6789",
+      "qrPayload": "lbq2:zzzzzzzzzzzzzzzzzzzzz0.ZZQDVK5VNACRGXV6",
+      "typed": "WXYZ-6789 ZZQD-VK5V-NACR-GXV6",
+      "starterPayload": "",
+      "approverPayload": "",
+      "starterTag": "8r15-Mk31iD1v1ORkPyo4RdClEAefG-dMo5yJZSdxcQ",
+      "approverTag": "lt6IAubVMbLunvCZRIYNMVruILpWAwzP6pVFMG9XKJk"
+    },
+    {
+      "name": "max starter payload",
+      "secretHex": "0102030405060708090a",
+      "secretCrockford": "041061050R3GG28A",
+      "slotId": "0123456789abcdefABCDEF",
+      "serverShortCode": "KMNP-QRST",
+      "qrPayload": "lbq2:0123456789abcdefABCDEF.041061050R3GG28A",
+      "typed": "KMNP-QRST 0410-6105-0R3G-G28A",
+      "starterPayload": "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6urqw",
+      "approverPayload": "AAEC",
+      "starterTag": "UMq97FTQNe-7Pokkh4924b5H_SaruUTTVHcBwcP8MVA",
+      "approverTag": "LfzrOXd-IooNApAtV8QimJWb12mdBoyDAxWJW0C3B8I"
+    }
+  ]
+}

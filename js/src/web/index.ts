@@ -1,5 +1,6 @@
 // Web part: browsers (cookie carrier) and desktop JS clients (bearer + the product's secret store). No server code here.
 import qrcode from "qrcode-generator";
+import { b64u, crockford, fromB64u, MAX_PAYLOAD, SECRET_BYTES, starterInput, approverInput, tag, typedForm, verify } from "./binding.js";
 
 /** The QR code for a handoff as an SVG string (error correction M). The product places it on its own screen. */
 export function qrSvg(payload: string, cellSize = 6): string {
@@ -26,7 +27,12 @@ export type WebClientOptions = {
   store?: PassStore;
   fetch?: typeof fetch;
   pollMs?: number;
+  /** A monotonic clock in ms (tests); default performance.now(). A checked wait ends 5 minutes after the start answer on this clock. */
+  monotonicNow?: () => number;
 };
+
+/** A checked handoff ends on the device's own clock, whatever expiresAt the server named (contract 1.17). */
+const CHECKED_WAIT_MS = 5 * 60_000;
 
 export class LoginBillingClientError extends Error {
   constructor(readonly code: string, readonly status: number) {
@@ -61,7 +67,9 @@ export function createWebClient(options: WebClientOptions) {
   if (carrier === "bearer" && !store) throw new Error("bearer carrier needs a PassStore");
   const f = options.fetch ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
   const pollMs = options.pollMs ?? 2000;
-  let slot: { slotId: string; takeSecret: string; expiresAt: number } | undefined;
+  const mono = options.monotonicNow ?? (() => performance.now());
+  // The handoff secret is held here only, and dropped with the slot when the handoff ends either way.
+  let slot: { slotId: string; takeSecret: string; expiresAt: number; bind?: { secret: Uint8Array; payload: Uint8Array; until: number } } | undefined;
 
   async function auth(headers: Headers) {
     if (carrier !== "bearer") return;
@@ -90,38 +98,76 @@ export function createWebClient(options: WebClientOptions) {
     return json;
   }
 
+  /** A pass taken in a check that failed is never kept: it is refused at the server (cookie mode: the cookie the take set). */
+  async function signOutTaken(taken: string | undefined) {
+    const headers = new Headers({ "content-type": "application/json" });
+    if (carrier === "bearer") { if (!taken) return; headers.set("authorization", "Bearer " + taken); }
+    try { await f(base + "/signout", { method: "POST", headers, body: "{}", credentials: carrier === "cookie" ? "include" : "omit" }); } catch { /* it ends with its approver's login at the latest */ }
+  }
+
   return {
-    /** Starts a handoff. Show qrPayload as a QR code, and shortCode and checkNumber as text. */
-    async startLogin(deviceLabel?: string): Promise<LoginStart> {
-      const r = await post("handoff/start", { deviceLabel: deviceLabel ?? "" }, false) as { slotId: string; takeSecret: string } & LoginStart;
-      slot = { slotId: r.slotId, takeSecret: r.takeSecret, expiresAt: Date.parse(r.expiresAt) };
-      return { qrPayload: r.qrPayload, shortCode: r.shortCode, checkNumber: r.checkNumber, expiresAt: r.expiresAt };
+    /**
+     * Starts a handoff. Show qrPayload as a QR code, and shortCode and checkNumber as text.
+     * With [payload] (at most 1024 bytes, an empty one included) the handoff is checked end to end (contract 1.17): the QR and the
+     * typed code carry a one-time secret the server never sees, and waitForPass returns the approving device's payload.
+     */
+    async startLogin(deviceLabel?: string, payload?: Uint8Array): Promise<LoginStart> {
+      slot = undefined;
+      if (payload === undefined) {
+        const r = await post("handoff/start", { deviceLabel: deviceLabel ?? "" }, false) as { slotId: string; takeSecret: string } & LoginStart;
+        slot = { slotId: r.slotId, takeSecret: r.takeSecret, expiresAt: Date.parse(r.expiresAt) };
+        return { qrPayload: r.qrPayload, shortCode: r.shortCode, checkNumber: r.checkNumber, expiresAt: r.expiresAt };
+      }
+      if (!(payload instanceof Uint8Array) || payload.length > MAX_PAYLOAD) throw new LoginBillingClientError("bad_request", 0);
+      const secret = crypto.getRandomValues(new Uint8Array(SECRET_BYTES));
+      const own = payload.slice();
+      const body = { deviceLabel: deviceLabel ?? "", payload: b64u(own), tag: b64u(await tag(secret, starterInput(own))) };
+      const r = await post("handoff/start", body, false) as { slotId: string; takeSecret: string } & LoginStart;
+      slot = { slotId: r.slotId, takeSecret: r.takeSecret, expiresAt: Date.parse(r.expiresAt), bind: { secret, payload: own, until: mono() + CHECKED_WAIT_MS } };
+      return { qrPayload: "lbq2:" + r.slotId + "." + crockford(secret), shortCode: typedForm(r.shortCode, secret), checkNumber: r.checkNumber, expiresAt: r.expiresAt };
     },
 
     /**
-     * Polls until the phone approves (true) or the slot ends (throws slot_gone). Transient errors (no answer, 5xx, 429) keep
+     * Polls until the phone approves or the slot ends (throws slot_gone). Transient errors (no answer, 5xx, 429) keep
      * polling until expiresAt; an abort stops at once and nothing is stored after it.
+     * Checked handoff: answers the approving device's payload after its tag checked; a missing or wrong tag throws binding_failed,
+     * keeps no pass and signs the taken one out. Otherwise: true.
      */
-    async waitForPass(signal?: AbortSignal): Promise<true> {
+    async waitForPass(signal?: AbortSignal): Promise<true | Uint8Array> {
       if (!slot) throw new LoginBillingClientError("slot_gone", 410);
       const s = slot;
-      for (;;) {
-        signal?.throwIfAborted();
-        if (Date.now() > s.expiresAt) { slot = undefined; throw new LoginBillingClientError("slot_gone", 410); }
-        let r: Record<string, unknown> | undefined;
-        try {
-          r = await post("handoff/take", { slotId: s.slotId, takeSecret: s.takeSecret, carrier }, false, signal);
-        } catch (e) {
+      try {
+        for (;;) {
           signal?.throwIfAborted();
-          if (!transient(e)) { slot = undefined; throw e; }
+          if (Date.now() > s.expiresAt || (s.bind && mono() > s.bind.until)) throw new LoginBillingClientError("slot_gone", 410);
+          let r: Record<string, unknown> | undefined;
+          try {
+            r = await post("handoff/take", { slotId: s.slotId, takeSecret: s.takeSecret, carrier }, false, signal);
+          } catch (e) {
+            signal?.throwIfAborted();
+            if (!transient(e)) throw e;
+          }
+          signal?.throwIfAborted();
+          if (r?.status === "ready") {
+            const taken = typeof r.pass === "string" ? r.pass : undefined;
+            if (s.bind) {
+              let theirs: Uint8Array | undefined;
+              try { theirs = typeof r.payload === "string" ? fromB64u(r.payload) : undefined; } catch { theirs = undefined; }
+              const ok = theirs !== undefined && await verify(s.bind.secret, approverInput(s.slotId, s.bind.payload, theirs), r.tag);
+              if (!ok) {
+                await signOutTaken(taken);
+                throw new LoginBillingClientError("binding_failed", 0);
+              }
+              if (carrier === "bearer" && taken) await store!.set(taken);
+              return theirs!;
+            }
+            if (carrier === "bearer" && taken) await store!.set(taken);
+            return true;
+          }
+          await sleep(pollMs, signal);
         }
-        signal?.throwIfAborted();
-        if (r?.status === "ready") {
-          slot = undefined;
-          if (carrier === "bearer" && typeof r.pass === "string") await store!.set(r.pass);
-          return true;
-        }
-        await sleep(pollMs, signal);
+      } finally {
+        if (slot === s) slot = undefined;
       }
     },
 
@@ -172,4 +218,4 @@ export function createWebClient(options: WebClientOptions) {
 }
 
 /** For a store device (or tests): the slot id inside a QR payload. */
-export const slotIdFromQr = (payload: string): string | undefined => (/^lbq1:([A-Za-z0-9_-]{22})$/.exec(payload.trim())?.[1]);
+export const slotIdFromQr = (payload: string): string | undefined => (/^lbq[12]:([A-Za-z0-9_-]{22})(?:\.[0-9A-Z]{16})?$/.exec(payload.trim())?.[1]);

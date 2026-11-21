@@ -125,7 +125,8 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
         if (r.status !== "ready" || !asCookie) return json(200, r);
         const headers = new Headers();
         passHeaders(headers, "cookie", r.pass);
-        return json(200, { status: "ready" }, headers);
+        const { pass: _cookie, ...rest } = r;
+        return json(200, rest, headers);
       }
       case "refuse": {
         const c = carried(request);

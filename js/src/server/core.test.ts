@@ -522,6 +522,28 @@ test("1.16: a stop from a device that holds an account applies to that account o
   assert.equal(switched.k, GK, "a plain sign-in over another account's pass stays an account switch");
 });
 
+test("1.17: handoff payloads and tags are stored and handed on unread, within their bounds; none means as before", async () => {
+  const lb = make();
+  const phone = await signApple(lb, { receipts: [{ store: "apple", transactionId: "1001" }] });
+  const b = (n: number) => Buffer.alloc(n, 7).toString("base64url");
+  for (const bad of [{ payload: b(1025), tag: b(32) }, { payload: b(4), tag: b(31) }, { payload: b(4) }, { tag: b(32) }, { payload: "not base64!", tag: b(32) }, { payload: 5, tag: b(32) }]) {
+    await assert.rejects(lb.handoffStart({ deviceLabel: "PC", ...bad } as never), code("bad_request"));
+  }
+  const s = await lb.handoffStart({ deviceLabel: "PC", payload: b(1024), tag: b(32) } as never);
+  assert.equal(s.qrPayload, "lbq1:" + s.slotId, "the server never builds the checked QR: it does not know the secret");
+  const a = await lb.handoffApprove(phone.pass, { slotId: s.slotId }) as Record<string, unknown>;
+  assert.deepEqual([a.payload, a.tag], [b(1024), b(32)]);
+  await assert.rejects(lb.handoffConfirm(phone.pass, { slotId: s.slotId, payload: b(1), tag: b(33) } as never), code("bad_request"));
+  await lb.handoffConfirm(phone.pass, { slotId: s.slotId, payload: "", tag: b(32) } as never);
+  const t = await lb.handoffTake({ slotId: s.slotId, takeSecret: s.takeSecret }) as Record<string, unknown>;
+  assert.deepEqual([t.payload, t.tag], ["", b(32)]);
+  const plain = await lb.handoffStart({ deviceLabel: "PC" });
+  const pa = await lb.handoffApprove(phone.pass, { slotId: plain.slotId }) as Record<string, unknown>;
+  assert.equal("payload" in pa || "tag" in pa, false, "a handoff without payloads answers exactly as before");
+  await lb.handoffConfirm(phone.pass, { slotId: plain.slotId });
+  assert.deepEqual(Object.keys(await lb.handoffTake({ slotId: plain.slotId, takeSecret: plain.takeSecret })).sort(), ["pass", "status"]);
+});
+
 test("SEC-061: signIn refuses the replaced pass in the same call; one that cannot be refused never fails the sign-in", async () => {
   const lb = make();
   const a = await signApple(lb);

@@ -112,16 +112,20 @@ class AndroidLoginBilling(
     /**
      * Being logged in by an iPhone of the same person (contract 1.10): show [LoginStart.qrPayload] as a QR, the short code and the check number,
      * then call [waitForPass]. Refused with signed_in while a pass is kept: sign out first.
+     * With a [payload] (at most 1024 bytes) the handoff is checked end to end (contract 1.17): the QR and the typed code carry a one-time secret.
      */
-    suspend fun startLogin(deviceLabel: String = Build.MODEL): LoginStart = device.startLogin(deviceLabel)
+    suspend fun startLogin(deviceLabel: String = Build.MODEL, payload: ByteArray? = null): LoginStart = device.startLogin(deviceLabel, payload)
 
-    /** Polls until the other phone confirmed, then keeps the handoff pass; slot_gone when the 5 minutes ran out. */
-    suspend fun waitForPass() = device.waitForPass()
+    /** Polls until the other phone confirmed, then keeps the handoff pass; slot_gone when the 5 minutes ran out. A checked handoff answers the approving phone's payload (binding_failed keeps no pass), else null. */
+    suspend fun waitForPass(): ByteArray? = device.waitForPass()
 
     suspend fun scanQr(): String? = QrScanner.scan(app)
 
     /** [payload] is a scanned QR payload or a typed short code; [confirm] is the product's own screen. Returns the issued pass id, or null if declined. */
     suspend fun approveQr(payload: String, confirm: suspend (deviceLabel: String, checkNumber: String) -> Boolean): String? = device.approve(payload, confirm)
+
+    /** Checked handoff (contract 1.17): [confirm] also gets the starting device's payload after its tag was verified; [ownPayload] goes back to the starting device. */
+    suspend fun approveQr(payload: String, ownPayload: ByteArray?, confirm: suspend (deviceLabel: String, checkNumber: String, starterPayload: ByteArray?) -> Boolean): String? = device.approve(payload, ownPayload, confirm)
 
     fun linkedDevices(): List<LinkedDevice> = device.linkedDevices()
 

@@ -1,6 +1,6 @@
 # Function diagram
 
-Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.16; library 0.7.2) and design-qr-pass.md. This file is the library's own diagram; code follows it.
+Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.17; library 0.8.0) and design-qr-pass.md. This file is the library's own diagram; code follows it.
 
 ## Parts
 | Part | Runs in | Owns | Never |
@@ -35,15 +35,25 @@ Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/librar
 | signIn | provider, idToken, nonce (required), receipts[]?, deviceLabel?, stopOthers? (notBefore = now in the same call, the returned pass starts now; SEC-058), heldK? (with another account's sign-in: account_mismatch before any write; 1.16), replaces? (that pass id is refused in the same call; never fails the sign-in; SEC-061); or provider google + authCode (id-only route) | pass (store), k, purchaseMark, entitlements[], credited[], receiptResults[] | signin_invalid, signin_email_refused, bad_request (> 20 receipts), account_mismatch |
 | attachReceipt | store pass, receipts[] | pass, entitlements[], credited[], receiptResults[] (each attached, ended, other_account, invalid or store_unreachable; docs/wire-v1.md) | pass_*, not_store_device, bad_request |
 | check | pass | k, kind, pid, label, refs, entitlements[] (the product the store states now for each contract; unknown products not listed; SEC-060), renewedPass? | pass_invalid, pass_expired, pass_refused |
-| handoffStart | deviceLabel | slotId, qrPayload, shortCode, takeSecret, checkNumber, expiresAt | rate_limited (storage full) |
-| handoffApprove | store pass, slotId or shortCode | slotId, deviceLabel, checkNumber | pass_*, not_store_device, no_entitlement, slot_gone, rate_limited |
-| handoffConfirm | store pass, slotId | issuedPassId (a handoff pass; its login start is the confirming store pass's, so it dies with that pass at any later stop; contract 1.15) | pass_*, not_store_device, no_entitlement, slot_gone |
-| handoffTake | slotId, takeSecret | pending, or pass | slot_gone |
+| handoffStart | deviceLabel, payload?, tag? (1.17, stored, never read) | slotId, qrPayload, shortCode, takeSecret, checkNumber, expiresAt | rate_limited (storage full) |
+| handoffApprove | store pass, slotId or shortCode | slotId, deviceLabel, checkNumber, the starter's payload? and tag? | pass_*, not_store_device, no_entitlement, slot_gone, rate_limited |
+| handoffConfirm | store pass, slotId, payload?, tag? (the approver's) | issuedPassId (a handoff pass; its login start is the confirming store pass's, so it dies with that pass at any later stop; contract 1.15) | pass_*, not_store_device, no_entitlement, slot_gone |
+| handoffTake | slotId, takeSecret | pending, or pass with the approver's payload? and tag? | slot_gone |
 | refuse | store pass, passId | ok | pass_*, not_store_device, bad_request (other K) |
 | signOut | any pass | ok (own pass id refused) | pass_* |
 | deriveK | provider, subject | K | - |
 | known | K | active, none, unknown | - |
 | onNone | callback(K) | - | - |
+
+## Handoff payloads (contract 1.17; docs/wire-v1.md "Handoff payloads")
+Every part that starts a handoff takes an optional payload in startLogin and returns the approver's from waitForPass; every part that approves takes an optional payload in approveQr and hands the starter's to the confirm step. The secret, the slot and the pass stay inside the part; the secret lives in memory only, never in a request, log, error or description, and is dropped when the handoff ends either way. The check is HMAC-SHA-256 with the platform's crypto (WebCrypto, CryptoKit, javax.crypto) and a constant-time compare; device-side code binding_failed.
+| Part | Starts (startLogin / waitForPass) | Approves (approveQr) |
+|---|---|---|
+| web (browser and desktop) | startLogin(deviceLabel, payload?) -> LoginStart (qrPayload lbq2 and the 24-character shortCode when checked); waitForPass(signal?) -> true, or the approver's payload (Uint8Array) when checked; a failed check signs the taken pass out (cookie mode: the cookie the take set) | - |
+| JVM core | OtherDevice.startLogin(label, payload?), waitForPass() -> ByteArray? | StoreDevice.approve(input, payload?, confirm(label, number, starterPayload?)) |
+| android | AndroidLoginBilling.startLogin(deviceLabel, payload?), waitForPass() -> ByteArray? | approveQr(input, payload?, confirm(label, number, starterPayload?)) |
+| apple | startLogin(deviceLabel:payload:), waitForPass() -> Data? | approveQr(_:payload:confirm:) with confirm(label, number, starterPayload?) |
+The starting part ends a checked wait 5 minutes after its start call returned, on its own monotonic clock, whatever expiresAt the server named. The two-argument approve / approveQr of earlier versions stay and approve unchecked handoffs only.
 
 ## Configuration
 signIn audiences (Apple bundle ids, Google client ids); stores (Apple bundleId, issuerId, keyId, private key; Google packageName, service account); products [{productId, store, kind}]; kKey; passKeys {current, previous?} with key ids; exemptK[] and exempt productIds (default: every subscription and one_time product); billing "store" or "off"; durations (pass 14 d, renew 24 h, store answer 10 min, handoff 5 min); storage; credit callback (consumables only); cookie {name, path "/" by default}, allowed origins; fetch (injectable for tests).
