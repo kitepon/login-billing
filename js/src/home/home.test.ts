@@ -228,3 +228,11 @@ test("home caps: per peer on nonce and prove; a session's reprove is never held 
   // Cheap checks first: a garbage proof from a stranger never counts against anyone.
   for (let i = 0; i < 20; i++) await assert.rejects(home.prove({ code: "x", audience: HOME, nonce: "n", kind: "android" }, "peer-a"), code("LOGIN_INPUT_INVALID"));
 });
+
+test("home: the part prints nothing (no console call in its code)", async () => {
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const dir = new URL("./", import.meta.url);
+  for (const f of readdirSync(dir).filter((n) => n.endsWith(".js") && !n.endsWith(".test.js"))) {
+    assert.ok(!/\bconsole\./.test(readFileSync(new URL(f, dir), "utf8")), f);
+  }
+});
