@@ -473,6 +473,7 @@ test("SEC-058 N1 (contract 1.15): a confirm opened before a stopOthers sign-in a
     },
     put: (key: string, value: string, ttlMs: number) => inner.put(key, value, ttlMs),
     delete: (key: string) => inner.delete(key),
+    take: (key: string) => inner.take(key),
   } as unknown as MemoryStorage;
   const lb = make();
   const copied = await signApple(lb, { receipts: [{ store: "apple", transactionId: "1001" }] });

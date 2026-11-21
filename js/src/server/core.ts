@@ -303,9 +303,8 @@ export function createLoginBilling(config: LoginBillingConfig) {
     const audiences = input && (input.provider === "apple" || input.provider === "google") ? config.signIn[input.provider] : undefined;
     if (!audiences?.length || typeof input.idToken !== "string") return fail("signin_invalid");
     if (typeof input.nonce !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(input.nonce)) return fail("signin_invalid");
-    // Single use: the nonce is gone before the token is even looked at.
-    if (!(await config.storage.get("nonce:" + input.nonce))) return fail("signin_invalid");
-    await config.storage.delete("nonce:" + input.nonce);
+    // Single use: the nonce is gone before the token is even looked at; take, so two parallel sign-ins cannot both spend it.
+    if (!(await config.storage.take("nonce:" + input.nonce))) return fail("signin_invalid");
     return tokens.subject(input.provider, input.idToken, audiences, input.nonce);
   }
 
@@ -446,8 +445,12 @@ export function createLoginBilling(config: LoginBillingConfig) {
       }
       if (!slot.held) return fail("bad_request"); // the cookie only ever follows the answer that carried the tag
     }
-    await dropSlot(input.slotId!, slot);
-    return { status: "ready", pass: slot.pass, ...(slot.ap ?? {}) };
+    // The pickup is one use: of two parallel takes exactly one gets the pass (the slot read above may already be gone).
+    const taken = await config.storage.take(slotKey(input.slotId!));
+    const ready = taken ? (JSON.parse(taken) as Slot) : undefined;
+    if (!ready || ready.state !== "ready" || !ready.pass) return fail("slot_gone");
+    await config.storage.delete(codeKey(ready.code));
+    return { status: "ready", pass: ready.pass, ...(ready.ap ?? {}) };
   }
 
   async function refuse(token: string, passId: string) {
