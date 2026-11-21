@@ -1,6 +1,6 @@
 {
   "name": "@kitepon/login-billing",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "private": true,
   "type": "module",
   "description": "Shared login and billing library: server and web parts (WebCrypto + fetch only).",
@@ -19,11 +19,20 @@
     "./testing": {
       "types": "./dist/testing/index.d.ts",
       "default": "./dist/testing/index.js"
+    },
+    "./home": {
+      "types": "./dist/home/index.d.ts",
+      "default": "./dist/home/index.js"
+    },
+    "./home-guard": {
+      "types": "./dist/home/guard.d.ts",
+      "default": "./dist/home/guard.js"
     }
   },
   "files": [
     "dist/server",
     "dist/web",
+    "dist/home",
     "dist/testing/index.js",
     "dist/testing/index.d.ts",
     "!dist/**/*.test.*"
@@ -31,7 +40,8 @@
   "scripts": {
     "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
     "test": "npm run build && node --test 'dist/**/*.test.js'",
-    "test:workerd": "npm run build && node workerd/smoke.mjs"
+    "test:workerd": "npm run build && node workerd/smoke.mjs",
+    "bundle": "npm run build && node bundle.mjs"
   },
   "devDependencies": {
     "@types/node": "24.10.1",

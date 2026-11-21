@@ -17,3 +17,4 @@ desktop/**/obj/
 desktop/out/
 desktop/bin/
 desktop/obj/
+js/bundle/
