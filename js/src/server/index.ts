@@ -1,5 +1,5 @@
 export const WIRE_VERSION = "v1";
-export { createLoginBilling, normalizeShortCode, type LoginBilling, type LoginBillingConfig, type Product, type Receipt, type Entitlement, type Credited, type Checked, type ReceiptResult } from "./core.js";
+export { createLoginBilling, normalizeShortCode, type LoginBilling, type LoginBillingConfig, type Product, type Receipt, type Entitlement, type Credited, type Checked, type PassEnded, type ReceiptResult } from "./core.js";
 export { createHandler, RENEWED_PASS_HEADER, type HandlerOptions } from "./handler.js";
 export { LoginBillingError, STATUS, type ErrorCode } from "./errors.js";
 export { MemoryStorage, StorageFull, type Storage } from "./storage.js";

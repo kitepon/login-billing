@@ -145,3 +145,72 @@ test("a handoff without a payload stays as before (lbq1, the 8-character code, t
   assert.equal(await waiting, true);
   await assert.rejects(app.startLogin("PC", new Uint8Array(1025)), code("bad_request"));
 });
+
+/** A tiny browser for one origin: keeps cookies; [down] makes the next request fail like a lost network. */
+function browser(h: ReturnType<typeof createHandler>) {
+  const jar = new Map<string, string>();
+  const state = { down: 0, edit: undefined as undefined | ((path: string, body: Record<string, unknown>) => Record<string, unknown>), sent: [] as string[] };
+  const fetchFn = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    headers.set("origin", "https://app.example");
+    if (init.credentials === "include" && jar.size) headers.set("cookie", [...jar].map(([k, v]) => k + "=" + v).join("; "));
+    const req = new Request(input, { ...init, headers });
+    state.sent.push(new URL(req.url).pathname + " " + (await req.clone().text()));
+    if (state.down > 0) { state.down--; throw new TypeError("network down"); }
+    let res = (await h.handle(req)) ?? new Response("{}", { status: 404 });
+    for (const c of res.headers.getSetCookie()) {
+      const [pair, ...attrs] = c.split("; ");
+      const [k, v] = pair!.split("=");
+      if (attrs.some((a) => a === "Max-Age=0")) jar.delete(k!); else jar.set(k!, v!);
+    }
+    if (state.edit && res.ok) res = new Response(JSON.stringify(state.edit(new URL(req.url).pathname.replace("/auth/v1/", ""), await res.json() as Record<string, unknown>)), { status: res.status });
+    return res;
+  }) as typeof fetch;
+  return { jar, state, fetchFn };
+}
+
+test("cookie carrier (contract 1.17 N1): no cookie before the check; a failed check, also with the server unreachable, leaves no cookie", async () => {
+  const { lb, phone } = await setup();
+  const h = createHandler(lb, { prefix: "/auth/v1", origins: ["https://app.example"] });
+  const ok = browser(h);
+  const web = createWebClient({ baseUrl: "https://api.example/auth/v1", fetch: ok.fetchFn, pollMs: 2 });
+  const s = await web.startLogin("Chrome", enc("browser key"));
+  const waiting = web.waitForPass();
+  await approve(lb, phone.pass, s.qrPayload, enc("approver key"));
+  assert.deepEqual(await waiting, enc("approver key"));
+  assert.ok(ok.jar.get("lb_pass")?.startsWith("v1."), "the cookie, after the check");
+  const takes = ok.state.sent.filter((l) => l.includes("handoff/take"));
+  assert.ok(takes.at(-1)!.includes('"accept":true') && !takes.at(-2)!.includes("accept"), "held answer first, then accept");
+
+  for (const unreachable of [false, true]) {
+    const bad = browser(h);
+    bad.state.edit = (path, body) => (path === "handoff/take" && body.status === "ready" && !("pass" in body) ? { ...body, payload: b64u(enc("server's key")) } : body);
+    const w2 = createWebClient({ baseUrl: "https://api.example/auth/v1", fetch: bad.fetchFn, pollMs: 2 });
+    const s2 = await w2.startLogin("Chrome", enc("browser key"));
+    const wait2 = w2.waitForPass();
+    await approve(lb, phone.pass, s2.qrPayload, enc("approver key"));
+    if (unreachable) {
+      const before = bad.state.sent.length;
+      bad.state.edit = (path, body) => {
+        if (path === "handoff/take" && body.status === "ready" && !("pass" in body)) { bad.state.down = 1; return { ...body, payload: b64u(enc("server's key")) }; }
+        return body;
+      };
+      void before;
+    }
+    await assert.rejects(wait2, code("binding_failed"));
+    assert.equal(bad.jar.size, 0, unreachable ? "no cookie, the drop never arrived" : "no cookie");
+    assert.ok(!bad.state.sent.some((l) => l.includes('"accept":true')), "never accepted");
+  }
+});
+
+test("a checked LoginStart keeps its secret out of JSON and object spread; a wrapped or embedded lbq2 is not read", async () => {
+  const { store, desktop } = await setup();
+  const app = createWebClient({ baseUrl: "https://api.example/auth/v1", carrier: "bearer", store, fetch: desktop, pollMs: 2 });
+  const s = await app.startLogin("PC", enc("k"));
+  const secret = s.qrPayload.slice(-16);
+  assert.ok(s.qrPayload.startsWith("lbq2:") && s.shortCode.length === 29, "still readable");
+  assert.ok(!JSON.stringify(s).includes(secret) && !JSON.stringify({ ...s }).includes(secret));
+  assert.equal(slotIdFromQr("https://product.example/l?q=" + s.qrPayload), undefined);
+  assert.equal(slotIdFromQr("see " + s.qrPayload), undefined);
+  assert.ok(slotIdFromQr(s.qrPayload));
+});

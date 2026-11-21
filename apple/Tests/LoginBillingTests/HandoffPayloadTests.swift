@@ -32,6 +32,15 @@ import Testing
 
     // MARK: 1. the shared vectors
 
+    /// F1 (contract 1.17): a checked payload is read only as the whole scanned text, never inside a link or other text.
+    @Test func aWrappedOrEmbeddedCheckedQrIsNotRead() throws {
+        let c = try Self.vectors()[0]
+        #expect(throws: Never.self) { _ = try LoginBillingClient.parseHandoffInput(" " + c.qrPayload + "\n") }
+        for wrapped in ["https://app.example/login?c=" + c.qrPayload, "https://app.example/#" + c.qrPayload, "see " + c.qrPayload, c.qrPayload + " x"] {
+            #expect(throws: LoginBillingError(code: "bad_request"), "\(wrapped)") { _ = try LoginBillingClient.parseHandoffInput(wrapped) }
+        }
+    }
+
     @Test func theSharedVectorsReproduceAndParseBack() throws {
         let cases = try Self.vectors()
         #expect(cases.count >= 3)

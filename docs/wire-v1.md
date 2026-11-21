@@ -24,7 +24,7 @@ A pass is "store" (issued by signin; kept through renewal and receipt) or "hando
 | handoff/start | - | { deviceLabel, payload?, tag? } (1.17: both or neither; payload base64url of at most 1024 bytes, tag base64url of 32 bytes, else 400) | { slotId, qrPayload, shortCode, takeSecret, checkNumber, expiresAt } |
 | handoff/approve | store | { slotId } or { shortCode } | { slotId, deviceLabel, checkNumber, payload?, tag? } (the starter's, as stored) |
 | handoff/confirm | store | { slotId, payload?, tag? } (the approver's; same bounds) | { issuedPassId } (that pass is a handoff pass) |
-| handoff/take | - | { slotId, takeSecret, carrier?: "bearer" or "cookie" } | { status: "pending" } or { status: "ready", pass?, payload?, tag? } (no pass in the body when carrier is cookie; payload and tag are the approver's) |
+| handoff/take | - | { slotId, takeSecret, carrier?: "bearer" or "cookie", accept?: boolean (1.17 N1) } | { status: "pending" } or { status: "ready", pass?, payload?, tag? } (no pass in the body when carrier is cookie; payload and tag are the approver's). A checked slot taken with carrier cookie: the first ready answer carries payload and tag, sets no cookie and holds the slot (its end unchanged); accept: true then sets the cookie and drops the slot (400 bad_request on a slot never answered as held; slot_gone once dropped); accept: false drops it and answers { status: "dropped" }. Bearer takes and unchecked slots ignore accept. |
 | refuse | store | { passId } | { ok: true }; a pass id of another K: 400 bad_request |
 | signout | any | {} | { ok: true }; the caller's own pass id is refused and the cookie cleared (Max-Age=0) |
 
@@ -38,7 +38,7 @@ receiptResults: one { result } per receipt, in the order sent. result is one of:
 A receipt never fails the call. A client of 0.5.1 or older reads ended as store_unreachable (Kotlin's fallback for an unknown word; Swift keeps any other word unfinished).
 Entitlement: { productId, kind: "subscription" or "one_time", store: "apple" or "google" or "exempt", expiresAt? (ISO 8601) }.
 Credited: { purchaseId, productId, quantity } (consumables the product's credit callback accepted).
-qrPayload: `lbq1:<slotId>`. The product may wrap it in its own link; scanners ignore codes without the lbq1: prefix (after unwrapping).
+qrPayload: `lbq1:<slotId>`. The product may wrap this plain payload in its own link (it carries no secret); scanners ignore codes without the lbq1: prefix (after unwrapping). A checked payload (`lbq2:`, below) is never wrapped: it is shown bare, read only by the app's own scanner, and every part accepts it only as the whole scanned text (contract 1.17, Airi's F1 on 0.8.0).
 shortCode: 8 characters, Crockford base32 (no I, L, O, U), shown as XXXX-XXXX; input is case-insensitive and ignores "-" and spaces.
 checkNumber: 2 digits, "00"-"99".
 k and purchaseMark: lowercase UUID string. Clients put purchaseMark on purchases.
@@ -47,7 +47,7 @@ deviceLabel: at most 64 characters; the product must not put a person's name in 
 ## Handoff payloads (contract 1.17)
 The server stores the two payloads and tags in the slot until pickup or 5 minutes, never logs and never reads them beyond the size bounds. The check is end to end between the two devices; vectors/handoff-tags.json holds fixed cases every part reads.
 - Secret S: 10 random bytes (80 bits) made by the starting device, never sent to the server. Written as 16 Crockford base32 characters (big-endian, 5 bits each, alphabet 0123456789ABCDEFGHJKMNPQRSTVWXYZ).
-- QR payload of a checked handoff: "lbq2:" + slotId + "." + the 16 characters, built by the starting part. A handoff without payloads keeps the server's "lbq1:" + slotId.
+- QR payload of a checked handoff: "lbq2:" + slotId + "." + the 16 characters, built by the starting part. Never inside a link and never logged: a link is fetched by whatever opens it, which would hand the secret to a server. A handoff without payloads keeps the server's "lbq1:" + slotId.
 - Typed form of a checked handoff: the server's code, a space, then the 16 characters in 4 groups of 4: "ABCD-2345 WXYZ-6789-KMNP-QRST". The approving part normalizes (case, I/L -> 1, O -> 0, hyphens and spaces ignored), sends the first 8 characters as shortCode and keeps the other 16.
 - Starter's tag: HMAC-SHA-256(S, "lbh1" || 0x01 || payloadS).
 - Approver's tag: HMAC-SHA-256(S, "lbh1" || 0x02 || u8(length of slotId) || slotId (ASCII) || u16 big-endian(length of payloadS) || payloadS || payloadA), slotId as the approving part knows it (from the QR, or named by the approve answer when typed).

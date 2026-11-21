@@ -38,11 +38,16 @@ export type LoginBillingConfig = {
   now?: () => number;
 };
 
-export type Checked = { k: string; kind: PassKind; pid: string; label: string; refs: Ref[]; entitlements: Entitlement[]; renewedPass?: string };
+/** Public outputs (contract 1.18): k, kind, passId, entitlements, renewedPass. pid (= passId), label and refs are not part of the contract and may change. */
+/** A login ended by the server part (contract 1.19): one pass, or every pass of K except the new one. Nothing is stored for it. */
+export type PassEnded = { k: string; passId: string } | { k: string; allExcept: string };
+
+export type Checked = { k: string; kind: PassKind; passId: string; pid: string; label: string; refs: Ref[]; entitlements: Entitlement[]; renewedPass?: string };
 
 /** sp/st: the starter's payload and tag, ap/at: the approver's (contract 1.17). Stored and handed on, never read. */
 type Bound = { payload: string; tag: string };
-type Slot = { label: string; check: string; take: string; code: string; state: "open" | "seen" | "ready"; seenBy?: string; pass?: string; tries: number; until: number; sp?: Bound; ap?: Bound };
+/** held: a checked slot answered once to a cookie take (its tags, no cookie yet; contract 1.17 N1). */
+type Slot = { label: string; check: string; take: string; code: string; state: "open" | "seen" | "ready"; seenBy?: string; pass?: string; tries: number; until: number; sp?: Bound; ap?: Bound; held?: true };
 
 const MAX_PAYLOAD = 1024;
 /** Both or neither; base64url of at most 1024 bytes and of exactly 32 bytes. Only the sizes are looked at. */
@@ -110,6 +115,13 @@ export function createLoginBilling(config: LoginBillingConfig) {
     .filter((p, i, all) => all.findIndex((q) => q.productId === p.productId && q.kind !== "consumable") === i)
     .map((p) => ({ productId: p.productId, kind: p.kind as "subscription" | "one_time", store: "exempt" }));
   const noneListeners: ((k: string) => void)[] = [];
+  const endedListeners: ((event: PassEnded) => void)[] = [];
+  /** After the refusal is written. A listener that throws never fails the call; nothing is retried. */
+  function passEnded(event: PassEnded) {
+    for (const listener of endedListeners) {
+      try { listener(event); } catch { /* the product's own failure */ }
+    }
+  }
   const codeMisses = new Map<string, { n: number; until: number }>();
 
   const product = (store: Store, productId: unknown) => config.products.find((p) => p.store === store && p.productId === productId);
@@ -175,7 +187,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
     noteK(body.k, entitlements);
     const changed = kept.length !== body.refs.length;
     const renewedPass = changed || now() - body.ren > renewMs ? await issue({ k: body.k, kind: body.kind, refs: kept, pid: body.pid, label: body.label, iat: body.iat }) : undefined;
-    return { k: body.k, kind: body.kind, pid: body.pid, label: body.label, refs: kept, entitlements, ...(renewedPass ? { renewedPass } : {}) };
+    return { k: body.k, kind: body.kind, passId: body.pid, pid: body.pid, label: body.label, refs: kept, entitlements, ...(renewedPass ? { renewedPass } : {}) };
   }
 
   const verdict = (result: ReceiptResult["result"]) => ({ result });
@@ -303,6 +315,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
     try {
       const body = await codec.open(token);
       await config.storage.put("refused:" + body.pid, "1", lifetimeMs);
+      passEnded({ k: body.k, passId: body.pid });
     } catch { /* nothing to refuse, or no room: the sign-in stands */ }
   }
 
@@ -317,11 +330,13 @@ export function createLoginBilling(config: LoginBillingConfig) {
     const { entitlements, kept } = await evaluate(k, refs);
     // Stop all others takes its authority from this sign-in, in this call (SEC-058): every older pass of K is refused, this one starts now.
     let iat = now();
+    const pid = await newPassId(kKey, k);
     if (input.stopOthers === true) {
       iat = Math.max(iat, Number((await config.storage.get("notbefore:" + k)) ?? 0));
       await config.storage.put("notbefore:" + k, String(iat), lifetimeMs);
+      passEnded({ k, allExcept: pid });
     }
-    const pass = await issue({ k, kind: "store", refs: kept, pid: await newPassId(kKey, k), label: cleanLabel(input.deviceLabel), iat });
+    const pass = await issue({ k, kind: "store", refs: kept, pid, label: cleanLabel(input.deviceLabel), iat });
     noteK(k, entitlements);
     return { pass, k, purchaseMark: k, entitlements, credited, receiptResults };
   }
@@ -405,7 +420,12 @@ export function createLoginBilling(config: LoginBillingConfig) {
     return { issuedPassId: pid, ...(c.renewedPass ? { renewedPass: c.renewedPass } : {}) };
   }
 
-  async function handoffTake(input: { slotId?: string; takeSecret?: string }): Promise<{ status: "pending" } | ({ status: "ready"; pass: string } & Partial<Bound>)> {
+  /**
+   * A checked slot taken with the cookie carrier (contract 1.17 N1): the first ready answer carries the approver's payload and tag and no pass,
+   * and the slot is held (its end unchanged). accept true then hands the pass (the cookie is set) and drops the slot; accept false drops it.
+   * accept true on a slot never answered as held is refused. Bearer takes and unchecked slots ignore accept.
+   */
+  async function handoffTake(input: { slotId?: string; takeSecret?: string; carrier?: string; accept?: boolean }): Promise<{ status: "pending" } | { status: "dropped" } | ({ status: "ready"; pass?: string } & Partial<Bound>)> {
     const slot = await readSlot(input?.slotId);
     if (!slot || typeof input.takeSecret !== "string") return fail("slot_gone");
     let secret: Uint8Array;
@@ -418,6 +438,14 @@ export function createLoginBilling(config: LoginBillingConfig) {
       return fail("slot_gone");
     }
     if (slot.state !== "ready" || !slot.pass) return { status: "pending" };
+    if (slot.sp && input.carrier === "cookie") {
+      if (input.accept === false) { await dropSlot(input.slotId!, slot); return { status: "dropped" }; }
+      if (input.accept !== true) {
+        if (!slot.held) await writeSlot(input.slotId!, { ...slot, held: true });
+        return { status: "ready", ...(slot.ap ?? {}) };
+      }
+      if (!slot.held) return fail("bad_request"); // the cookie only ever follows the answer that carried the tag
+    }
     await dropSlot(input.slotId!, slot);
     return { status: "ready", pass: slot.pass, ...(slot.ap ?? {}) };
   }
@@ -426,12 +454,14 @@ export function createLoginBilling(config: LoginBillingConfig) {
     const body = await openStore(token);
     if (typeof passId !== "string" || !(await passIdBelongsTo(kKey, body.k, passId))) fail("bad_request");
     await config.storage.put("refused:" + passId, "1", lifetimeMs);
+    passEnded({ k: body.k, passId });
     return { ok: true as const };
   }
 
   async function signOut(token: string) {
     const body = await openValid(token);
     await config.storage.put("refused:" + body.pid, "1", lifetimeMs);
+    passEnded({ k: body.k, passId: body.pid });
     return { ok: true as const };
   }
 
@@ -449,6 +479,8 @@ export function createLoginBilling(config: LoginBillingConfig) {
     deriveK,
     known: (k: string) => answers.known(k),
     onNone: (callback: (k: string) => void) => { noneListeners.push(callback); },
+    /** Called when the server part ends a login (refuse, signOut, a replaced pass, stopOthers); not for a pass that simply expires (contract 1.19). */
+    onPassEnded: (callback: (event: PassEnded) => void) => { endedListeners.push(callback); },
     passLifetimeSeconds: lifetimeMs / 1000,
   };
 }

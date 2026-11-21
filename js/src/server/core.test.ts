@@ -544,6 +544,67 @@ test("1.17: handoff payloads and tags are stored and handed on unread, within th
   assert.deepEqual(Object.keys(await lb.handoffTake({ slotId: plain.slotId, takeSecret: plain.takeSecret })).sort(), ["pass", "status"]);
 });
 
+test("1.17 N1: a checked slot taken with the cookie carrier is held until accept; held ends at its time; accept only after the held answer; a lost accept answer finds the slot gone", async () => {
+  const lb = make();
+  const phone = await signApple(lb, { receipts: [{ store: "apple", transactionId: "1001" }] });
+  const b = (n: number) => Buffer.alloc(n, 7).toString("base64url");
+  const ready = async () => {
+    const s = await lb.handoffStart({ deviceLabel: "PC", payload: b(4), tag: b(32) } as never);
+    await lb.handoffApprove(phone.pass, { slotId: s.slotId });
+    await lb.handoffConfirm(phone.pass, { slotId: s.slotId, payload: b(2), tag: b(32) } as never);
+    return { slotId: s.slotId, takeSecret: s.takeSecret, carrier: "cookie" };
+  };
+  const t = await ready();
+  await assert.rejects(lb.handoffTake({ ...t, accept: true } as never), code("bad_request"), "accept before the held answer is refused");
+  const held = await lb.handoffTake(t as never) as Record<string, unknown>;
+  assert.deepEqual(held, { status: "ready", payload: b(2), tag: b(32) }, "the tags, no pass");
+  assert.deepEqual(await lb.handoffTake(t as never), held, "asked again: the same held answer");
+  const got = await lb.handoffTake({ ...t, accept: true } as never) as Record<string, unknown>;
+  assert.equal(typeof got.pass, "string");
+  await assert.rejects(lb.handoffTake({ ...t, accept: true } as never), code("slot_gone"), "a lost answer: the retry finds the slot gone");
+  const t2 = await ready();
+  await lb.handoffTake(t2 as never);
+  assert.deepEqual(await lb.handoffTake({ ...t2, accept: false } as never), { status: "dropped" });
+  await assert.rejects(lb.handoffTake({ ...t2, accept: true } as never), code("slot_gone"));
+  const t3 = await ready();
+  clock += 2 * 60_000;
+  await lb.handoffTake(t3 as never);
+  clock += 3 * 60_000 + 1;
+  await assert.rejects(lb.handoffTake({ ...t3, accept: true } as never), code("slot_gone"), "held ends at the time set at start");
+  const t4 = await ready();
+  const bearer = await lb.handoffTake({ ...t4, carrier: "bearer" } as never) as Record<string, unknown>;
+  assert.equal(typeof bearer.pass, "string", "bearer unchanged");
+});
+
+test("1.19: onPassEnded fires once at each of the four places, after the refusal; a throwing listener changes no answer; account_mismatch fires nothing", async () => {
+  const lb = make();
+  const events: unknown[] = [];
+  lb.onPassEnded((e) => events.push(e));
+  lb.onPassEnded(() => { throw new Error("product down"); });
+  const phone = await signApple(lb, { receipts: [{ store: "apple", transactionId: "1001" }] });
+  const other = await signApple(lb);
+  const otherId = (await lb.check(other.pass)).passId;
+  assert.deepEqual(await lb.refuse(phone.pass, otherId), { ok: true });
+  assert.deepEqual(events, [{ k: K, passId: otherId }], "refuse");
+  const kept = await signGoogle(lb);
+  const keptId = (await lb.check(kept.pass)).passId;
+  events.length = 0;
+  const replacing = await signApple(lb, { replaces: kept.pass });
+  assert.deepEqual(events, [{ k: GK, passId: keptId }], "the replaced pass, with its own k");
+  events.length = 0;
+  await assert.rejects(signGoogle(lb, { stopOthers: true, heldK: K }), code("account_mismatch"));
+  assert.deepEqual(events, [], "a refused sign-in ends nothing");
+  clock += 1000;
+  const stopping = await signApple(lb, { stopOthers: true, heldK: K });
+  assert.deepEqual(events, [{ k: K, allExcept: (await lb.check(stopping.pass)).passId }], "stopOthers");
+  events.length = 0;
+  const own = (await lb.check(stopping.pass)).passId;
+  assert.deepEqual(await lb.signOut(stopping.pass), { ok: true });
+  assert.deepEqual(events, [{ k: K, passId: own }], "signOut");
+  await assert.rejects(lb.check(stopping.pass), code("pass_refused"), "the refusal was written before the event");
+  void replacing;
+});
+
 test("SEC-061: signIn refuses the replaced pass in the same call; one that cannot be refused never fails the sign-in", async () => {
   const lb = make();
   const a = await signApple(lb);
