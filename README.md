@@ -59,6 +59,9 @@ authorizedRequest is the simple path. A product that keeps its own HTTP stack us
 - Phone parts, other OS (contract 1.10): a phone app can also be logged in by a phone of the other store with startLogin(deviceLabel) and waitForPass(), as the web part. Read passKind: with a handoff pass hide buying and the store-device screens (approve, linked devices, stop); those calls refuse with not_store_device. To buy with this phone's own store the person signs out and signs in natively (another account).
 - Android: the library keeps its data out of backups (noBackupFilesDir and the Keystore). Do not add it back through your own backup rules.
 
+## A home server (the self-hosted form, contract 1.21 section 9; 0.15.0)
+`@kitepon/login-billing/home`, or the release asset `login-billing-home-X.Y.Z.mjs` (one ESM file, node: builtins only); the guard alone in `login-billing-home-guard-X.Y.Z.mjs`. The product's duties (section 8): mount `createHomeHandler(createHomePart({ operator, store }))` under its prefix and give it method, path, headers, body and the peer; give a `HomeStore` (or `fileHomeStore(path)`); register its addresses (installer, settings, console); show `setupCode()` only where the host's user reads it; call `sweep({ used, streaming })` about once a minute and deliver the events; pass `publishedSet()` to the guard on its request path; decide what each entitlement state opens and the window for "cannot judge" (`cannotJudgeMs`, or "no limit"). The part keeps no timer and prints nothing.
+
 ## Development
 - JS: `cd js && npm ci && npm test` (build + node --test; `npm run test:workerd` runs the handler under workerd).
 - Kotlin: `cd android && ./gradlew test` (JDK 21, Android SDK platform 36).

@@ -1,0 +1,230 @@
+// The home part (contract 1.21 section 9) against the real server part as its operator (the test kit's stores and keys).
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { createLoginBilling, createHandler, MemoryStorage } from "../server/index.js";
+import { createTestKit } from "../testing/index.js";
+import { createHomePart, createHomeHandler, HomeError, type HomeState, type HomeStore } from "./index.js";
+import { guard } from "./guard.js";
+
+const BUNDLE = "dev.example.app";
+const HOME = "https://home.example:8443";
+let clock = Date.parse("2026-11-22T00:00:00Z");
+const now = () => clock;
+const kit = await createTestKit({ now });
+let operatorDown = false;
+
+const lb = createLoginBilling({
+  signIn: { apple: [BUNDLE] }, stores: { apple: kit.appleStore(BUNDLE) },
+  products: [{ productId: "monthly", store: "apple", kind: "subscription" }],
+  kKey: new Uint8Array(32).fill(7), passKeys: { current: { id: "k1", key: new Uint8Array(32).fill(9) } },
+  storage: new MemoryStorage(now), fetch: kit.fetch, now, limits: { "prove/take": { limit: 1000, windowSeconds: 60 }, "ticket/check": { limit: 1000, windowSeconds: 60 } },
+});
+const operator = createHandler(lb, { prefix: "/auth/v1" });
+const opFetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+  if (operatorDown) throw new TypeError("network down");
+  return (await operator.handle(new Request(input as string, init))) ?? new Response("", { status: 404 });
+}) as typeof fetch;
+
+class MemStore implements HomeStore {
+  doc: HomeState | undefined;
+  failing = false;
+  loads = 0;
+  async load() { this.loads++; if (this.failing) throw new Error("disk"); return this.doc && structuredClone(this.doc); }
+  async save(s: HomeState) { if (this.failing) throw new Error("disk"); this.doc = structuredClone(s); }
+}
+
+let store: MemStore;
+let home: ReturnType<typeof createHomePart>;
+// The operator is shared by the tests, and a stop-all-others there outlives a test: each test has its own owner.
+let OWNER = "owner";
+let owners = 0;
+beforeEach(() => {
+  OWNER = "owner-" + owners++;
+  clock = Date.parse("2026-11-22T00:00:00Z");
+  operatorDown = false;
+  store = new MemStore();
+  home = createHomePart({ operator: "https://op.example/auth/v1", store, fetch: opFetch, now });
+});
+
+const code = (c: string) => (e: unknown) => e instanceof HomeError && e.code === c;
+let txs = 7000;
+/** A phone of sub with a live subscription: a store pass at the operator. */
+async function phone(sub: string, paid = true) {
+  const k = await lb.deriveK("apple", sub);
+  const receipts = [];
+  if (paid) {
+    const tx = String(txs++);
+    kit.apple.transactions[tx] = { transactionId: tx, originalTransactionId: tx, productId: "monthly", bundleId: BUNDLE, appAccountToken: k, type: "Auto-Renewable Subscription", expiresDate: clock + 30 * 86_400_000 };
+    kit.apple.status[tx] = 1;
+    receipts.push({ store: "apple" as const, transactionId: tx });
+  }
+  const { nonce } = await lb.signInNonce();
+  return lb.signIn({ provider: "apple", idToken: await kit.appleIdToken({ aud: BUNDLE, sub, nonce }), nonce, receipts });
+}
+/** What an app does: a nonce from the home server, a proof code at the operator for this audience, the proof posted home. */
+async function proofInput(pass: string, extra: Record<string, unknown> = {}, audience = HOME) {
+  const { nonce } = await home.nonce("peer-a");
+  const { code: c } = await lb.proveStart(pass, { audience, nonce, ticketFor: "push-hash" });
+  return { code: c, audience, nonce, kind: "android", ticketFor: "push-hash", ...extra };
+}
+async function bound(sub = OWNER) {
+  const p = await phone(sub);
+  const { code: setup } = await home.setupCode();
+  const r = await home.prove(await proofInput(p.pass, { setupCode: setup }), "peer-a");
+  return { p, r };
+}
+
+test("home: the first binding needs the setup code, registers the audience, binds the owner and is enforced for good", async () => {
+  assert.deepEqual(await home.status(), { capability: "login-billing-home/1", bound: false, enforced: false });
+  const p = await phone(OWNER);
+  await assert.rejects(home.prove(await proofInput(p.pass), "peer-a"), code("SETUP_CODE_REQUIRED"));
+  await home.setupCode();
+  await assert.rejects(home.prove(await proofInput(p.pass, { setupCode: "wrong" }), "peer-a"), code("LOGIN_CODE_INVALID"));
+  const { code: setup } = await home.setupCode();
+  const r = await home.prove(await proofInput(p.pass, { setupCode: setup }), "peer-a");
+  assert.equal(r.token.length, 43);
+  assert.deepEqual(r.entitlements.map((e) => e.productId), ["monthly"]);
+  assert.deepEqual(await home.status(), { capability: "login-billing-home/1", bound: true, enforced: true });
+  assert.deepEqual(await home.addresses(), [HOME]);
+  assert.equal(JSON.stringify(store.doc).includes(r.token), false, "only the token's hash is kept");
+});
+
+test("home: a later login of the owner; a stranger, another audience, a stale or forged nonce are refused with nothing kept", async () => {
+  await bound();
+  const later = await phone(OWNER);
+  assert.ok((await home.prove(await proofInput(later.pass), "peer-a")).token);
+  const n = (await home.sessions()).length;
+  const stranger = await phone("someone-else");
+  await assert.rejects(home.prove(await proofInput(stranger.pass), "peer-b"), code("NOT_OWNER_ACCOUNT"));
+  assert.equal((await home.sessions()).length, n, "nothing kept of the stranger");
+  await assert.rejects(home.prove(await proofInput(later.pass, {}, "https://lure.example"), "peer-a"), code("AUDIENCE_UNKNOWN"));
+  const stale = await proofInput(later.pass);
+  clock += 121_000;
+  await assert.rejects(home.prove(stale, "peer-a"), code("NONCE_INVALID"));
+  const forged = await proofInput(later.pass);
+  await assert.rejects(home.prove({ ...forged, nonce: forged.nonce.slice(0, -2) + "AA" }, "peer-a"), code("NONCE_INVALID"));
+  // A proof code made for another audience is refused by the operator (and spent): the home part never tries a second audience.
+  const lured = await proofInput(later.pass, {}, "https://lure.example");
+  await assert.rejects(home.prove({ ...lured, audience: HOME }, "peer-a"), code("PROOF_REFUSED"));
+});
+
+test("home handler: probe, nonce, prove, reprove with the bearer, sessions, the end of one's own, 401 only when unknown", async () => {
+  const handle = createHomeHandler(home);
+  const { p, r } = await bound();
+  const bearer = { authorization: "Bearer " + r.token };
+  const probe = JSON.parse((await handle({ method: "GET", path: "session", headers: bearer })).body);
+  assert.equal(probe.session.state, "active");
+  const { nonce } = JSON.parse((await handle({ method: "POST", path: "login/nonce", headers: {}, body: "{}", peer: "x" })).body);
+  const { code: c } = await lb.proveStart(p.pass, { audience: HOME, nonce, ticketFor: "push-hash" });
+  const re = await handle({ method: "POST", path: "session/prove", headers: bearer, body: JSON.stringify({ code: c, audience: HOME, nonce }) });
+  assert.equal(re.status, 200);
+  assert.equal((await handle({ method: "POST", path: "session/prove", headers: bearer, body: JSON.stringify({ code: c, audience: HOME, nonce }) })).status, 403, "a spent proof code");
+  const list = JSON.parse((await handle({ method: "GET", path: "sessions", headers: bearer })).body);
+  assert.equal(list.sessions.length, 1);
+  assert.equal(list.sessions[0].current, true);
+  const end = await handle({ method: "DELETE", path: "sessions/" + r.sessionId, headers: bearer });
+  assert.deepEqual(end.events, [{ type: "session.ended", sessionId: r.sessionId }]);
+  assert.equal((await handle({ method: "GET", path: "sessions", headers: bearer })).status, 401);
+  assert.equal((await handle({ method: "POST", path: "login/prove", headers: {}, body: "not json" })).status, 400);
+});
+
+test("home guard: the published set answers the session, none, or cannot judge for an unknown version", async () => {
+  const { r } = await bound();
+  const set = home.publishedSet();
+  assert.deepEqual(await guard(set, { authorization: "Bearer " + r.token }), { sessionId: r.sessionId });
+  assert.deepEqual(await guard(set, { authorization: "Bearer not-a-token" }), { none: true });
+  assert.deepEqual(await guard(set, {}), { none: true });
+  assert.deepEqual(await guard({ v: 2, hashes: set.hashes }, { authorization: "Bearer " + r.token }), { cannotJudge: true });
+});
+
+test("home: entitlement from memory only; pushTicket by session or by value", async () => {
+  const { r } = await bound();
+  const loads = store.loads;
+  assert.deepEqual(home.entitlement({ sessionId: r.sessionId }).state, "active");
+  assert.equal(home.entitlement({ sessionId: "nope" }).state, "none");
+  assert.equal(store.loads, loads, "no storage read");
+  const t = home.pushTicket({ value: "push-hash" });
+  assert.ok(t && t.value === "push-hash" && t.ticket.startsWith("t1."));
+  assert.deepEqual(home.pushTicket({ sessionId: r.sessionId }), t);
+  assert.ok((await lb.ticketCheck({ ticket: t!.ticket })).entitlements.length);
+});
+
+test("home sweep: a stop from the phone ends the session at the next due check; no answer keeps it; idle 14 days ends", async () => {
+  const { r } = await bound();
+  // Not due yet: nothing asked.
+  assert.deepEqual((await home.sweep({ used: [r.sessionId] })).events, []);
+  // The operator cannot be reached: the session stays (no end by the part's own clock), also past the default window it only reads unknown.
+  clock += 11 * 60_000;
+  operatorDown = true;
+  assert.deepEqual((await home.sweep({ used: [r.sessionId] })).events, []);
+  assert.equal(home.entitlement({ sessionId: r.sessionId }).state, "active");
+  clock += 25 * 3_600_000;
+  assert.deepEqual((await home.sweep({ used: [r.sessionId] })).events, [{ type: "entitlement.changed", sessionId: r.sessionId, state: "unknown" }]);
+  assert.equal((await home.sessions()).length, 1, "never ended for lack of an answer");
+  // The person stops all others from another phone: at the next check that gets through, the session ends.
+  operatorDown = false;
+  clock += 1000;
+  const { nonce } = await lb.signInNonce();
+  await lb.signIn({ provider: "apple", idToken: await kit.appleIdToken({ aud: BUNDLE, sub: OWNER, nonce }), nonce, stopOthers: true });
+  assert.deepEqual((await home.sweep({ used: [r.sessionId] })).events, [{ type: "session.ended", sessionId: r.sessionId }]);
+  assert.equal((await home.sessions()).length, 0);
+  // Idle 14 days.
+  const p = await phone(OWNER);
+  const s2 = await home.prove(await proofInput(p.pass), "peer-a");
+  clock += 15 * 86_400_000;
+  assert.deepEqual((await home.sweep({})).events, [{ type: "session.ended", sessionId: s2.sessionId }]);
+});
+
+test("home sweep: cannotJudgeMs \"no limit\" keeps the last answer however long the operator is away", async () => {
+  home = createHomePart({ operator: "https://op.example/auth/v1", store, fetch: opFetch, now, cannotJudgeMs: "no limit" });
+  const { r } = await bound();
+  operatorDown = true;
+  for (let i = 0; i < 5; i++) { clock += 2 * 86_400_000; await home.sweep({ used: [r.sessionId] }); }
+  assert.equal(home.entitlement({ sessionId: r.sessionId }).state, "active");
+});
+
+test("home console: issue, login, list, revoke; a console-owned server; resetOwner leaves it enforced and unbound", async () => {
+  const handle = createHomeHandler(home);
+  const { code: c } = await home.consoleIssue();
+  const login = await handle({ method: "POST", path: "login/console", headers: {}, body: JSON.stringify({ code: c }), peer: "host" });
+  assert.equal(login.status, 200);
+  const { token, sessionId } = JSON.parse(login.body);
+  assert.deepEqual(await home.status(), { capability: "login-billing-home/1", bound: true, enforced: true });
+  assert.equal((await handle({ method: "POST", path: "login/console", headers: {}, body: JSON.stringify({ code: c }) })).status, 403, "a console code is used once");
+  const added = await handle({ method: "POST", path: "addresses", headers: { authorization: "Bearer " + token }, body: JSON.stringify({ address: HOME }) });
+  assert.deepEqual(JSON.parse(added.body).addresses, [HOME]);
+  // A console session binds an account by a proof (no setup code needed).
+  const p = await phone(OWNER);
+  const viaConsole = await handle({ method: "POST", path: "login/prove", headers: { authorization: "Bearer " + token }, body: JSON.stringify(await proofInput(p.pass)) });
+  assert.equal(viaConsole.status, 200);
+  assert.equal((await home.consoleList()).length, 1);
+  await home.consoleRevoke(sessionId);
+  assert.equal((await home.consoleList()).length, 0);
+  const ended = await home.resetOwner();
+  assert.equal(ended.length, 1);
+  assert.deepEqual(await home.status(), { capability: "login-billing-home/1", bound: false, enforced: true });
+});
+
+test("home: a store that cannot be read answers 503 SESSION_STORE_UNAVAILABLE and recovers by itself", async () => {
+  const handle = createHomeHandler(home);
+  store.failing = true;
+  const r = await handle({ method: "GET", path: "session", headers: {} });
+  assert.equal(r.status, 503);
+  assert.equal(JSON.parse(r.body).error, "SESSION_STORE_UNAVAILABLE");
+  store.failing = false;
+  assert.equal((await handle({ method: "GET", path: "session", headers: {} })).status, 200);
+});
+
+test("home caps: per peer on nonce and prove; a session's reprove is never held back", async () => {
+  for (let i = 0; i < 30; i++) await home.nonce("flood");
+  await assert.rejects(home.nonce("flood"), code("LOGIN_RATE_LIMITED"));
+  assert.ok(await home.nonce("someone-else"), "another peer is not affected");
+  const { p, r } = await bound();
+  for (let i = 0; i < 12; i++) {
+    const { nonce } = await home.nonce("peer-" + i);
+    const { code: c } = await lb.proveStart(p.pass, { audience: HOME, nonce, ticketFor: "push-hash" });
+    await home.reprove(r.sessionId, { code: c, audience: HOME, nonce });
+  }
+  // Cheap checks first: a garbage proof from a stranger never counts against anyone.
+  for (let i = 0; i < 20; i++) await assert.rejects(home.prove({ code: "x", audience: HOME, nonce: "n", kind: "android" }, "peer-a"), code("LOGIN_INPUT_INVALID"));
+});

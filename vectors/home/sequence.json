@@ -1,0 +1,277 @@
+{
+  "note": "One real run of the home wire v1 (docs/home-wire-v1.md). Tokens, codes, nonces, ids and tickets are random in every run; paths, body shapes, statuses, error codes and the order are what a client part must match.",
+  "steps": [
+    {
+      "note": "probe of an unbound server",
+      "request": {
+        "method": "GET",
+        "path": "session",
+        "headers": {}
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "capability": "login-billing-home/1",
+          "bound": false,
+          "enforced": false
+        },
+        "events": []
+      }
+    },
+    {
+      "note": "first binding: nonce",
+      "request": {
+        "method": "POST",
+        "path": "login/nonce",
+        "headers": {},
+        "body": {}
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "mwr2lmo0.z5aNOD-MiJDUCM-E.bVzzPoC3JogPz5nN_ysAfw"
+        },
+        "events": []
+      }
+    },
+    {
+      "note": "first binding: proof with the setup code (shown on the host)",
+      "request": {
+        "method": "POST",
+        "path": "login/prove",
+        "headers": {},
+        "body": {
+          "code": "Pz3JcTpMFamNfjlT7Vi9sA",
+          "audience": "https://home.example:8443",
+          "nonce": "mwr2lmo0.z5aNOD-MiJDUCM-E.bVzzPoC3JogPz5nN_ysAfw",
+          "kind": "android",
+          "setupCode": "swKIxK-8epw",
+          "ticketFor": "push-hash-1"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "zD4_YMT1qOtScbe3V2IuB6v6fIcRHSwkSnMzhONEPwQ",
+          "sessionId": "ObDVlrrKhjvhLOKOJTucLw",
+          "state": "active",
+          "entitlements": [
+            {
+              "productId": "monthly",
+              "kind": "subscription",
+              "store": "apple",
+              "expiresAt": "2026-12-22T00:00:00.000Z"
+            }
+          ]
+        },
+        "events": [
+          {
+            "type": "session.created",
+            "sessionId": "ObDVlrrKhjvhLOKOJTucLw"
+          }
+        ]
+      }
+    },
+    {
+      "note": "later login: nonce",
+      "request": {
+        "method": "POST",
+        "path": "login/nonce",
+        "headers": {},
+        "body": {}
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "mwr2lmo0.iCQKCj7z3-6E53JJ.MG3VLy67sXKAyuS6LlDvOA"
+        },
+        "events": []
+      }
+    },
+    {
+      "note": "later login of the owner's second app",
+      "request": {
+        "method": "POST",
+        "path": "login/prove",
+        "headers": {},
+        "body": {
+          "code": "R4MU89Z79_mQKZ40iwmW4w",
+          "audience": "https://home.example:8443",
+          "nonce": "mwr2lmo0.iCQKCj7z3-6E53JJ.MG3VLy67sXKAyuS6LlDvOA",
+          "kind": "windows",
+          "ticketFor": "push-hash-2"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "token": "Ni42KHmbMvK6AmKn82uyUQvS4AhBz-GM9XxdYriH9Qw",
+          "sessionId": "9xHc23Y9XRWkl5A6euernA",
+          "state": "active",
+          "entitlements": [
+            {
+              "productId": "monthly",
+              "kind": "subscription",
+              "store": "apple",
+              "expiresAt": "2026-12-22T00:00:00.000Z"
+            }
+          ]
+        },
+        "events": [
+          {
+            "type": "session.created",
+            "sessionId": "9xHc23Y9XRWkl5A6euernA"
+          }
+        ]
+      }
+    },
+    {
+      "note": "a stranger: nonce",
+      "request": {
+        "method": "POST",
+        "path": "login/nonce",
+        "headers": {},
+        "body": {}
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "mwr2lmo0.VQC9oSQAcJl90quc.LZGFb_kXc5PLdQfSlUCXNw"
+        },
+        "events": []
+      }
+    },
+    {
+      "note": "a stranger's proof is refused, nothing kept",
+      "request": {
+        "method": "POST",
+        "path": "login/prove",
+        "headers": {},
+        "body": {
+          "code": "4wAZFZHhxYJts8NureA33w",
+          "audience": "https://home.example:8443",
+          "nonce": "mwr2lmo0.VQC9oSQAcJl90quc.LZGFb_kXc5PLdQfSlUCXNw",
+          "kind": "android",
+          "ticketFor": "x"
+        }
+      },
+      "response": {
+        "status": 403,
+        "body": {
+          "error": "NOT_OWNER_ACCOUNT"
+        },
+        "events": []
+      }
+    },
+    {
+      "note": "reprove: nonce",
+      "request": {
+        "method": "POST",
+        "path": "login/nonce",
+        "headers": {},
+        "body": {}
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "nonce": "mwr2lmo0.YhCyefP3DNT1pEkp.hV-pQASWFLyluhvIJvNVTQ"
+        },
+        "events": []
+      }
+    },
+    {
+      "note": "reprove of the first session",
+      "request": {
+        "method": "POST",
+        "path": "session/prove",
+        "headers": {
+          "authorization": "Bearer zD4_YMT1qOtScbe3V2IuB6v6fIcRHSwkSnMzhONEPwQ"
+        },
+        "body": {
+          "code": "GFpeQn0j8hPvoJSpa0zplA",
+          "audience": "https://home.example:8443",
+          "nonce": "mwr2lmo0.YhCyefP3DNT1pEkp.hV-pQASWFLyluhvIJvNVTQ"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "sessionId": "ObDVlrrKhjvhLOKOJTucLw",
+          "state": "active",
+          "entitlements": [
+            {
+              "productId": "monthly",
+              "kind": "subscription",
+              "store": "apple",
+              "expiresAt": "2026-12-22T00:00:00.000Z"
+            }
+          ]
+        },
+        "events": []
+      }
+    },
+    {
+      "note": "the session's probe",
+      "request": {
+        "method": "GET",
+        "path": "session",
+        "headers": {
+          "authorization": "Bearer zD4_YMT1qOtScbe3V2IuB6v6fIcRHSwkSnMzhONEPwQ"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "capability": "login-billing-home/1",
+          "bound": true,
+          "enforced": true,
+          "session": {
+            "id": "ObDVlrrKhjvhLOKOJTucLw",
+            "kind": "account",
+            "state": "active",
+            "entitlements": [
+              {
+                "productId": "monthly",
+                "kind": "subscription",
+                "store": "apple",
+                "expiresAt": "2026-12-22T00:00:00.000Z"
+              }
+            ]
+          }
+        },
+        "events": []
+      }
+    },
+    {
+      "note": "the person stops all others from a new phone sign-in; the product's sweep (used: the first session) ends it at the next ticket check",
+      "sweep": {
+        "used": [
+          "<first sessionId>"
+        ]
+      },
+      "events": [
+        {
+          "type": "session.ended",
+          "sessionId": "ObDVlrrKhjvhLOKOJTucLw"
+        }
+      ]
+    },
+    {
+      "note": "the stopped session's bearer is now unknown: 401, the app deletes its token",
+      "request": {
+        "method": "GET",
+        "path": "sessions",
+        "headers": {
+          "authorization": "Bearer zD4_YMT1qOtScbe3V2IuB6v6fIcRHSwkSnMzhONEPwQ"
+        }
+      },
+      "response": {
+        "status": 401,
+        "body": {
+          "error": "UNAUTHORIZED"
+        },
+        "events": []
+      }
+    }
+  ]
+}
