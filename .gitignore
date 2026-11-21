@@ -9,3 +9,6 @@ android/**/build/
 android/local.properties
 .DS_Store
 xcuserdata/
+android/dotnet/**/bin/
+android/dotnet/**/obj/
+android/dotnet/out/

@@ -112,6 +112,9 @@ check updates the per-K memory { active | none } and calls onNone(K) when a devi
 - web: the browser cookie (HttpOnly), or the desktop product's PassStore.
 Nothing is logged anywhere: no token, pass, pass id, K, subject, e-mail, name or purchase token.
 
+## 9. A .NET Android app (0.9.0)
+The product's C# calls `LoginBilling` (Task) -> `DotnetLoginBilling` (Kotlin, callback) -> `AndroidLoginBilling`: the same flows 1, 3 and 5 as an Android app, nothing new on the wire or the server. Answers come back as JSON strings without k, purchase mark, pass or purchase token; errors come back as a code and a status only. Everything kept (section 8, android) stays in Kotlin. The pass reaches C# only through `CreateHttpHandler()`: the Authorization value is set on the outgoing request and handed back to noteResponse as `sent` (contract 1.8); `AuthorizedRequestAsync` keeps it in Kotlin entirely.
+
 ## Attempt limits
 - Wrong takeSecret on handoff/take: counted in the slot; the 5th wrong try deletes the slot (slot_gone).
 - Wrong shortCode on handoff/approve: counted in memory per approving pass id; 5 per 5 minutes, then rate_limited.
