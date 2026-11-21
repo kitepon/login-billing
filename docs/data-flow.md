@@ -40,7 +40,7 @@ Each flow names the function, the wire path (docs/wire-v1.md) and everything wri
    - The pass must be a store pass (not_store_device) with a live entitlement or an exempt K (no_entitlement).
    - A wrong short code raises a per-pass counter (attempt limits below).
    - -> { slotId, deviceLabel, checkNumber }. Written: slot state "seen by <pid>".
-3. The store device shows "Log in <label>? Number NN". The user confirms -> POST handoff/confirm { slotId }. Written: slot state "ready" with a new handoff pass { same K, same refs, new pid, label }.
+3. The store device shows "Log in <label>? Number NN". The user confirms -> POST handoff/confirm { slotId }. Written: slot state "ready" with a new handoff pass { same K, same refs, new pid, label, login start = the confirming store pass's login start }. A pass issued on the authority of a pass never starts later than that pass (contract 1.15), so a stop that comes while a confirm is on its way also ends the pass it issues.
 4. The store device records { pid, label, date } locally before anything else can fail (Keychain / app storage), never on the server.
 5. The other device polls POST handoff/take { slotId, takeSecret, carrier } every 2 s until expiresAt:
    - transient errors (network, 5xx, 429) keep polling;
@@ -56,8 +56,10 @@ The apple or android part runs flow 2 as the other device: startLogin(deviceLabe
 - Every request carries the handoff pass as in flow 3; renewal keeps the kind.
 - signOut (flow 5) refuses the pass at the server and removes it: passKind = none. To buy with this phone's own store the person then signs in natively (flow 1), which is another account (no linking).
 
-## 2c. Answers apply only to the sign-in they belong to (phone parts; contract 1.14, SEC-061)
-- Every answer of the server is applied to the device only while the pass its request carried is still the device's current pass: a renewed or re-issued pass, the removal on pass_*, receipt results, entitlements, credited items, the run's memory of refused purchases (skipped / other_account). Otherwise nothing is written and the call answers pass_changed (a device-side code; the request was answered for a sign-in that is no longer on the device). A sign-out whose answer comes after a sign-in leaves the new sign-in untouched. noteResponse without the sent header does nothing.
+## 2c. Answers apply only to the sign-in they belong to (phone parts; contract 1.14 SEC-061, restated in 1.15)
+- The unit is the sign-in. Each phone part counts its sign-ins in memory: a sign-in, a sign-out, a handoff take and a pass_* removal start a new one. An answer of an earlier sign-in changes nothing on the device and the call answers pass_changed (a device-side code). A sign-out whose answer comes after a sign-in leaves the new sign-in untouched.
+- An answer of the current sign-in is applied in full: receipt words, entitlements, credited items, finishing, the run's memory of refused purchases; purchase() answers the server's word, never pass_changed because another call of the same sign-in renewed the pass meanwhile.
+- No attached contract is lost through two answers of one sign-in: receipts go one call at a time (each carries the pass the previous answer gave), a pass from a receipt answer replaces the current pass, and a pass from a plain renewal (Login-Billing-Pass, noteResponse) is kept only while the pass it was sent with is still current. noteResponse without the sent header does nothing.
 - A sign-in over a kept pass sends it as replaces; on the answer the part removes the kept pass first, then writes K and the purchase mark, then the new pass. An interrupted sign-in leaves no pass. The server refuses the replaced pass id in the same call.
 
 ## 3. Every request (design 4.3)

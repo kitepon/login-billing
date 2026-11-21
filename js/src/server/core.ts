@@ -100,9 +100,12 @@ export function createLoginBilling(config: LoginBillingConfig) {
   const product = (store: Store, productId: unknown) => config.products.find((p) => p.store === store && p.productId === productId);
   const deriveK = (provider: Provider, subject: string) => deriveKWith(kKey, provider, subject);
 
-  function issue(body: Omit<PassBody, "iat" | "ren"> & { iat?: number }): Promise<string> {
-    const t = now();
-    return codec.seal({ ...body, iat: body.iat ?? t, ren: t });
+  /**
+   * iat (login start) is always given: a sign-in gives its own; a pass issued on the authority of a pass gives that pass's,
+   * so it never starts later than its source and dies with it at any later stop (contract 1.15, SEC-058).
+   */
+  function issue(body: Omit<PassBody, "ren">): Promise<string> {
+    return codec.seal({ ...body, ren: now() });
   }
 
   /** Opens the pass and applies refusal, notBefore (stop all others) and lifetime; does not ask any store. */
@@ -295,12 +298,12 @@ export function createLoginBilling(config: LoginBillingConfig) {
     const { refs, credited, receiptResults } = await readReceipts(k, input.receipts, []);
     const { entitlements, kept } = await evaluate(k, refs);
     // Stop all others takes its authority from this sign-in, in this call (SEC-058): every older pass of K is refused, this one starts now.
-    let iat: number | undefined;
+    let iat = now();
     if (input.stopOthers === true) {
-      iat = Math.max(now(), Number((await config.storage.get("notbefore:" + k)) ?? 0));
+      iat = Math.max(iat, Number((await config.storage.get("notbefore:" + k)) ?? 0));
       await config.storage.put("notbefore:" + k, String(iat), lifetimeMs);
     }
-    const pass = await issue({ k, kind: "store", refs: kept, pid: await newPassId(kKey, k), label: cleanLabel(input.deviceLabel), ...(iat !== undefined ? { iat } : {}) });
+    const pass = await issue({ k, kind: "store", refs: kept, pid: await newPassId(kKey, k), label: cleanLabel(input.deviceLabel), iat });
     noteK(k, entitlements);
     return { pass, k, purchaseMark: k, entitlements, credited, receiptResults };
   }
@@ -344,11 +347,11 @@ export function createLoginBilling(config: LoginBillingConfig) {
   }
 
   /** A store pass with a live entitlement (or exempt K). */
-  async function entitledStoreDevice(token: string): Promise<Checked> {
-    await openStore(token);
+  async function entitledStoreDevice(token: string): Promise<Checked & { iat: number }> {
+    const { iat } = await openStore(token);
     const c = await check(token);
     if (!c.entitlements.length) fail("no_entitlement");
-    return c;
+    return { ...c, iat };
   }
 
   async function handoffApprove(token: string, input: { slotId?: string; shortCode?: string }) {
@@ -377,7 +380,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
     const slot = await readSlot(input?.slotId);
     if (!slot || slot.state !== "seen" || slot.seenBy !== c.pid) return fail("slot_gone");
     const pid = await newPassId(kKey, c.k);
-    const pass = await issue({ k: c.k, kind: "handoff", refs: c.refs, pid, label: slot.label });
+    const pass = await issue({ k: c.k, kind: "handoff", refs: c.refs, pid, label: slot.label, iat: c.iat });
     await writeSlot(input.slotId!, { ...slot, state: "ready", pass });
     return { issuedPassId: pid, ...(c.renewedPass ? { renewedPass: c.renewedPass } : {}) };
   }

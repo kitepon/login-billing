@@ -1,6 +1,8 @@
 package dev.kitepon.loginbilling.core
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.DeserializationStrategy
@@ -20,11 +22,17 @@ const val MAX_RECEIPTS_PER_CALL = 20
 
 /**
  * Pass handling shared by both devices: Bearer on every call, renewals kept, a dead pass dropped, sign-out.
- * One rule for every answer (contract 1.14, SEC-061): it is applied only while the pass its request carried is still the
- * current pass, under the pass store's lock (every writer of that store takes it). Otherwise nothing is written.
+ * One rule for every answer (contract 1.15): the unit is the sign-in. An answer of an earlier sign-in changes nothing (pass_changed);
+ * an answer of the current one is applied in full. A plain renewal is kept only while the pass it was sent with is still current.
+ * Everything runs under the pass store's lock (every writer of that store takes it).
  */
 abstract class PassSession internal constructor(protected val wire: WireClient, protected val passStore: PassStore) {
     val pass: String? get() = passStore.get()
+
+    /** Counts this device's sign-ins in memory; raised under the lock by sign-in, sign-out, handoff take and pass_* removal. */
+    protected var signIn = 0L
+
+    private fun dropDead(sent: String) = ifCurrent(sent) { passStore.delete(); signIn++ }
 
     /** Runs [write] only while [sent] is still the current pass; false when another sign-in, sign-out or renewal came in between. */
     protected fun ifCurrent(sent: String, write: () -> Unit): Boolean = synchronized(passStore) {
@@ -33,16 +41,20 @@ abstract class PassSession internal constructor(protected val wire: WireClient, 
         true
     }
 
-    /** [apply] writes what the answer means for the device; it runs with the renewal, only while the pass sent is current, else pass_changed. */
+    /** [apply] writes what the answer means for the device; it runs only while the sign-in the call was made under is current, else pass_changed. */
     protected suspend fun <T> authed(path: String, body: JsonElement, serializer: DeserializationStrategy<T>, apply: (T) -> Unit = {}): T {
-        val sent = passStore.get() ?: throw LoginBillingException("pass_invalid")
+        val (sent, at) = synchronized(passStore) { (passStore.get() ?: throw LoginBillingException("pass_invalid")) to signIn }
         val r = try {
             wire.call(path, body, serializer, sent)
         } catch (e: LoginBillingException) {
-            if (e.code in DEAD_PASS) ifCurrent(sent) { passStore.delete() }
+            if (e.code in DEAD_PASS) dropDead(sent)
             throw e
         }
-        if (!ifCurrent(sent) { r.renewedPass?.let(passStore::set); apply(r.value) }) throw LoginBillingException("pass_changed")
+        synchronized(passStore) {
+            if (signIn != at) throw LoginBillingException("pass_changed")
+            if (passStore.get() == sent) r.renewedPass?.let(passStore::set)
+            apply(r.value)
+        }
         return r.value
     }
 
@@ -50,9 +62,7 @@ abstract class PassSession internal constructor(protected val wire: WireClient, 
     suspend fun authorizedRequest(url: String, method: String = "GET", body: String? = null, contentType: String = "application/json"): WireClient.HttpResult {
         val sent = passStore.get() ?: throw LoginBillingException("pass_invalid")
         val r = wire.request(url, method, body, sent, contentType)
-        ifCurrent(sent) {
-            if (r.status == 401 && errorCodeOf(r.body) in DEAD_PASS) passStore.delete() else r.renewedPass?.let(passStore::set)
-        }
+        if (r.status == 401 && errorCodeOf(r.body) in DEAD_PASS) dropDead(sent) else ifCurrent(sent) { r.renewedPass?.let(passStore::set) }
         return r
     }
 
@@ -65,10 +75,9 @@ abstract class PassSession internal constructor(protected val wire: WireClient, 
      */
     fun noteResponse(url: String, status: Int, header: (String) -> String?, errorCode: String? = null, sent: String? = null) {
         if (!wire.isBaseOrigin(url) || sent == null) return
-        ifCurrent(sent.removePrefix("Bearer ")) {
-            if (errorCode in DEAD_PASS) passStore.delete()
-            else if (status in 200..399) header(RENEWED_PASS_HEADER)?.takeIf { it.isNotEmpty() }?.let(passStore::set)
-        }
+        val pass = sent.removePrefix("Bearer ")
+        if (errorCode in DEAD_PASS) dropDead(pass)
+        else if (status in 200..399) ifCurrent(pass) { header(RENEWED_PASS_HEADER)?.takeIf { it.isNotEmpty() }?.let(passStore::set) }
     }
 
     /** The pass is dropped once the server refused it or said it was already dead; a network failure keeps it so sign-out can be retried. */
@@ -76,7 +85,7 @@ abstract class PassSession internal constructor(protected val wire: WireClient, 
 
     /** [forget] removes the rest of the account with the pass; a sign-in that came in meanwhile is left as it is. */
     protected suspend fun signOutThen(forget: () -> Unit) {
-        val sent = passStore.get()
+        val (sent, at) = synchronized(passStore) { passStore.get() to signIn }
         if (sent != null) {
             try {
                 wire.call("signout", buildJsonObject {}, JsonObject.serializer(), sent)
@@ -85,9 +94,10 @@ abstract class PassSession internal constructor(protected val wire: WireClient, 
             }
         }
         synchronized(passStore) {
-            if (passStore.get() != sent) return
+            if (signIn != at) return
             passStore.delete()
             forget()
+            signIn++
         }
     }
 }
@@ -138,6 +148,8 @@ class StoreDevice(
 
     // Takes a handoff pass into the same pass store; what an earlier sign-in left goes first, so the kind reads right.
     private val receiver = OtherDevice(wire, passStore, pollMs, clock, beforeKeep = ::makeRoomForHandoff)
+    // Receipts go one call at a time: each carries the pass the previous answer gave, so no attached contract is lost (contract 1.15).
+    private val receiptCalls = Mutex()
 
     /** Only signIn writes the account, so a pass without one is a handoff pass. */
     val passKind: PassKind get() = when {
@@ -180,6 +192,7 @@ class StoreDevice(
     private fun makeRoomForHandoff() {
         if (passStore.get() != null) throw LoginBillingException("signed_in")
         forgetAccount()
+        signIn++
     }
 
     private fun forgetAccount() {
@@ -196,7 +209,7 @@ class StoreDevice(
      * it is how a lost or stolen phone is stopped. The pass kept until now goes as replaces and is refused by the server in the same call.
      */
     // shortcut: signin carries at most MAX_RECEIPTS_PER_CALL receipts and the rest are not sent; the next attachReceipts (start/refresh) sends them. Upgrade if a product can own more than 20.
-    suspend fun signIn(provider: String = "google", idToken: String, nonce: String, receipts: List<Receipt> = emptyList(), deviceLabel: String? = null, stopOthers: Boolean = false): SignInResult {
+    suspend fun signIn(provider: String = "google", idToken: String, nonce: String, receipts: List<Receipt> = emptyList(), deviceLabel: String? = null, stopOthers: Boolean = false, onApplied: (SignInResult) -> Unit = {}): SignInResult {
         val sent = receipts.take(MAX_RECEIPTS_PER_CALL)
         val body = buildJsonObject {
             put("provider", provider)
@@ -206,7 +219,7 @@ class StoreDevice(
             deviceLabel?.let { put("deviceLabel", it) }
             signInExtras(stopOthers)
         }
-        return signedIn(wire.call("signin", body, SignInReply.serializer()).value, stopOthers)
+        return signedIn(wire.call("signin", body, SignInReply.serializer()).value, stopOthers, onApplied)
     }
 
     private fun kotlinx.serialization.json.JsonObjectBuilder.signInExtras(stopOthers: Boolean) {
@@ -214,19 +227,21 @@ class StoreDevice(
         passStore.get()?.let { put("replaces", it) }
     }
 
-    private fun signedIn(r: SignInReply, stopOthers: Boolean): SignInResult = synchronized(passStore) {
+    /** [onApplied] runs under the same lock, so what the caller records belongs to this sign-in. */
+    private fun signedIn(r: SignInReply, stopOthers: Boolean, onApplied: (SignInResult) -> Unit): SignInResult = synchronized(passStore) {
         // SEC-061: the kept pass goes first, then the account, then the new pass; an interrupted sign-in leaves no pass.
         passStore.delete()
         // Another account must not inherit the previous one's linked devices; after stopping all others none of them lives.
         if (stopOthers || account.get()?.k != r.k) linked.clear()
         account.set(Account(r.k, r.purchaseMark))
         passStore.set(r.pass)
+        signIn++
         entitlements = r.entitlements
-        SignInResult(r.k, r.purchaseMark, r.entitlements, r.credited, outcomes(r.receiptResults))
+        SignInResult(r.k, r.purchaseMark, r.entitlements, r.credited, outcomes(r.receiptResults)).also(onApplied)
     }
 
     /** Google id-only route (switch, off by default): a serverAuthCode for scope "openid" only; the server exchanges it. */
-    suspend fun signInWithAuthCode(authCode: String, receipts: List<Receipt> = emptyList(), deviceLabel: String? = null, stopOthers: Boolean = false): SignInResult {
+    suspend fun signInWithAuthCode(authCode: String, receipts: List<Receipt> = emptyList(), deviceLabel: String? = null, stopOthers: Boolean = false, onApplied: (SignInResult) -> Unit = {}): SignInResult {
         val body = buildJsonObject {
             put("provider", "google")
             put("authCode", authCode)
@@ -234,26 +249,29 @@ class StoreDevice(
             deviceLabel?.let { put("deviceLabel", it) }
             signInExtras(stopOthers)
         }
-        return signedIn(wire.call("signin", body, SignInReply.serializer()).value, stopOthers)
+        return signedIn(wire.call("signin", body, SignInReply.serializer()).value, stopOthers, onApplied)
     }
 
     /**
      * Sends [receipts] in calls of at most 20; each answer carries a new pass that replaces the stored one. Also with none: the entitlements come back.
      * receiptResults holds one verdict per receipt, in order. A receipt never fails the call.
      */
-    suspend fun attachReceipts(receipts: List<Receipt>): ReceiptResult {
+    // [record] gets each chunk's words under the same guard as the pass, so a caller's memory never holds another sign-in's answer.
+    suspend fun attachReceipts(receipts: List<Receipt>, record: (List<Receipt>, List<ReceiptOutcome>) -> Unit = { _, _ -> }): ReceiptResult = receiptCalls.withLock {
         checkStoreDevice()
         var credited = emptyList<Credited>()
         var results = emptyList<ReceiptOutcome>()
         for (chunk in receipts.chunked(MAX_RECEIPTS_PER_CALL).ifEmpty { listOf(emptyList()) }) {
             val r = authed("receipt", buildJsonObject { put("receipts", receiptsJson(chunk)) }, ReceiptReply.serializer()) {
+                // The receipt answer's pass replaces whatever renewal of this sign-in came in meanwhile: it holds every attached contract.
                 passStore.set(it.pass)
                 entitlements = it.entitlements
+                record(chunk, outcomes(it.receiptResults))
             }
             credited = credited + r.credited
             results = results + outcomes(r.receiptResults)
         }
-        return ReceiptResult(entitlements, credited, results)
+        ReceiptResult(entitlements, credited, results)
     }
 
     /**
@@ -330,6 +348,7 @@ class OtherDevice(
                 synchronized(passStore) {
                     beforeKeep()
                     passStore.set(pass)
+                    signIn++
                 }
                 return
             }

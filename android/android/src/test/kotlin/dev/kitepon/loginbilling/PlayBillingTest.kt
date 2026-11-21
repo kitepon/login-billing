@@ -37,7 +37,7 @@ class PlayBillingTest {
 
     private fun delivery(sent: MutableList<List<Receipt>>, vararg answers: List<ReceiptOutcome>): ReceiptDelivery {
         val queue = answers.toMutableList()
-        return ReceiptDelivery { receipts -> sent += receipts; ReceiptResult(emptyList(), emptyList(), queue.removeAt(0)) }
+        return ReceiptDelivery { receipts, record -> sent += receipts; ReceiptResult(emptyList(), emptyList(), queue.removeAt(0)).also { record(receipts, it.receiptResults) } }
     }
 
     private fun r(token: String) = Receipt("google", productId = "pro", purchaseToken = token)
@@ -85,7 +85,7 @@ class PlayBillingTest {
     }
 
     @Test fun aFailedDeliveryWithNobodyWaitingIsQuietAndWithAWaiterIsReported() = runBlocking {
-        val failing = ReceiptDelivery { throw LoginBillingException("unreachable") }
+        val failing = ReceiptDelivery { _, _ -> throw LoginBillingException("unreachable") }
         onPurchasesUpdated(Update.OK, listOf(PurchaseInfo(listOf("pro"), "X", true)), null, failing)
         val waiter = CompletableDeferred<Map<String, ReceiptOutcome>?>()
         onPurchasesUpdated(Update.OK, listOf(PurchaseInfo(listOf("pro"), "X", true)), waiter, failing)
@@ -121,7 +121,7 @@ class PlayBillingTest {
     }
 
     @Test fun anAnswerForAPassThatIsNoLongerCurrentLeavesTheRunsMemoryAlone() = runBlocking {
-        val stale = ReceiptDelivery { throw LoginBillingException("pass_changed") } // the core refused to apply it (contract 1.14, O1)
+        val stale = ReceiptDelivery { _, _ -> throw LoginBillingException("pass_changed") } // an answer of an earlier sign-in (contract 1.15)
         assertEquals("pass_changed", runCatching { stale.send(listOf(g("pro", "A"))) }.exceptionOrNull()?.message)
         assertEquals(listOf(g("pro", "A")), stale.fresh(listOf(g("pro", "A"))))
         assertEquals(emptyList<String>(), stale.otherAccountProducts())

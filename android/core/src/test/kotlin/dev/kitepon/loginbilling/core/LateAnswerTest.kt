@@ -26,6 +26,17 @@ class LateAnswerTest : ServerTest() {
         }
     }
 
+    /** While the server answers [path], the person signs in again on this phone (a real sign-in of [device], so a new sign-in starts). */
+    private fun signInDuring(path: String, answer: () -> MockResponse) {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+                "/auth/v1/signin" -> reply(200, """{"pass":"PASS-B","k":"22222222-2222-4222-8222-222222222222","purchaseMark":"m2"}""")
+                path -> { runBlocking { device.signIn(idToken = "T", nonce = "N") }; answer() }
+                else -> reply(404, "{}")
+            }
+        }
+    }
+
     private fun signedInAs(pass: String) { account.set(Account(k, k)); passes.set(pass) }
     private fun otherSignIn() { passes.delete(); account.set(Account("22222222-2222-4222-8222-222222222222", "m2")); passes.set("PASS-B") }
 
@@ -50,11 +61,12 @@ class LateAnswerTest : ServerTest() {
 
     @Test fun aLateReceiptAnswerChangesNothingAndSaysPassChanged() = runBlocking {
         signedInAs("PASS-A")
-        val before = device.entitlements
-        answering(reply(200, """{"pass":"PASS-A2","entitlements":[{"productId":"pro","kind":"subscription","store":"google"}],"receiptResults":[{"result":"other_account"}]}""")) { otherSignIn() }
-        assertEquals("pass_changed", failure { device.attachReceipts(listOf(Receipt("google", productId = "pro", purchaseToken = "T"))) }.code)
+        signInDuring("/auth/v1/receipt") { reply(200, """{"pass":"PASS-A2","entitlements":[{"productId":"pro","kind":"subscription","store":"google"}],"receiptResults":[{"result":"other_account"}]}""") }
+        val recorded = mutableListOf<ReceiptOutcome>()
+        assertEquals("pass_changed", failure { device.attachReceipts(listOf(Receipt("google", productId = "pro", purchaseToken = "T"))) { _, o -> recorded += o } }.code)
         assertEquals("PASS-B", passes.get())
-        assertEquals(before, device.entitlements)
+        assertEquals("the sign-in's entitlements, not the late answer's", emptyList<Entitlement>(), device.entitlements)
+        assertEquals("the run's memory is not written (R1)", emptyList<ReceiptOutcome>(), recorded)
     }
 
     @Test fun aLateConfirmDoesNotRecordTheDeviceInTheNextAccountsList() = runBlocking {
@@ -62,7 +74,8 @@ class LateAnswerTest : ServerTest() {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
                 "/auth/v1/handoff/approve" -> reply(200, """{"slotId":"$SLOT","deviceLabel":"PC","checkNumber":"42"}""")
-                else -> { otherSignIn(); reply(200, """{"issuedPassId":"pid-1"}""") }
+                "/auth/v1/signin" -> reply(200, """{"pass":"PASS-B","k":"22222222-2222-4222-8222-222222222222","purchaseMark":"m2"}""")
+                else -> { runBlocking { device.signIn(idToken = "T", nonce = "N") }; reply(200, """{"issuedPassId":"pid-1"}""") }
             }
         }
         assertEquals("pass_changed", failure { device.approve("lbq1:$SLOT") { _, _ -> true } }.code)
@@ -71,7 +84,7 @@ class LateAnswerTest : ServerTest() {
 
     @Test fun aSignOutAnsweredAfterASignInLeavesTheNewSignIn() = runBlocking {
         signedInAs("PASS-A")
-        answering(reply(200, """{"ok":true}""")) { otherSignIn() }
+        signInDuring("/auth/v1/signout") { reply(200, """{"ok":true}""") }
         device.signOut()
         assertEquals("PASS-B", passes.get())
         assertEquals("22222222-2222-4222-8222-222222222222", account.get()?.k)

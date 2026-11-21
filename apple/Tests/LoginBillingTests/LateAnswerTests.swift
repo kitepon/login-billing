@@ -30,33 +30,41 @@ import Testing
         }
     }
 
-    @Test func aLateReceiptAnswerChangesNothingAndSaysPassChanged() async throws {
-        let store = InMemoryPassStore()
+    @Test func aLateReceiptAnswerOfAnEarlierSignInChangesNothingAndSaysPassChanged() async throws {
+        let gate = Gate()
         let stub = serverStub { seen in
             guard seen.path == "receipt" else { return nil }
-            Self.otherSignIn(store)
+            gate.hold()
             return .init(body: receiptJSON(results: resultsJSON(seen, "other_account")))
         }
-        let client = try await signedInClient(stub, store: store)
+        let client = try await signedInClient(stub)
         let finished = Locked<[String]>([])
-        await #expect(throws: LoginBillingError(code: "pass_changed")) { try await client.send([PendingReceipt(receipt: Receipt(transactionId: "7"), productId: "monthly", finish: { finished.append("7") })]) }
-        #expect(await client.pass == "pass-B")
-        #expect(await client.entitlements.map(\.productId) == ["monthly"], "still the sign-in's, not the late answer's")
-        #expect(await client.otherAccountProducts.isEmpty, "the run's memory is not written (O1)")
+        let sending = Task { try await client.send([PendingReceipt(receipt: Receipt(transactionId: "7"), productId: "monthly", finish: { finished.append("7") })]) }
+        await gate.arrival()
+        try await client.signIn(idToken: "id-token", nonce: "n2") // a new sign-in; the server even gives the same pass text back
+        gate.open()
+        await #expect(throws: LoginBillingError(code: "pass_changed")) { try await sending.value }
+        #expect(await client.pass == "pass-1")
+        #expect(await client.entitlements.map(\.productId) == ["monthly"], "the sign-in's, not the late answer's")
+        #expect(await client.otherAccountProducts.isEmpty, "the run's memory is not written")
         #expect(finished.value.isEmpty)
     }
 
     @Test func aSignOutAnsweredAfterASignInLeavesTheNewSignIn() async throws {
-        let store = InMemoryPassStore()
+        let gate = Gate()
         let stub = serverStub { seen in
             guard seen.path == "signout" else { return nil }
-            Self.otherSignIn(store)
+            gate.hold()
             return .init(body: #"{"ok":true}"#)
         }
-        let client = try await signedInClient(stub, store: store)
-        try await client.signOut()
-        #expect(await client.pass == "pass-B")
-        #expect(await client.k == "22222222-2222-4222-8222-222222222222")
+        let client = try await signedInClient(stub)
+        let signingOut = Task { try await client.signOut() }
+        await gate.arrival()
+        try await client.signIn(idToken: "id-token", nonce: "n2")
+        gate.open()
+        try await signingOut.value
+        #expect(await client.pass == "pass-1")
+        #expect(await client.k == testK)
     }
 
     @Test func aSignInOverAKeptPassSendsItAsReplacesAndRemovesItFirst() async throws {
