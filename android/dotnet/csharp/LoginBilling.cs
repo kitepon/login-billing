@@ -117,43 +117,10 @@ public sealed class LoginBilling(Context context, string serverClientId, string 
 
     /// <summary>
     /// For the product's own HttpClient (contract 1.8): sets the pass on requests to the base origin and keeps a renewed or drops a dead one.
-    /// The renewed-pass header is taken out of the response, so product code never sees a pass.
+    /// The renewed-pass header is taken out of the response, so product code never sees a pass. The default inner handler never follows
+    /// a redirect; an <paramref name="inner"/> of your own should not either (AllowAutoRedirect = false): its Authorization header would travel on.
+    /// A response whose final address is not the base origin is never noted, whatever the inner handler did.
     /// </summary>
-    public DelegatingHandler CreateHttpHandler(HttpMessageHandler? inner = null) => new PassHandler(lb, inner ?? new HttpClientHandler());
-
-    private sealed class PassHandler(DotnetLoginBilling lb, HttpMessageHandler inner) : DelegatingHandler(inner)
-    {
-        private const string Renewed = "Login-Billing-Pass";
-
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            var url = request.RequestUri?.AbsoluteUri;
-            var sent = url is null ? null : lb.PassHeader(url);
-            if (sent is not null)
-            {
-                request.Headers.Remove("Authorization");
-                request.Headers.TryAddWithoutValidation("Authorization", sent);
-            }
-            var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
-            if (sent is null) return response;
-            var renewed = response.Headers.TryGetValues(Renewed, out var values) ? values.FirstOrDefault() : null;
-            response.Headers.Remove(Renewed);
-            var status = (int)response.StatusCode;
-            lb.NoteResponse(url!, status, renewed, status >= 400 ? await ErrorCode(response, cancellationToken).ConfigureAwait(false) : null, sent);
-            return response;
-        }
-
-        // The wire error body is {"error": code}; at most 64 KB is read, as the library does.
-        private static async Task<string?> ErrorCode(HttpResponseMessage response, CancellationToken cancellationToken)
-        {
-            if (response.Content.Headers.ContentType?.MediaType != "application/json") return null;
-            try
-            {
-                await response.Content.LoadIntoBufferAsync(64 * 1024, cancellationToken).ConfigureAwait(false);
-                using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
-                return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
-            }
-            catch (Exception ex) when (ex is HttpRequestException or JsonException) { return null; }
-        }
-    }
+    public DelegatingHandler CreateHttpHandler(HttpMessageHandler? inner = null) =>
+        new PassHandler(lb.PassHeader, lb.NoteResponse, inner ?? new HttpClientHandler { AllowAutoRedirect = false });
 }
