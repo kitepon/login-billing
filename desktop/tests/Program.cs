@@ -341,16 +341,21 @@ foreach (var provider in new[] { "google", "apple" })
         _ = new DesktopLoginBilling(api, mem);
         Check(!home.SignedIn && !m1.SignedIn, "1.29: the same origin may make its instance again");
 
+        // 1.30: another origin's record (another process, an earlier build) is no pass: never sent, replaced whole at sign-in, removed at sign-out.
         var other = new MemoryPassStore();
-        var foreign = new StoredPass("PASS-OF-OTHER", "signed", "K", "https://other.example:443"); // as another process's instance left it
+        var foreign = new StoredPass("PASS-OF-OTHER", "signed", "K-OF-OTHER", "https://other.example:443");
         other.Write(foreign);
-        var b = new DesktopLoginBilling(api, other);
-        var opened = false;
-        Check((await Fails(() => Task.FromResult(b.PassHeader(api + "/check")))).Code == "pass_store_unavailable", "1.29: another origin's pass is not given to the own stack");
-        Check((await Fails(() => b.CheckAsync())).Code == "pass_store_unavailable", "1.29: nor sent with a call");
-        Check((await Fails(() => b.SignInWebAsync("google", _ => { opened = true; return Task.CompletedTask; }))).Code == "pass_store_unavailable" && !opened, "1.29: a sign-in over it is refused before anything opens");
-        Check((await Fails(() => b.SignOutAsync())).Code == "pass_store_unavailable", "1.29: a sign-out does not remove it");
-        Check(other.Read() == foreign, "1.29: the record is left as it was");
+        var seen12 = new List<string>();
+        var b = new DesktopLoginBilling(api, other, new Counting(seen12));
+        Check(!b.SignedIn && b.PassKind == PassKind.None && b.PassHeader(api + "/check") is null, "1.30: another origin's record reads as signed out and is not given to the own stack");
+        Check((await Fails(() => b.CheckAsync())).Code == "pass_invalid" && seen12.Count == 0, "1.30: nor sent with a call");
+        await b.SignInWebAsync("google", Browser("person-x"));
+        Check(other.Read() is { Kind: "signed" } r && r.Pass != foreign.Pass && r.K != foreign.K && r.Origin == foreign.Origin!.Replace("https://other.example:443", "http://127.0.0.1:" + new Uri(api).Port), "1.30: a sign-in replaces it whole with its own and its origin");
+        var stale = new MemoryPassStore();
+        stale.Write(foreign);
+        var seenOut = new List<string>();
+        await new DesktopLoginBilling(api, stale, new Counting(seenOut)).SignOutAsync();
+        Check(stale.Read() is null && seenOut.Count == 0, "1.30: a sign-out over it sends nothing and removes it");
 
         var c = new DesktopLoginBilling(api, new MemoryPassStore());
         var cStore = new MemoryPassStore();

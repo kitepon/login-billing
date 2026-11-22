@@ -29,26 +29,45 @@ class InstancesKeptApartTest {
         assertTrue(home.passKind == PassKind.NONE)
     }
 
-    @Test fun aRecordOfAnotherOriginIsNeitherSentNorOverwritten() = runBlocking {
-        val store = MemoryPassStore()
-        val written = "o1 ${originOf(b)} PASS-OF-B"
-        store.set(written) // as another process's instance of origin b left it
-        val device = StoreDevice(wire(a), store, MemoryLinkedDevicesStore())
-        assertEquals("pass_store_unavailable", failure { device.passHeader(a.url("/api/x").toString()) }.code)
-        assertEquals("pass_store_unavailable", failure { device.check() }.code)
-        assertEquals("pass_store_unavailable", failure { device.signIn("google", "ID-TOKEN", "NONCE") }.code)
-        assertEquals("pass_store_unavailable", failure { device.signOut() }.code)
+    // 1.30: another origin's record (another process, an earlier build of the app) is no pass to this instance, never sent, replaced whole at sign-in.
+    @Test fun aRecordOfAnotherOriginIsNoPassIsNeverSentAndIsReplacedWholeAtSignIn() = runBlocking {
+        val store = MemoryPassStore().apply { set("o1 ${originOf(b)} PASS-OF-B") }
+        val account = MemoryAccountStore().apply { set(Account("22222222-2222-4222-8222-222222222222", "MARK-OF-B", "signed", originOf(b))) }
+        val linked = MemoryLinkedDevicesStore().apply { add(LinkedDevice("pid-b", "B's PC", "2026-11-22T00:00:00Z")) }
+        val device = StoreDevice(wire(a), store, linked, account = account)
+        assertNull(device.pass)
+        assertEquals(PassKind.NONE, device.passKind)
+        assertNull(device.passHeader(a.url("/api/x").toString()))
+        assertEquals("pass_invalid", failure { device.check() }.code)
+        assertEquals("pass_invalid", failure { device.requirePurchaseMark() }.code)
         assertEquals(0, a.requestCount)
-        assertEquals(written, store.get())
+        a.enqueue(reply(200, """{"pass":"PASS-A","k":"$k","purchaseMark":"$k","entitlements":[],"credited":[],"receiptResults":[]}"""))
+        device.signIn("google", "ID-TOKEN", "NONCE")
+        val sent = a.takeRequest().json()
+        assertEquals("nothing of b's record goes out", null, sent["replaces"])
+        assertEquals("o1 ${originOf(a)} PASS-A", store.get())
+        assertEquals(Account(k, k, null, originOf(a)), account.get())
+        assertEquals("nothing of b's left under it", emptyList<LinkedDevice>(), linked.list())
+    }
+
+    // 1.30: a sign-out over another origin's record has nothing to end at this server; the stale record is removed, nothing is sent.
+    @Test fun aSignOutOverAnotherOriginsRecordSendsNothingAndRemovesIt() = runBlocking {
+        val store = MemoryPassStore().apply { set("o1 ${originOf(b)} PASS-OF-B") }
+        val account = MemoryAccountStore().apply { set(Account(k, k, origin = originOf(b))) }
+        val device = StoreDevice(wire(a), store, MemoryLinkedDevicesStore(), account = account)
+        device.signOut()
+        assertEquals(0, a.requestCount)
+        assertNull(store.get())
+        assertNull(account.get())
     }
 
     @Test fun anAccountRecordOfAnotherOriginIsNotUsed() = runBlocking {
         val passes = MemoryPassStore().apply { set("o1 ${originOf(a)} PASS-A") }
         val account = MemoryAccountStore().apply { set(Account(k, k, origin = originOf(b))) }
         val device = StoreDevice(wire(a), passes, MemoryLinkedDevicesStore(), account = account)
-        assertEquals("pass_store_unavailable", failure { device.requirePurchaseMark() }.code)
+        assertEquals(PassKind.HANDOFF, device.passKind)
+        assertEquals("not_store_device", failure { device.requirePurchaseMark() }.code)
         assertEquals(0, a.requestCount)
-        assertEquals(originOf(b), account.get()!!.origin)
     }
 
     @Test fun aRecordFromBefore0186IsReadAsBeforeAndGetsTheOriginAtItsNextWrite() = runBlocking {

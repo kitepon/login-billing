@@ -102,29 +102,15 @@ public sealed class FilePassStore(string path) : IPassStore
 }
 
 /// <summary>
-/// Contract 1.29: an instance uses a kept record only when its origin is the instance's own. Another origin's record is neither sent nor
-/// overwritten nor removed: pass_store_unavailable (detail other_origin). A record from before 0.18.6 has no origin: it is read as before
-/// and gets the origin at its next write. An unreadable record may still be replaced as contract 1.22 says.
+/// Contracts 1.29 and 1.30: a kept record carries the origin of the instance that wrote it. Another origin's record is never sent: to this
+/// instance it is no pass (1.30); its next sign-in replaces it whole with its own and its origin, and a sign-out removes it without a server
+/// call. A record from before 0.18.6 has no origin: it is read as before and gets the origin at its next write.
 /// </summary>
 internal sealed class OriginStore(IPassStore inner, string origin) : IPassStore
 {
-    internal const string OtherOrigin = "other_origin";
-
-    public StoredPass? Read()
-    {
-        var p = inner.Read();
-        if (p?.Origin is { } o && o != origin) throw new LoginBillingException("pass_store_unavailable", 0, OtherOrigin);
-        return p;
-    }
-
-    public void Write(StoredPass pass) { OwnOrUnreadable(); inner.Write(pass with { Origin = origin }); }
-    public void Delete() { OwnOrUnreadable(); inner.Delete(); }
-
-    private void OwnOrUnreadable()
-    {
-        try { Read(); }
-        catch (LoginBillingException e) when (e.Detail != OtherOrigin) { }
-    }
+    public StoredPass? Read() => inner.Read() is { } p && (p.Origin is null || p.Origin == origin) ? p : null;
+    public void Write(StoredPass pass) => inner.Write(pass with { Origin = origin });
+    public void Delete() => inner.Delete();
 }
 
 /// <summary>

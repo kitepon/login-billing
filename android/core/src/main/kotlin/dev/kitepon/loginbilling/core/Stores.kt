@@ -110,9 +110,9 @@ class FileLinkedDevicesStore(private val files: LibraryFiles) : LinkedDevicesSto
 }
 
 /**
- * Contract 1.29: what an instance keeps carries its base origin, and an instance uses only a record of its own origin. A record of another
- * origin is neither sent nor overwritten: reading it for a call answers pass_store_unavailable (detail other_origin). A record from before
- * 0.18.6 has no origin: it is read as before and gets the origin at its next write. The pass is kept as "o1 <origin> <pass>".
+ * Contract 1.29 and 1.30: what an instance keeps carries its base origin ("o1 <origin> <pass>"). A record of another origin is never sent:
+ * to this instance it is no pass (1.30), its next sign-in replaces it whole with its own, and a sign-out removes it without a server call.
+ * A record from before 0.18.6 has no origin: it is read as before and gets the origin at its next write.
  */
 internal class OriginPassStore private constructor(val inner: PassStore, val origin: String) : PassStore {
     override fun get(): String? {
@@ -121,17 +121,11 @@ internal class OriginPassStore private constructor(val inner: PassStore, val ori
         val rest = raw.substring(PREFIX.length)
         val at = rest.indexOf(' ')
         if (at < 0) throw LoginBillingException("pass_store_unavailable")
-        if (rest.substring(0, at) != origin) throw otherOrigin()
-        return rest.substring(at + 1)
+        return if (rest.substring(0, at) == origin) rest.substring(at + 1) else null
     }
 
-    override fun set(pass: String) { ownOrUnreadable(); inner.set("$PREFIX$origin $pass") }
-    override fun delete() { ownOrUnreadable(); inner.delete() }
-
-    // An unreadable record may still be replaced or removed as before; only another origin's record is left alone.
-    private fun ownOrUnreadable() {
-        try { get() } catch (e: LoginBillingException) { if (e.detail == OTHER_ORIGIN) throw e }
-    }
+    override fun set(pass: String) = inner.set("$PREFIX$origin $pass")
+    override fun delete() = inner.delete()
 
     companion object {
         private const val PREFIX = "o1 "
@@ -140,18 +134,16 @@ internal class OriginPassStore private constructor(val inner: PassStore, val ori
     }
 }
 
+/** Contract 1.29 and 1.30: K, the purchase mark and the kind carry the origin too; another origin's account is none to this instance. */
 internal class OriginAccountStore private constructor(private val inner: AccountStore, private val origin: String) : AccountStore {
-    override fun get(): Account? = inner.get()?.also { if (it.origin != null && it.origin != origin) throw otherOrigin() }
-    override fun set(account: Account) { get(); inner.set(account.copy(origin = origin)) }
-    override fun delete() { get(); inner.delete() }
+    override fun get(): Account? = inner.get()?.takeIf { it.origin == null || it.origin == origin }
+    override fun set(account: Account) = inner.set(account.copy(origin = origin))
+    override fun delete() = inner.delete()
 
     companion object {
         fun of(store: AccountStore, origin: String): AccountStore = if (store is OriginAccountStore && store.origin == origin) store else OriginAccountStore(store, origin)
     }
 }
-
-internal const val OTHER_ORIGIN = "other_origin"
-private fun otherOrigin() = LoginBillingException("pass_store_unavailable", detail = OTHER_ORIGIN)
 
 /**
  * Contract 1.29: in one process, an instance on a store that a live instance of another origin uses is refused when it is made (store_in_use,
