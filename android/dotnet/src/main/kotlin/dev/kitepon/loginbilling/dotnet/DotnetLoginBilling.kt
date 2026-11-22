@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import com.android.billingclient.api.ProductDetails
 import dev.kitepon.loginbilling.AndroidLoginBilling
+import dev.kitepon.loginbilling.DEFAULT_STORAGE
 import dev.kitepon.loginbilling.core.LoginBillingException
 import dev.kitepon.loginbilling.core.RENEWED_PASS_HEADER
 import kotlinx.coroutines.CoroutineScope
@@ -26,11 +27,12 @@ import kotlinx.coroutines.CompletableDeferred
  * The android part for a .NET Android app (Mint's ruling on t14e): every call answers through [Callback] on the main thread.
  * Translation only: each function calls [AndroidLoginBilling] and turns its answer into JSON. The pass, k, purchase mark and
  * purchase tokens never come out, except the Authorization value of [passHeader] for the product's own HTTP stack (contract 1.8).
- * One instance per app. [webReturn]: contract 1.20, the web sign-in's return address (see AndroidLoginBilling); null when not used.
+ * One instance per deployment (contract 1.24). [webReturn]: contract 1.20, the web sign-in's return address (see AndroidLoginBilling); null when
+ * not used. [storageName]: contract 1.24, the instance's storage name (see AndroidLoginBilling); null for the default.
  * shortcut: no cancellation from .NET, a started call always answers; add a cancel handle if a product needs one.
  */
-class DotnetLoginBilling(context: Context, serverClientId: String, baseUrl: String, webReturn: String?) {
-    private val lb = AndroidLoginBilling(context, serverClientId, baseUrl, webReturn = webReturn)
+class DotnetLoginBilling(context: Context, serverClientId: String, baseUrl: String, webReturn: String?, storageName: String?) {
+    private val lb = AndroidLoginBilling(context, serverClientId, baseUrl, webReturn = webReturn, storageName = storageName ?: DEFAULT_STORAGE)
     private val bridge = Bridge(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
     private val products = ConcurrentHashMap<String, ProductDetails>()
 

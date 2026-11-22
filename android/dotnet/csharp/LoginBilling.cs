@@ -80,13 +80,14 @@ public sealed class LoginBillingException(string code, int status, int? reason =
 internal sealed partial class Wire : JsonSerializerContext;
 
 /// <summary>
-/// The library's android part for a .NET Android app. One instance per app; every rule runs in the Kotlin part, this only translates.
+/// The library's android part for a .NET Android app. One instance per deployment (contract 1.24); every rule runs in the Kotlin part, this only translates.
 /// Answers arrive on the main thread. Call <see cref="StartAsync"/> at launch and on foreground.
 /// </summary>
 /// <param name="webReturn">Contract 1.20, web sign-in with Apple: the verified https App Link or the Auth Tab scheme the operator lists; null when not used.</param>
-public sealed class LoginBilling(Context context, string serverClientId, string baseUrl, string? webReturn = null)
+/// <param name="storageName">Contract 1.24: this instance's storage name ([a-z0-9_]{1,40}), one per deployment; null keeps the place of every earlier version.</param>
+public sealed class LoginBilling(Context context, string serverClientId, string baseUrl, string? webReturn = null, string? storageName = null)
 {
-    private readonly DotnetLoginBilling lb = new(context.ApplicationContext ?? context, serverClientId, baseUrl, webReturn);
+    private readonly DotnetLoginBilling lb = new(context.ApplicationContext ?? context, serverClientId, baseUrl, webReturn, storageName);
 
     private sealed class Pending : Java.Lang.Object, ICallback
     {

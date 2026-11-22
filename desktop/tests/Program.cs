@@ -304,6 +304,28 @@ foreach (var provider in new[] { "google", "apple" })
     }
 }
 
+// 11. Contract 1.24: two instances (home and foreign) with their own base origins (127.0.0.1 and localhost, the same test server) and their own pass files.
+// Start state: a temp folder that does not exist; each instance gets its own FilePassStore path in it.
+{
+    var top = Path.Combine(Path.GetTempPath(), "lb-two-" + Guid.NewGuid().ToString("N"));
+    var foreignApi = api.Replace("127.0.0.1", "localhost");
+    try
+    {
+        var homePath = Path.Combine(top, "home", "pass");
+        var foreignPath = Path.Combine(top, "approval-box", "pass");
+        var home = new DesktopLoginBilling(api, new FilePassStore(homePath));
+        var foreign = new DesktopLoginBilling(foreignApi, new FilePassStore(foreignPath));
+        await home.SignInWebAsync("google", Browser("person-h"));
+        var homeBytes = File.ReadAllBytes(homePath);
+        await foreign.SignInWebAsync("apple", Browser("person-f"));
+        Check(foreign.PassKind == PassKind.Signed && File.Exists(foreignPath) && File.ReadAllBytes(homePath).SequenceEqual(homeBytes), "two instances: a sign-in of one leaves the other's pass file as it was");
+        Check(home.PassHeader(foreignApi + "/check") is null && foreign.PassHeader(api + "/check") is null && foreign.PassHeader(foreignApi + "/check") is not null, "two instances: each pass goes only to its own base origin");
+        await foreign.SignOutAsync();
+        Check(!foreign.SignedIn && File.ReadAllBytes(homePath).SequenceEqual(homeBytes) && (await home.CheckAsync()).Kind == PassKind.Signed, "two instances: a sign-out of one leaves the other signed in");
+    }
+    finally { if (Directory.Exists(top)) Directory.Delete(top, true); }
+}
+
 Console.WriteLine("desktop checks: all passed");
 return 0;
 

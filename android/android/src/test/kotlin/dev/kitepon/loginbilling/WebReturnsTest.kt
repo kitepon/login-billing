@@ -19,6 +19,17 @@ class WebReturnsTest {
         assertEquals(mapOf("result" to "R-1", "state" to "s"), r.await(1000))
     }
 
+    // Contract 1.24: two instances in one Activity, each with its own return address; a verified link's intent completes only its own.
+    @Test fun twoInstancesEachTakeOnlyTheirOwnReturn() = runBlocking {
+        val home = AuthTabReturn(link)
+        val foreign = AuthTabReturn("https://app.example/lb/ab-return")
+        val intent = "https://app.example/lb/ab-return?result=F"
+        assertFalse(home.complete(intent))
+        assertTrue(foreign.complete(intent))
+        assertEquals(mapOf("result" to "F"), foreign.await(1000))
+        assertNull(home.await(50))
+    }
+
     @Test fun aCancelIsSigninCancelledAndNothingIsNull() = runBlocking {
         val r = AuthTabReturn("dev.example.app:/lb")
         assertTrue(r.complete(null))
