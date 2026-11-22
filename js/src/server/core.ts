@@ -95,6 +95,8 @@ const MAX_TAKE_TRIES = 5;
 const MAX_CODE_MISSES = 5;
 const MAX_RECEIPTS = 20;
 const NONCE_MS = 5 * 60_000;
+/** 1.33: a pass and a ticket end this long before the refusal records they may have missed. */
+const HOUR_MS = 3_600_000;
 
 const cleanLabel = (v: unknown) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 64) : "");
 export const normalizeShortCode = (v: string) => v.toUpperCase().replace(/[\s-]/g, "").replace(/[IL]/g, "1").replace(/O/g, "0");
@@ -152,6 +154,8 @@ export function createLoginBilling(config: LoginBillingConfig) {
   const resultMs = (config.resultCodeSeconds ?? 60) * 1000;
   const proofMs = (config.proofCodeSeconds ?? 60) * 1000;
   const ticketMs = (config.ticketDays ?? 14) * 86_400_000;
+  // 1.33: a ticket never outlives a pass, so never the refusal records (a configuration mistake, seen at the first start).
+  if (ticketMs > lifetimeMs) throw new Error("ticketDays must not exceed passLifetimeDays");
   const oldHandoff = config.oldHandoff !== "off";
   const tickets = new TicketCodec(config.passKeys);
   const exchange = web ? new CodeExchange(web, fetchFn, now) : undefined;
@@ -189,9 +193,11 @@ export function createLoginBilling(config: LoginBillingConfig) {
   /**
    * iat (login start) is always given: a sign-in gives its own; a pass issued on the authority of a pass gives that pass's,
    * so it never starts later than its source and dies with it at any later stop (contract 1.15, SEC-058).
+   * ren (1.33): the time the issuing call took before it read the refusal records (a sign-in: its login start), never the moment
+   * of issuing, so a record written while the call ran outlives the pass.
    */
-  function issue(body: Omit<PassBody, "ren">): Promise<string> {
-    return codec.seal({ ...body, ren: now() });
+  function issue(body: Omit<PassBody, "ren">, ren: number): Promise<string> {
+    return codec.seal({ ...body, ren });
   }
 
   /** Opens the pass and applies refusal, notBefore (stop all others) and lifetime; does not ask any store. */
@@ -200,7 +206,8 @@ export function createLoginBilling(config: LoginBillingConfig) {
     if (await config.storage.get("refused:" + body.pid)) fail("pass_refused");
     const notBefore = await config.storage.get("notbefore:" + body.k);
     if (notBefore && body.iat < Number(notBefore)) fail("pass_refused");
-    if (now() - body.ren > lifetimeMs) fail("pass_expired");
+    // 1.33: an hour before the records it may have missed would go (clocks between places, a storage's coarse expiry).
+    if (now() - body.ren > lifetimeMs - HOUR_MS) fail("pass_expired");
     return body;
   }
 
@@ -241,11 +248,12 @@ export function createLoginBilling(config: LoginBillingConfig) {
   }
 
   async function check(token: string): Promise<Checked> {
+    const t0 = now();
     const body = await openValid(token);
     const { entitlements, kept } = await evaluate(body.k, body.refs);
     noteK(body.k, entitlements);
     const changed = kept.length !== body.refs.length;
-    const renewedPass = changed || now() - body.ren > renewMs ? await issue({ k: body.k, kind: body.kind, refs: kept, pid: body.pid, label: body.label, iat: body.iat }) : undefined;
+    const renewedPass = changed || now() - body.ren > renewMs ? await issue({ k: body.k, kind: body.kind, refs: kept, pid: body.pid, label: body.label, iat: body.iat }, t0) : undefined;
     return { k: body.k, kind: body.kind, passId: body.pid, pid: body.pid, label: body.label, refs: kept, entitlements, ...(renewedPass ? { renewedPass } : {}) };
   }
 
@@ -472,7 +480,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
     await refuseReplaced(input.replaces);
     const { entitlements } = await evaluate(rec.k, []);
     const { pid, iat } = await newLogin(rec.k, rec.so === true);
-    const pass = await issue({ k: rec.k, kind: "signed", refs: [], pid, label: "", iat });
+    const pass = await issue({ k: rec.k, kind: "signed", refs: [], pid, label: "", iat }, iat);
     noteK(rec.k, entitlements);
     return { pass, k: rec.k, entitlements };
   }
@@ -496,13 +504,15 @@ export function createLoginBilling(config: LoginBillingConfig) {
     } catch { return false; }
   }
 
-  type Proof = { k: string; pid: string; ent: Entitlement[]; refs: Ref[]; iat: number; aud: string; n: string; tf?: string };
+  /** t (1.33): the proof's start, taken before it read the refusal records; the ticket counts from it. */
+  type Proof = { k: string; pid: string; ent: Entitlement[]; refs: Ref[]; iat: number; aud: string; n: string; tf?: string; t?: number };
 
   /**
    * 1.20 proof to a user's own server, step 1: keeps what check answers for this pass now, with the audience the app is connecting to.
    * A handoff pass never proved its account, so it may not prove one to a server (Mint's ruling).
    */
   async function proveStart(token: string, input: { audience?: unknown; nonce?: unknown; ticketFor?: unknown }) {
+    const t0 = now();
     const body = await openValid(token);
     if (body.kind === "handoff") return fail("not_store_device");
     if (!exactOrigin(input?.audience)) return fail("bad_request");
@@ -510,7 +520,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
     if (input.ticketFor !== undefined && (typeof input.ticketFor !== "string" || utf8(input.ticketFor).length > 64)) return fail("bad_request");
     const c = await check(token);
     const code = b64u(randomBytes(16));
-    const proof: Proof = { k: c.k, pid: c.pid, ent: c.entitlements, refs: c.refs, iat: body.iat, aud: input.audience, n: input.nonce, ...(typeof input.ticketFor === "string" ? { tf: input.ticketFor } : {}) };
+    const proof: Proof = { k: c.k, pid: c.pid, ent: c.entitlements, refs: c.refs, iat: body.iat, aud: input.audience, n: input.nonce, t: t0, ...(typeof input.ticketFor === "string" ? { tf: input.ticketFor } : {}) };
     await config.storage.put("proof:" + code, JSON.stringify(proof), proofMs);
     return { code, ...(c.renewedPass ? { renewedPass: c.renewedPass } : {}) };
   }
@@ -521,7 +531,8 @@ export function createLoginBilling(config: LoginBillingConfig) {
     const raw = await config.storage.take("proof:" + input.code);
     const p = raw ? (JSON.parse(raw) as Proof) : undefined;
     if (!p || p.aud !== input.audience || p.n !== input.nonce) return fail("proof_gone");
-    const ticket = p.tf !== undefined ? await tickets.seal({ k: p.k, pid: p.pid, iat: p.iat, refs: p.refs, value: p.tf, t: now() }) : undefined;
+    // A proof written before 1.33 has no t: the earliest its start can have been.
+    const ticket = p.tf !== undefined ? await tickets.seal({ k: p.k, pid: p.pid, iat: p.iat, refs: p.refs, value: p.tf, t: p.t ?? now() - proofMs }) : undefined;
     return { k: p.k, passId: p.pid, entitlements: p.ent, ...(ticket ? { ticket } : {}) };
   }
 
@@ -530,7 +541,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
     const t = await tickets.open(input?.ticket as string);
     if (await config.storage.get("refused:" + t.pid)) return fail("ticket_ended");
     const notBefore = await config.storage.get("notbefore:" + t.k);
-    if ((notBefore && t.iat < Number(notBefore)) || now() - t.t > ticketMs) return fail("ticket_ended");
+    if ((notBefore && t.iat < Number(notBefore)) || now() - t.t > ticketMs - HOUR_MS) return fail("ticket_ended");
     const { entitlements } = await evaluate(t.k, t.refs);
     return { entitlements, value: t.value };
   }
@@ -545,16 +556,17 @@ export function createLoginBilling(config: LoginBillingConfig) {
     const { refs, credited, receiptResults } = await readReceipts(k, input.receipts, []);
     const { entitlements, kept } = await evaluate(k, refs);
     const { pid, iat } = await newLogin(k, input.stopOthers === true);
-    const pass = await issue({ k, kind: "store", refs: kept, pid, label: cleanLabel(input.deviceLabel), iat });
+    const pass = await issue({ k, kind: "store", refs: kept, pid, label: cleanLabel(input.deviceLabel), iat }, iat);
     noteK(k, entitlements);
     return { pass, k, purchaseMark: k, entitlements, credited, receiptResults };
   }
 
   async function attachReceipt(token: string, receipts: Receipt[]) {
+    const t0 = now();
     const body = await openStore(token);
     const { refs, credited, receiptResults } = await readReceipts(body.k, receipts, body.refs);
     const { entitlements, kept } = await evaluate(body.k, refs);
-    const pass = await issue({ k: body.k, kind: body.kind, refs: kept, pid: body.pid, label: body.label, iat: body.iat });
+    const pass = await issue({ k: body.k, kind: body.kind, refs: kept, pid: body.pid, label: body.label, iat: body.iat }, t0);
     noteK(body.k, entitlements);
     return { pass, entitlements, credited, receiptResults };
   }
@@ -647,6 +659,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
 
   async function handoffConfirm(token: string, input: { slotId?: string; payload?: string; tag?: string }) {
     const ap = bound(input);
+    const t0 = now();
     const c = await entitledStoreDevice(token);
     const slot = await readSlot(input?.slotId);
     // The account rule again at confirm (1.20), before anything else is said about the slot.
@@ -658,7 +671,8 @@ export function createLoginBilling(config: LoginBillingConfig) {
       return { issuedPassId: slot.spid!, ...(c.renewedPass ? { renewedPass: c.renewedPass } : {}) };
     }
     const pid = await newPassId(kKey, c.k);
-    const pass = await issue({ k: c.k, kind: "handoff", refs: c.refs, pid, label: slot.label, iat: c.iat });
+    // The slot's take reads no records: the pass counts from this confirm (1.33).
+    const pass = await issue({ k: c.k, kind: "handoff", refs: c.refs, pid, label: slot.label, iat: c.iat }, t0);
     await writeSlot(input.slotId!, { ...slot, state: "ready", pass, ...(ap ? { ap } : {}) });
     return { issuedPassId: pid, ...(c.renewedPass ? { renewedPass: c.renewedPass } : {}) };
   }
@@ -669,6 +683,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
    * accept true on a slot never answered as held is refused. Bearer takes and unchecked slots ignore accept.
    */
   async function handoffTake(input: { slotId?: string; takeSecret?: string; carrier?: string; accept?: boolean }, token?: string): Promise<{ status: "pending" } | { status: "dropped" } | ({ status: "ready"; pass?: string } & Partial<Bound>)> {
+    const t0 = now();
     const slot = await readSlot(input?.slotId);
     if (!slot || typeof input.takeSecret !== "string") return fail("slot_gone");
     // 1.20: only the starter's own pass takes its slot.
@@ -696,7 +711,8 @@ export function createLoginBilling(config: LoginBillingConfig) {
       const mine = starter.refs;
       const refs = [...mine, ...ready.refs.filter((r) => !mine.some((m) => m.store === r.store && m.id === r.id))];
       // The same login, now with the phone's contracts: same pass id, login start and label (1.20).
-      const pass = await issue({ k: starter.k, kind: "signed", refs, pid: starter.pid, label: starter.label, iat: starter.iat });
+      // This take read the starter's records itself (openValid above), after t0 (1.33).
+      const pass = await issue({ k: starter.k, kind: "signed", refs, pid: starter.pid, label: starter.label, iat: starter.iat }, t0);
       return { status: "ready", pass, ...(ready.ap ?? {}) };
     }
     if (slot.sp && input.carrier === "cookie") {

@@ -577,12 +577,12 @@ test("1.32 endAllLogins: from a store, a signed and a handoff pass, every login 
     await lb.handoffConfirm(phone.pass, { slotId: s.slotId });
     const handoff = ((await lb.handoffTake({ slotId: s.slotId, takeSecret: s.takeSecret })) as { pass: string }).pass;
     const other = await paidPhone(lb, "other-subject");
-    // An open slot confirmed before the call and taken after it.
+    // A renewal and a receipt answer issued before the call.
+    clock += 25 * 3_600_000;
+    // An open slot confirmed before the call and taken after it, inside the slot's 5 minutes.
     const late = await lb.handoffStart({ deviceLabel: "late" });
     await lb.handoffApprove(phone.pass, { slotId: late.slotId });
     await lb.handoffConfirm(phone.pass, { slotId: late.slotId });
-    // A renewal and a receipt answer issued before the call.
-    clock += 25 * 3_600_000;
     const renewed = (await lb.check(phone2.pass)).renewedPass!;
     assert.ok(renewed);
     const receiptPass = (await lb.attachReceipt(phone.pass, [{ store: "apple", transactionId: "1001" }])).pass;
@@ -598,9 +598,9 @@ test("1.32 endAllLogins: from a store, a signed and a handoff pass, every login 
     const added = [...keysOf(storage)].filter((key) => !before.has(key));
     assert.deepEqual(added, ["notbefore:" + phone.k], from + ": nothing new but the notBefore record");
     assert.deepEqual(events, [{ k: phone.k, all: true }], from + ": onPassEnded once");
-    // The approver's login is ended, so the slot gives nothing.
-    await assert.rejects(lb.handoffTake({ slotId: late.slotId, takeSecret: late.takeSecret }), code("slot_gone"), from + ": a slot confirmed before the call");
-    for (const [name, pass] of [["store", phone.pass], ["second store", phone2.pass], ["signed", pc.pass], ["handoff", handoff], ["renewed", renewed], ["receipt answer", receiptPass]] as const) {
+    // The slot still gives its pass; it carries the approver's login start, so it is refused at its first use.
+    const taken = ((await lb.handoffTake({ slotId: late.slotId, takeSecret: late.takeSecret })) as { pass: string }).pass;
+    for (const [name, pass] of [["store", phone.pass], ["second store", phone2.pass], ["signed", pc.pass], ["handoff", handoff], ["renewed", renewed], ["receipt answer", receiptPass], ["taken after the call", taken]] as const) {
       await assert.rejects(lb.check(pass), code("pass_refused"), from + ": " + name);
     }
     await assert.rejects(lb.ticketCheck({ ticket }), code("ticket_ended"), from + ": the ticket");
