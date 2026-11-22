@@ -1,6 +1,8 @@
 package dev.kitepon.loginbilling.core
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -26,5 +28,31 @@ class TestSeamTest : ServerTest() {
         assertEquals("PASS-DEV", passes.get())
         assertEquals(k, account.get()!!.k)
         assertEquals(PassKind.STORE, device.passKind)
+    }
+
+    // 1.25 as amended (t7h): a fake-store token sent through the normal receipt path; the answer's pass (with the contract) is kept.
+    @Test fun aTestReceiptAfterTheTestSignInKeepsThePassWithTheContract() = runBlocking {
+        val passes = MemoryPassStore()
+        val device = StoreDevice(wire, passes, MemoryLinkedDevicesStore(), account = MemoryAccountStore())
+        server.enqueue(reply(200, """{"nonce":"SERVER-NONCE","expiresAt":"2026-11-22T00:05:00Z"}"""))
+        server.enqueue(reply(200, """{"pass":"PASS-DEV","k":"$k","purchaseMark":"$k","entitlements":[],"credited":[],"receiptResults":[]}"""))
+        device.signInForTesting("google", { "DEV-ID-TOKEN" })
+        server.takeRequest(); server.takeRequest()
+        server.enqueue(reply(200, """{"pass":"PASS-WITH-CONTRACT","entitlements":[{"productId":"monthly","kind":"subscription","store":"google","expiresAt":"2026-12-22T00:00:00Z"}],"credited":[],"receiptResults":[{"result":"attached"}]}"""))
+        val r = device.attachReceipts(listOf(Receipt("google", productId = "monthly", purchaseToken = "DEV-TOKEN")))
+        val sent = server.takeRequest()
+        assertEquals("/auth/v1/receipt", sent.url.encodedPath)
+        assertEquals("Bearer PASS-DEV", sent.headers["Authorization"])
+        assertEquals("DEV-TOKEN", sent.json()["receipts"]!!.jsonArray[0].jsonObject["purchaseToken"]!!.jsonPrimitive.content)
+        assertEquals(listOf(ReceiptOutcome.ATTACHED), r.receiptResults)
+        assertEquals("PASS-WITH-CONTRACT", passes.get())
+        assertEquals(listOf("monthly"), device.entitlements.map { it.productId })
+    }
+
+    @Test fun aSignedPassStillRefusesATestReceiptBeforeAnyRequest() = runBlocking {
+        val passes = MemoryPassStore().apply { set("PASS-SIGNED") }
+        val device = StoreDevice(wire, passes, MemoryLinkedDevicesStore(), account = MemoryAccountStore().apply { set(Account(k, k, "signed")) })
+        assertEquals("not_store_device", failure { device.attachReceipts(listOf(Receipt("google", productId = "monthly", purchaseToken = "DEV-TOKEN"))) }.code)
+        assertEquals(0, server.requestCount)
     }
 }
