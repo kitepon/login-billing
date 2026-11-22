@@ -62,7 +62,7 @@ import Testing
         await gate.arrival()
         try await client.signIn(idToken: "id-token", nonce: "n2")
         gate.open()
-        try await signingOut.value
+        _ = try await signingOut.value
         #expect(await client.pass == "pass-1")
         #expect(await client.k == testK)
     }

@@ -302,15 +302,4 @@ class StoreDeviceTest : ServerTest() {
         device.signOut()
         assertNull(passes.kept())
     }
-
-    @Test fun signOutFailureKeepsThePassForARetry() = runBlocking {
-        storePass()
-        server.enqueue(reply(500, """{"error":"internal"}"""))
-        account.set(Account("k", "m"))
-        linked.add(LinkedDevice("p1", "PC", "t"))
-        failure { device.signOut() }
-        assertEquals("PASS1", passes.kept())
-        assertEquals(Account("k", "m"), account.get())
-        assertEquals(1, linked.list().size)
-    }
 }

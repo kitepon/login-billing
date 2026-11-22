@@ -157,27 +157,44 @@ abstract class PassSession internal constructor(protected val wire: WireClient, 
         return CheckAnswer(r.k, kindOf(r.kind), r.passId, r.entitlements)
     }
 
-    /** The pass is dropped once the server refused it or said it was already dead; a network failure keeps it so sign-out can be retried. */
-    open suspend fun signOut() = signOutThen {}
+    /** Contract 1.31: the operator is asked once and the pass leaves the device whatever the answer; only a record that cannot be removed throws (pass_store_unavailable). */
+    open suspend fun signOut(): SignOutResult = signOutThen {}
 
-    /** [forget] removes the rest of the account with the pass; a sign-in that came in meanwhile is left as it is. */
-    protected suspend fun signOutThen(forget: () -> Unit) {
-        val (sent, at) = synchronized(passStore) { passStore.get() to signIn }
-        if (sent != null) {
-            try {
-                wire.call("signout", buildJsonObject {}, JsonObject.serializer(), sent)
-            } catch (e: LoginBillingException) {
-                if (!e.code.startsWith("pass_")) throw e
+    /** [forget] removes the rest of the account with the pass; a sign-in that came in meanwhile is left as it is (1.15). */
+    protected suspend fun signOutThen(forget: () -> Unit): SignOutResult {
+        // 1.22: an unreadable record is not sent anywhere, only removed.
+        val (sent, at) = synchronized(passStore) {
+            (try { passStore.get() } catch (e: LoginBillingException) { if (e.code != "pass_store_unavailable") throw e; null }) to signIn
+        }
+        var result = SignOutResult.Delivered
+        try {
+            if (sent != null) {
+                try {
+                    wire.call("signout", buildJsonObject {}, JsonObject.serializer(), sent)
+                } catch (e: LoginBillingException) {
+                    if (!e.code.startsWith("pass_")) result = SignOutResult.NotDelivered
+                }
+            }
+        } finally {
+            // Also when the caller is cancelled mid-call: the person asked to be signed out.
+            synchronized(passStore) {
+                if (signIn == at) {
+                    passStore.delete()
+                    forget()
+                    signIn++
+                }
             }
         }
-        synchronized(passStore) {
-            if (signIn != at) return
-            passStore.delete()
-            forget()
-            signIn++
-        }
+        return result
     }
 }
+
+/**
+ * Contract 1.31: whether the operator was told of a sign-out; the device is signed out either way.
+ * Delivered: answered ok or pass_* (the pass was already dead), or no pass was kept, so nothing was due.
+ * NotDelivered: no connection, a timeout or any other answer; the pass dies unused within 14 days, and "stop all others" ends a feared copy.
+ */
+enum class SignOutResult { Delivered, NotDelivered }
 
 @Serializable
 private class NonceReply(val nonce: String, val expiresAt: String? = null)
@@ -476,7 +493,7 @@ class StoreDevice(
         }
     }
 
-    /** Everything of this account leaves the device: pass, k, purchase mark, linked-device list. A call that did not reach the server keeps it all, so sign-out can be retried. */
+    /** Everything of this account leaves the device: pass, k, purchase mark, linked-device list, also when the call did not reach the server (1.31). */
     override suspend fun signOut() = signOutThen(::forgetAccount)
 
     /** Stops one device this phone logged in. */

@@ -20,6 +20,7 @@ import dev.kitepon.loginbilling.core.FileAccountStore
 import dev.kitepon.loginbilling.core.FileLinkedDevicesStore
 import dev.kitepon.loginbilling.core.LinkedDevice
 import dev.kitepon.loginbilling.core.LinkedDevicesStore
+import dev.kitepon.loginbilling.core.SignOutResult
 import dev.kitepon.loginbilling.core.LoginBillingException
 import dev.kitepon.loginbilling.core.LoginStart
 import dev.kitepon.loginbilling.core.PassKind
@@ -246,9 +247,6 @@ class AndroidLoginBilling(
     suspend fun authorizedRequest(url: String, method: String = "GET", body: String? = null, contentType: String = "application/json") =
         device.authorizedRequest(url, method, body, contentType)
 
-    /** Removes pass, k, purchase mark and the linked-device list. If the call did not reach the server everything stays, so it can be retried. */
-    suspend fun signOut() {
-        device.signOut()
-        billing.forget()
-    }
+    /** Removes pass, k, purchase mark and the linked-device list, also when the call did not reach the server (contract 1.31); the result says whether it did. */
+    suspend fun signOut(): SignOutResult = device.signOut().also { billing.forget() }
 }

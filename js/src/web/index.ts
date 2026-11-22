@@ -41,6 +41,8 @@ export class LoginBillingClientError extends Error {
   }
 }
 
+/** Contract 1.31: whether the server was told of a sign-out (bearer: the device is signed out either way). "delivered": ok or pass_* (already dead), or no pass was kept; "not_delivered": no connection or any other answer, the pass dies unused within 14 days. */
+export type SignOutResult = "delivered" | "not_delivered";
 export type LoginStart = { qrPayload: string; shortCode: string; checkNumber: string; expiresAt: string };
 
 const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -69,6 +71,8 @@ export function createWebClient(options: WebClientOptions) {
   const pollMs = options.pollMs ?? 2000;
   const mono = options.monotonicNow ?? (() => performance.now());
   // The handoff secret is held here only, and dropped with the slot when the handoff ends either way.
+  /** Counts this client's sign-ins (contract 1.15): a sign-out leaves a sign-in that came in meanwhile as it is. */
+  let signIns = 0;
   let slot: { slotId: string; takeSecret: string; expiresAt: number; bind?: { secret: Uint8Array; payload: Uint8Array; until: number } } | undefined;
 
   async function auth(headers: Headers) {
@@ -82,9 +86,11 @@ export function createWebClient(options: WebClientOptions) {
     if (renewed && carrier === "bearer") await store!.set(renewed);
   }
 
-  async function post(path: string, body: unknown, withPass: boolean, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  /** withPass: true sends the kept pass (bearer); a string sends that pass. */
+  async function post(path: string, body: unknown, withPass: boolean | string, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const headers = new Headers({ "content-type": "application/json" });
-    if (withPass) await auth(headers);
+    if (typeof withPass === "string") headers.set("authorization", "Bearer " + withPass);
+    else if (withPass) await auth(headers);
     let response: Response;
     try {
       response = await f(base + "/" + path, { method: "POST", headers, body: JSON.stringify(body), credentials: carrier === "cookie" ? "include" : "omit", ...(signal ? { signal } : {}) });
@@ -169,10 +175,10 @@ export function createWebClient(options: WebClientOptions) {
               }
               // Only now the cookie (contract 1.17 N1). A lost answer is not retried: the slot is gone and the login starts again.
               if (carrier === "cookie") await post("handoff/take", { ...take, accept: true }, false, signal);
-              if (carrier === "bearer" && taken) await store!.set(taken);
+              if (carrier === "bearer" && taken) { await store!.set(taken); signIns++; }
               return theirs!;
             }
-            if (carrier === "bearer" && taken) await store!.set(taken);
+            if (carrier === "bearer" && taken) { await store!.set(taken); signIns++; }
             return true;
           }
           await sleep(pollMs, signal);
@@ -215,15 +221,29 @@ export function createWebClient(options: WebClientOptions) {
       if (renewed && status >= 200 && status < 400) await store!.set(renewed);
     },
 
-    /** Refuses this device's own pass on the server and forgets it here. When the call did not reach the server, the pass is kept so sign-out can be retried. */
-    async signOut(): Promise<void> {
-      try {
-        await post("signout", {}, true);
-      } catch (e) {
-        const dead = e instanceof LoginBillingClientError && e.code.startsWith("pass_");
-        if (!dead) throw e;
+    /**
+     * Contract 1.31. Bearer: asks the server once to refuse this device's pass, then forgets it here whatever the answer; the result says
+     * whether the server was told. Cookie: only the server can remove the HttpOnly cookie, so a sign-out that did not reach it throws and
+     * the person is still signed in (try again; the cookie ends after 14 unused days).
+     */
+    async signOut(): Promise<SignOutResult> {
+      const at = signIns;
+      // 1.22: an unreadable record is not sent anywhere, only removed.
+      let sent: string | undefined;
+      if (carrier === "bearer") try { sent = await store!.get(); } catch { sent = undefined; }
+      let result: SignOutResult = "delivered";
+      if (carrier === "cookie" || sent) {
+        try {
+          await post("signout", {}, sent ?? true);
+        } catch (e) {
+          if (!(e instanceof LoginBillingClientError && e.code.startsWith("pass_"))) {
+            if (carrier === "cookie") throw e;
+            result = "not_delivered";
+          }
+        }
       }
-      if (carrier === "bearer") await store!.delete();
+      if (carrier === "bearer" && signIns === at) await store!.delete();
+      return result;
     },
   };
 }

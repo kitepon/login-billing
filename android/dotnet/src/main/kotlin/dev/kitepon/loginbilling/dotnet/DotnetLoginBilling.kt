@@ -7,6 +7,7 @@ import dev.kitepon.loginbilling.AndroidLoginBilling
 import dev.kitepon.loginbilling.DEFAULT_STORAGE
 import dev.kitepon.loginbilling.core.LoginBillingException
 import dev.kitepon.loginbilling.core.Receipt
+import dev.kitepon.loginbilling.core.SignOutResult
 import dev.kitepon.loginbilling.core.RENEWED_PASS_HEADER
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -82,7 +83,8 @@ class DotnetLoginBilling(context: Context, serverClientId: String, baseUrl: Stri
         buildJsonObject { put("status", r.status); put("body", r.body) }.toString()
     }
 
-    fun signOut(cb: Callback) = bridge.run(cb) { lb.signOut(); null }
+    /** "delivered" or "not_delivered" (contract 1.31); the device is signed out either way. */
+    fun signOut(cb: Callback) = bridge.run(cb) { if (lb.signOut() == SignOutResult.NotDelivered) "not_delivered" else "delivered" }
 
     /** For the product's own HTTP stack (contract 1.8): the Authorization value for a URL of the base origin, else null. */
     fun passHeader(url: String): String? = lb.passHeader(url)

@@ -371,6 +371,36 @@ foreach (var provider in new[] { "google", "apple" })
     finally { if (Directory.Exists(top)) Directory.Delete(top, true); }
 }
 
+// 8. Contract 1.31: a sign-out the person asks for always leaves the device signed out, and says whether the operator was told.
+{
+    const string offApi = "http://127.0.0.1:1/auth/v1";
+    StoredPass Kept() => new("PASS-S", "signed", "K-S", "http://127.0.0.1:1");
+    foreach (var (answer, what) in new[] { ((HttpResponseMessage?)null, "no connection"), (Reply(500, "{\"error\":\"internal\"}"), "a 500"), (Reply(429, "{\"error\":\"rate_limited\"}"), "a 429") })
+    {
+        var store = new MemoryPassStore();
+        store.Write(Kept());
+        var r = await new DesktopLoginBilling(offApi, store, new FakeTransport(answer)).SignOutAsync();
+        Check(r == SignOutResult.NotDelivered && store.Read() is null, "1.31: " + what + ": signed out (no pass, K, kind or origin left), not delivered, no error");
+    }
+    var refusedStore = new MemoryPassStore();
+    refusedStore.Write(Kept());
+    Check(await new DesktopLoginBilling(offApi, refusedStore, new FakeTransport(Reply(401, "{\"error\":\"pass_refused\"}"))).SignOutAsync() == SignOutResult.Delivered && refusedStore.Read() is null, "1.31: pass_refused: delivered, signed out");
+    var live = new DesktopLoginBilling(api, new MemoryPassStore());
+    await live.SignInWebAsync("google", Browser("person-s"));
+    Check(await live.SignOutAsync() == SignOutResult.Delivered && !live.SignedIn, "1.31: ok from the real operator: delivered, signed out");
+
+    var during = new SignOutAnswer(503);
+    var liveStore = new MemoryPassStore();
+    var d = new DesktopLoginBilling(api, liveStore, during);
+    await d.SignInWebAsync("google", Browser("person-s"));
+    var before = liveStore.Read()!.Pass;
+    during.Meanwhile = () => d.SignInWebAsync("google", Browser("person-t"));
+    Check(await d.SignOutAsync() == SignOutResult.NotDelivered && d.SignedIn && liveStore.Read()!.Pass != before, "1.31: a sign-in that lands during an undelivered sign-out is left as it is");
+
+    var stuck = new StuckStore(Kept());
+    Check((await Fails(() => new DesktopLoginBilling(offApi, stuck, new FakeTransport(null)).SignOutAsync())).Code == "pass_store_unavailable" && stuck.Read() is not null, "1.31: a record that cannot be removed: pass_store_unavailable, not signed out");
+}
+
 Console.WriteLine("desktop checks: all passed");
 return 0;
 
@@ -433,4 +463,25 @@ sealed class Counting(List<string> paths) : DelegatingHandler(new SocketsHttpHan
         paths.Add(request.RequestUri!.AbsolutePath);
         return base.SendAsync(request, cancellationToken);
     }
+}
+
+// Contract 1.31 tests: the signout call answers [status] (0: no connection); before it answers, Meanwhile runs once (a sign-in on this device). Everything else goes to the real server.
+sealed class SignOutAnswer(int status) : DelegatingHandler(new SocketsHttpHandler { AllowAutoRedirect = false })
+{
+    public Func<Task>? Meanwhile { get; set; }
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        if (!request.RequestUri!.AbsolutePath.EndsWith("/signout")) return await base.SendAsync(request, cancellationToken);
+        if (Meanwhile is { } m) { Meanwhile = null; await m(); }
+        if (status == 0) throw new HttpRequestException("connection refused");
+        return new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent("{\"error\":\"internal\"}") };
+    }
+}
+
+// A record that exists and cannot be removed (contract 1.22, 1.23).
+sealed class StuckStore(StoredPass pass) : IPassStore
+{
+    public StoredPass? Read() => pass;
+    public void Write(StoredPass p) => pass = p;
+    public void Delete() => throw new LoginBillingException("pass_store_unavailable");
 }

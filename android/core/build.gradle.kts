@@ -1,4 +1,4 @@
-version = "0.18.8"
+version = "0.18.9"
 
 plugins {
     alias(libs.plugins.kotlin.jvm)
