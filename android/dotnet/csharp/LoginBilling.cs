@@ -124,8 +124,9 @@ public sealed class LoginBilling(Context context, string serverClientId, string 
     /// for the server's nonce in place of the Credential Manager sheet. <paramref name="idToken"/> gets the nonce and answers the token for
     /// <paramref name="provider"/> ("google" or "apple"); a failing function ends the sign-in as signin_failed. The pass is a store pass.
     /// </summary>
-    public async Task<SignInResult> SignInForTestingAsync(string provider, Func<string, Task<string>> idToken, string? deviceLabel = null, bool withPurchases = true) =>
-        JsonSerializer.Deserialize((await Call(cb => lb.SignInForTesting(provider, Label(deviceLabel), withPurchases, new TokenBridge(idToken), cb)))!, Wire.Default.SignInResult)!;
+    /// <remarks>With <paramref name="stopOthers"/> it is the stop-all-others sign-in (as StopAllOthersAsync, without its sheet): every older pass of the account is refused.</remarks>
+    public async Task<SignInResult> SignInForTestingAsync(string provider, Func<string, Task<string>> idToken, string? deviceLabel = null, bool withPurchases = true, bool stopOthers = false) =>
+        JsonSerializer.Deserialize((await Call(cb => lb.SignInForTesting(provider, Label(deviceLabel), withPurchases, stopOthers, new TokenBridge(idToken), cb)))!, Wire.Default.SignInResult)!;
 
     /// <summary>
     /// Contract 1.25 as amended, for a dev server only (compile the call into debug builds only): Play Billing cannot be faked on a device, so this

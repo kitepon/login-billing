@@ -40,8 +40,8 @@ For a run on a simulator or an emulator with no Apple ID or Google account, put 
 - The kit makes its fake Apple and Google keys when it is created, and they live only in that process. So the id token must come from the same process: add a dev-only route that answers `await kit.appleIdToken({ aud: <the audience the server lists, e.g. your bundle id>, sub, nonce })` (or `kit.googleIdToken`) for the nonce the app sends it.
 - In the app (debug builds only), give the part a function from the nonce to that token in place of the sheet. Everything after it is the normal sign-in, and the pass is a store pass.
   - apple: `@_spi(Testing) import LoginBilling`, then `try await client.signIn(deviceLabel:stopOthers:authorize:)`.
-  - android: `lb.signInForTesting("google", idToken = { nonce -> ... })`.
-  - .NET Android: `await lb.SignInForTestingAsync("google", nonce => ...)`.
+  - android: `lb.signInForTesting("google", idToken = { nonce -> ... })`; `stopOthers = true` (0.18.7) makes it the stop-all-others sign-in, as `stopAllOthers` without the sheet.
+  - .NET Android: `await lb.SignInForTestingAsync("google", nonce => ...)`; `stopOthers: true` the same (0.18.7).
   - JVM core: `StoreDevice.signInForTesting(...)` or `signIn(provider, idToken, nonce, ...)`.
 - A purchase against the fake store:
   - apple: StoreKit Testing makes a local transaction. Register it in `kit.apple.transactions` (its transaction id), and purchase() sends it as usual.

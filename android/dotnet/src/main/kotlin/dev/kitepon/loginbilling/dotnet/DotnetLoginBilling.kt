@@ -44,12 +44,12 @@ class DotnetLoginBilling(context: Context, serverClientId: String, baseUrl: Stri
         bridge.run(cb) { lb.signIn(activity, deviceLabel, withPurchases).json() }
 
     /** Contract 1.25, for a dev server only: [token] answers the id token for the server's nonce through TokenAnswer, once. */
-    fun signInForTesting(provider: String, deviceLabel: String, withPurchases: Boolean, token: TestToken, cb: Callback) = bridge.run(cb) {
+    fun signInForTesting(provider: String, deviceLabel: String, withPurchases: Boolean, stopOthers: Boolean, token: TestToken, cb: Callback) = bridge.run(cb) {
         lb.signInForTesting(provider, { nonce ->
             val answer = CompletableDeferred<String>()
             token.token(nonce, TokenAnswer(answer))
             answer.await()
-        }, deviceLabel, withPurchases).json()
+        }, deviceLabel, withPurchases, stopOthers).json()
     }
 
     /**

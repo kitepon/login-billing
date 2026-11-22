@@ -19,6 +19,7 @@ public class MainActivity : Activity
             if (lb.PassKind == PassKind.None) await lb.SignInAsync(this);
             if (lb.PassKind == PassKind.None) await lb.SignInForTestingAsync("google", nonce => Task.FromResult("dev-id-token-for-" + nonce)); // 1.25: a dev server only
             await lb.AttachReceiptForTestingAsync("monthly", "dev-purchase-token"); // 1.25: a dev server only
+            await lb.SignInForTestingAsync("google", nonce => Task.FromResult("dev-id-token-for-" + nonce), stopOthers: true); // 1.25: a dev server only
             var products = await lb.ProductDetailsAsync(["pro"], subscription: true);
             if (products.Length > 0 && await lb.PurchaseAsync(this, products[0].ProductId, products[0].Offers.FirstOrDefault()?.OfferToken) == ReceiptOutcome.OtherAccount) { }
             using var http = new HttpClient(lb.CreateHttpHandler());
