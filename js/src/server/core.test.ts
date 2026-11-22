@@ -394,6 +394,7 @@ test("handoff guards: no entitlement, confirm by another pass, wrong takeSecret 
   await assert.rejects(lb.refuse(stranger.pass, paid.pass.length ? (await lb.check(paid.pass)).pid : ""), code("bad_request"));
 });
 
+// 1.27: the client id is configured in the short form; the exchange carries the full form and Google's id token has the full-form aud.
 test("Google id-only route: code exchange, refusal on e-mail scope or claim, tokens revoked; off unless configured", async () => {
   const off = make();
   await assert.rejects(off.signIn({ provider: "google", authCode: "c1" }), code("signin_invalid"));
@@ -403,12 +404,12 @@ test("Google id-only route: code exchange, refusal on e-mail scope or claim, tok
     if (u.host !== "oauth2.googleapis.com") return undefined;
     if (u.pathname === "/revoke") { revoked.push(String(init?.body)); return json({}); }
     const sent = new URLSearchParams(String(init?.body));
-    assert.deepEqual([sent.get("code"), sent.get("client_id"), sent.get("client_secret"), sent.get("grant_type")], ["c1", "idonly-web", "s3cret", "authorization_code"]);
+    assert.deepEqual([sent.get("code"), sent.get("client_id"), sent.get("client_secret"), sent.get("grant_type")], ["c1", "idonly-web.apps.googleusercontent.com", "s3cret", "authorization_code"]);
     return json(answer);
   };
   const f = fakeFetch([route, jwks]);
   const lb = make({ fetch: f.fetch, signIn: { google: [GCLIENT], googleCode: { clientId: "idonly-web", clientSecret: "s3cret" } } });
-  const plain = await kit.signIdToken({ iss: "https://accounts.google.com", aud: "idonly-web", sub: SUB, exp: nowS() + 600 });
+  const plain = await kit.signIdToken({ iss: "https://accounts.google.com", aud: "idonly-web.apps.googleusercontent.com", sub: SUB, exp: nowS() + 600 });
   answer = { id_token: plain, access_token: "at-1", refresh_token: "rt-1", scope: "openid" };
   assert.equal((await lb.signIn({ provider: "google", authCode: "c1" })).k, GK, "same K as the Credential Manager route");
   assert.deepEqual(revoked.sort(), ["token=at-1", "token=rt-1"]);
@@ -416,7 +417,7 @@ test("Google id-only route: code exchange, refusal on e-mail scope or claim, tok
   answer = { id_token: plain, access_token: "at-2", scope: "openid https://www.googleapis.com/auth/userinfo.email" };
   await assert.rejects(lb.signIn({ provider: "google", authCode: "c1" }), code("signin_email_refused"));
   assert.deepEqual(revoked, ["token=at-2"]);
-  answer = { id_token: await kit.signIdToken({ iss: "https://accounts.google.com", aud: "idonly-web", sub: SUB, exp: nowS() + 600, email: EMAIL }), access_token: "at-3", scope: "openid" };
+  answer = { id_token: await kit.signIdToken({ iss: "https://accounts.google.com", aud: "idonly-web.apps.googleusercontent.com", sub: SUB, exp: nowS() + 600, email: EMAIL }), access_token: "at-3", scope: "openid" };
   await assert.rejects(lb.signIn({ provider: "google", authCode: "c1" }), code("signin_email_refused"));
   answer = { error: "invalid_grant" };
   await assert.rejects(lb.signIn({ provider: "google", authCode: "c1" }), code("signin_invalid"));

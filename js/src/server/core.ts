@@ -146,6 +146,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
   // 1.27: a Google client id may come without ".apps.googleusercontent.com"; an id token's aud is always the full form, so it is completed once here.
   const web = config.webSignIn?.google ? { ...config.webSignIn, google: { ...config.webSignIn.google, clientId: fullGoogleId(config.webSignIn.google.clientId) } } : config.webSignIn;
   const googleIds = config.signIn.google?.map(fullGoogleId);
+  const googleCode = config.signIn.googleCode && { ...config.signIn.googleCode, clientId: fullGoogleId(config.signIn.googleCode.clientId) };
   const webLoginMs = (config.webLoginMinutes ?? 10) * 60_000;
   const resultMs = (config.resultCodeSeconds ?? 60) * 1000;
   const proofMs = (config.proofCodeSeconds ?? 60) * 1000;
@@ -354,8 +355,8 @@ export function createLoginBilling(config: LoginBillingConfig) {
 
   async function subjectOf(input: { provider: Provider; idToken?: string; authCode?: string; nonce?: string }): Promise<string> {
     if (input?.provider === "google" && input.authCode !== undefined) {
-      if (!config.signIn.googleCode) return fail("signin_invalid");
-      return subjectFromGoogleCode(config.signIn.googleCode, input.authCode, tokens, fetchFn);
+      if (!googleCode) return fail("signin_invalid");
+      return subjectFromGoogleCode(googleCode, input.authCode, tokens, fetchFn);
     }
     const audiences = input && (input.provider === "apple" || input.provider === "google") ? audiencesFor(input.provider) : undefined;
     if (!audiences?.length || typeof input.idToken !== "string") return fail("signin_invalid");
