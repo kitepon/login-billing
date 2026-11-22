@@ -146,7 +146,7 @@ export async function createTestKit(options: { now?: () => number } = {}): Promi
     if (provider === "google" && (!c.challenge || b64u(await sha256(utf8(f.get("code_verifier") ?? ""))) !== c.challenge)) return bad;
     const t = Math.floor(now() / 1000);
     // The nonce claim is the URL's nonce as sent (Apple's web flow does not hash it; the library sent the hash already).
-    const id_token = await kit.signIdToken({ iss: provider === "apple" ? "https://appleid.apple.com" : "https://accounts.google.com", aud: c.clientId, sub: c.sub, iat: t, exp: t + 600, ...(c.nonce !== undefined ? { nonce: c.nonce } : {}), ...c.claims });
+    const id_token = await kit.signIdToken({ iss: provider === "apple" ? "https://appleid.apple.com" : "https://accounts.google.com", aud: provider === "google" && !c.clientId.endsWith(".apps.googleusercontent.com") ? c.clientId + ".apps.googleusercontent.com" : c.clientId, sub: c.sub, iat: t, exp: t + 600, ...(c.nonce !== undefined ? { nonce: c.nonce } : {}), ...c.claims });
     return json({ id_token, access_token: "lb-test-provider-access", token_type: "Bearer", expires_in: 3600 });
   }
 

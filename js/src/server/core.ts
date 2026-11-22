@@ -119,6 +119,9 @@ function shortCode(): string {
 // One contract per store and id: an Apple change of product inside a subscription group keeps the id (SEC-060).
 const sameRef = (a: Ref, b: Ref) => a.store === b.store && a.id === b.id;
 
+const GOOGLE_ID_SUFFIX = ".apps.googleusercontent.com";
+const fullGoogleId = (id: string) => (id.endsWith(GOOGLE_ID_SUFFIX) ? id : id + GOOGLE_ID_SUFFIX);
+
 export function createLoginBilling(config: LoginBillingConfig) {
   const now = config.now ?? Date.now;
   const rawFetch = config.fetch ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
@@ -140,7 +143,9 @@ export function createLoginBilling(config: LoginBillingConfig) {
   const lifetimeMs = (config.passLifetimeDays ?? 14) * 86_400_000;
   const renewMs = (config.renewAfterHours ?? 24) * 3_600_000;
   const handoffMs = (config.handoffMinutes ?? 5) * 60_000;
-  const web = config.webSignIn;
+  // 1.27: a Google client id may come without ".apps.googleusercontent.com"; an id token's aud is always the full form, so it is completed once here.
+  const web = config.webSignIn?.google ? { ...config.webSignIn, google: { ...config.webSignIn.google, clientId: fullGoogleId(config.webSignIn.google.clientId) } } : config.webSignIn;
+  const googleIds = config.signIn.google?.map(fullGoogleId);
   const webLoginMs = (config.webLoginMinutes ?? 10) * 60_000;
   const resultMs = (config.resultCodeSeconds ?? 60) * 1000;
   const proofMs = (config.proofCodeSeconds ?? 60) * 1000;
@@ -151,7 +156,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
   if (web && !/^https:\/\/[^/]+$/.test(web.publicOrigin) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(web.publicOrigin)) throw new Error("webSignIn.publicOrigin must be an https origin");
   /** Accepted id-token audiences: the product's lists plus, from 1.20, the web clients of web sign-in (so a product lists neither twice). */
   const audiencesFor = (provider: Provider): string[] => [
-    ...(config.signIn[provider] ?? []),
+    ...((provider === "google" ? googleIds : config.signIn.apple) ?? []),
     ...(provider === "google" && web?.google ? [web.google.clientId] : []),
     ...(provider === "apple" && web?.apple ? [web.apple.servicesId] : []),
   ];

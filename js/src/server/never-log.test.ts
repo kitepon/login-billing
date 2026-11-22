@@ -19,7 +19,7 @@ test("no person data in logs, errors or answers", async () => {
     const call = async (body: unknown) => { const r = await h.handle(new Request("https://x/v1/signin", { method: "POST", body: JSON.stringify(body) })); bodies.push(await r!.text()); };
     const nonce = async () => ((await (await h.handle(new Request("https://x/v1/signin/nonce", { method: "POST", body: "{}" })))!.json()) as { nonce: string }).nonce;
     const n1 = await nonce();
-    await call({ provider: "google", idToken: await idToken(rsa.pair.privateKey, { iss: "https://accounts.google.com", aud: "g", sub: SUB, exp, email: EMAIL, name: NAME, nonce: n1 }), nonce: n1 });
+    await call({ provider: "google", idToken: await idToken(rsa.pair.privateKey, { iss: "https://accounts.google.com", aud: "g.apps.googleusercontent.com", sub: SUB, exp, email: EMAIL, name: NAME, nonce: n1 }), nonce: n1 });
     const n2 = await nonce();
     await call({ provider: "apple", idToken: await idToken(rsa.pair.privateKey, { iss: "https://appleid.apple.com", aud: "b", sub: SUB, exp, email: EMAIL, nonce: hex(await sha256(utf8(n2))) }), nonce: n2 });
     await call({ provider: "google", idToken: await idToken(rsa.pair.privateKey, { iss: "https://accounts.google.com", aud: "wrong", sub: SUB, exp, email: EMAIL }) });
