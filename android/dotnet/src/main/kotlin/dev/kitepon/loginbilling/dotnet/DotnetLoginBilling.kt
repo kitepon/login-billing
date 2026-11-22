@@ -6,6 +6,7 @@ import com.android.billingclient.api.ProductDetails
 import dev.kitepon.loginbilling.AndroidLoginBilling
 import dev.kitepon.loginbilling.DEFAULT_STORAGE
 import dev.kitepon.loginbilling.core.LoginBillingException
+import dev.kitepon.loginbilling.core.Receipt
 import dev.kitepon.loginbilling.core.RENEWED_PASS_HEADER
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +51,14 @@ class DotnetLoginBilling(context: Context, serverClientId: String, baseUrl: Stri
             answer.await()
         }, deviceLabel, withPurchases).json()
     }
+
+    /**
+     * Contract 1.25 as amended (t7h), for a dev server only: Play Billing cannot be faked on a device, so the product sends a token it put into
+     * the kit's fake Play through the normal receipt path (StoreDevice.attachReceipts); the pass the answer carries is kept. A signed or handoff
+     * pass refuses it with not_store_device; on a deployed server Play answers a made-up token invalid.
+     */
+    fun attachReceiptForTesting(productId: String, purchaseToken: String, cb: Callback) =
+        bridge.run(cb) { lb.device.attachReceipts(listOf(Receipt("google", productId = productId, purchaseToken = purchaseToken))).json() }
 
     fun stopAllOthers(activity: Activity, deviceLabel: String, cb: Callback) = bridge.run(cb) { lb.stopAllOthers(activity, deviceLabel).json() }
 

@@ -43,7 +43,9 @@ For a run on a simulator or an emulator with no Apple ID or Google account, put 
   - android: `lb.signInForTesting("google", idToken = { nonce -> ... })`.
   - .NET Android: `await lb.SignInForTestingAsync("google", nonce => ...)`.
   - JVM core: `StoreDevice.signInForTesting(...)` or `signIn(provider, idToken, nonce, ...)`.
-- A purchase against the fake store: register the transaction in `kit.apple.transactions` (a StoreKit-test transaction id) or put the purchase token in `kit.google.subscriptions` / `kit.google.products`, then buy and send as usual.
+- A purchase against the fake store:
+  - apple: StoreKit Testing makes a local transaction. Register it in `kit.apple.transactions` (its transaction id), and purchase() sends it as usual.
+  - android: Play Billing cannot be faked on a device, so buying does not work there. Put a token into `kit.google.subscriptions` / `kit.google.products` on the dev server, then send it through the normal receipt path: .NET `await lb.AttachReceiptForTestingAsync(productId, token)` (0.18.4), Kotlin `lb.device.attachReceipts(listOf(Receipt("google", productId = ..., purchaseToken = ...)))`. The pass the answer carries is kept, so the device then holds the contract. Posting to /auth/v1/receipt yourself does not give the device the new pass.
 - A device reaches a dev server at localhost (http is allowed only there). For a server on another machine, use a local port forward.
 
 ## Your own HTTP client

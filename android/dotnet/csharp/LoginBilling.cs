@@ -127,6 +127,14 @@ public sealed class LoginBilling(Context context, string serverClientId, string 
     public async Task<SignInResult> SignInForTestingAsync(string provider, Func<string, Task<string>> idToken, string? deviceLabel = null, bool withPurchases = true) =>
         JsonSerializer.Deserialize((await Call(cb => lb.SignInForTesting(provider, Label(deviceLabel), withPurchases, new TokenBridge(idToken), cb)))!, Wire.Default.SignInResult)!;
 
+    /// <summary>
+    /// Contract 1.25 as amended, for a dev server only (compile the call into debug builds only): Play Billing cannot be faked on a device, so this
+    /// sends a Google receipt the product put into the kit's fake Play (<paramref name="productId"/>, <paramref name="purchaseToken"/>) through the
+    /// normal receipt path; the pass the answer carries is kept. A signed or handoff pass: not_store_device.
+    /// </summary>
+    public async Task<ReceiptResult?> AttachReceiptForTestingAsync(string productId, string purchaseToken) =>
+        Receipts(await Call(cb => lb.AttachReceiptForTesting(productId, purchaseToken, cb)));
+
     /// <summary>Lost or stolen phone: a Google sign-in that stops every other login of the account; only this phone's new pass survives.</summary>
     public async Task<SignInResult> StopAllOthersAsync(Activity activity, string? deviceLabel = null) =>
         JsonSerializer.Deserialize((await Call(cb => lb.StopAllOthers(activity, Label(deviceLabel), cb)))!, Wire.Default.SignInResult)!;
