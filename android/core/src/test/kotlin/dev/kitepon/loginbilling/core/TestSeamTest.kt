@@ -55,4 +55,30 @@ class TestSeamTest : ServerTest() {
         assertEquals("not_store_device", failure { device.attachReceipts(listOf(Receipt("google", productId = "monthly", purchaseToken = "DEV-TOKEN"))) }.code)
         assertEquals(0, server.requestCount)
     }
+
+    // 1.25 as amended (t8i): with stopOthers the test entry is the stop-all-others sign-in: stopOthers, the held K and the kept pass as replaces.
+    @Test fun theTestEntryWithStopOthersSendsWhatTheRealStopAllOthersSends() = runBlocking {
+        val passes = MemoryPassStore().apply { set("PASS-OLD") }
+        val account = MemoryAccountStore().apply { set(Account(k, k)) }
+        val device = StoreDevice(wire, passes, MemoryLinkedDevicesStore().apply { add(LinkedDevice("pid-1", "PC", "2026-11-22T00:00:00Z")) }, account = account)
+        server.enqueue(reply(200, """{"nonce":"SERVER-NONCE","expiresAt":"2026-11-22T00:05:00Z"}"""))
+        server.enqueue(reply(200, """{"pass":"PASS-ONLY","k":"$k","purchaseMark":"$k","entitlements":[],"credited":[],"receiptResults":[]}"""))
+        device.signInForTesting("google", { "DEV-ID-TOKEN" }, stopOthers = true)
+        server.takeRequest()
+        val signin = server.takeRequest().json()
+        assertEquals("true", signin["stopOthers"].toString())
+        assertEquals(k, signin["heldK"]!!.jsonPrimitive.content)
+        assertEquals("PASS-OLD", signin["replaces"]!!.jsonPrimitive.content)
+        assertEquals("PASS-ONLY", passes.kept())
+        assertEquals("the stop clears the list as the real one does", emptyList<LinkedDevice>(), device.linkedDevices())
+    }
+
+    @Test fun withoutStopOthersTheTestEntrySendsNoStop() = runBlocking {
+        val device = StoreDevice(wire, MemoryPassStore(), MemoryLinkedDevicesStore(), account = MemoryAccountStore())
+        server.enqueue(reply(200, """{"nonce":"SERVER-NONCE","expiresAt":"2026-11-22T00:05:00Z"}"""))
+        server.enqueue(reply(200, """{"pass":"PASS-DEV","k":"$k","purchaseMark":"$k","entitlements":[],"credited":[],"receiptResults":[]}"""))
+        device.signInForTesting("google", { "DEV-ID-TOKEN" })
+        server.takeRequest()
+        assertEquals(null, server.takeRequest().json()["stopOthers"])
+    }
 }

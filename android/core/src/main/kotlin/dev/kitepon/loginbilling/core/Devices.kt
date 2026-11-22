@@ -337,11 +337,12 @@ class StoreDevice(
 
     /**
      * Contract 1.25, for a dev server only (debug builds only): asks the server's nonce, takes the id token [idToken] makes for it in place of
-     * the provider's sheet, then the normal [signIn] ([provider] "google" or "apple"), so the pass is a store pass.
+     * the provider's sheet, then the normal [signIn] ([provider] "google" or "apple"), so the pass is a store pass. With [stopOthers] it is the
+     * stop-all-others sign-in (1.25 as amended): the kept pass goes as replaces and every older pass of the account is refused.
      */
-    suspend fun signInForTesting(provider: String, idToken: suspend (String) -> String, receipts: List<Receipt> = emptyList(), deviceLabel: String? = null, onApplied: (SignInResult) -> Unit = {}): SignInResult {
+    suspend fun signInForTesting(provider: String, idToken: suspend (String) -> String, receipts: List<Receipt> = emptyList(), deviceLabel: String? = null, stopOthers: Boolean = false, onApplied: (SignInResult) -> Unit = {}): SignInResult {
         val nonce = signInNonce()
-        return signIn(provider, idToken(nonce), nonce, receipts, deviceLabel, onApplied = onApplied)
+        return signIn(provider, idToken(nonce), nonce, receipts, deviceLabel, stopOthers, onApplied)
     }
 
     /**
