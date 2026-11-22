@@ -19,11 +19,11 @@ class StoresTest {
 
     @Test fun memoryStores() {
         val passes = MemoryPassStore()
-        assertNull(passes.get())
+        assertNull(passes.kept())
         passes.set("P")
-        assertEquals("P", passes.get())
+        assertEquals("P", passes.kept())
         passes.delete()
-        assertNull(passes.get())
+        assertNull(passes.kept())
 
         val linked = MemoryLinkedDevicesStore()
         linked.add(LinkedDevice("a", "one", "t1"))

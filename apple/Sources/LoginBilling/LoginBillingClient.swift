@@ -69,10 +69,13 @@ public actor LoginBillingClient {
         let local = ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
         let scheme = baseURL.scheme?.lowercased()
         guard !host.isEmpty, scheme == "https" || (scheme == "http" && local) else { throw LoginBillingError(code: "bad_base_url") }
-        self.store = store
+        let origin = scheme! + "://" + host + ":" + String(baseURL.port ?? (scheme == "https" ? 443 : 80))
+        let kept = OriginStore(store, origin: origin)
+        self.store = kept
         self.webReturn = webReturn
-        slot = PassSlot(store)
+        slot = PassSlot(kept)
         wire = WireClient(baseURL: baseURL, passes: slot, configuration: configuration)
+        try StoreClaims.claim(store, origin: origin, owner: self)
     }
 
     deinit { listener?.cancel() }
@@ -105,6 +108,7 @@ public actor LoginBillingClient {
     }
 
     func signInWeb(provider: String, stopOthers: Bool, address: String, open: (URL) async throws -> URL) async throws {
+        _ = try slot.currentOrThrow() // contract 1.29: another origin's store is refused before any request
         // The secret stays in memory; only its hash goes to the start, the secret itself only to the take.
         let secret = Binding.b64u(Data((0..<32).map { _ in UInt8.random(in: 0...255) }))
         let hash = SHA256.hash(data: Data(secret.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -219,7 +223,7 @@ public actor LoginBillingClient {
                     return theirs
                 }
                 // A sign-in while the QR was open keeps its pass and account; the taken pass is dropped (contract 1.11).
-                guard slot.current() == nil else { throw LoginBillingError(code: "signed_in") }
+                guard try slot.currentOrThrow() == nil else { throw LoginBillingError(code: "signed_in") }
                 // What an earlier sign-in left goes first, so the pass is read as a handoff pass.
                 try linkedDeviceList()?.clear()
                 try store.delete(Account.purchaseMark)
@@ -286,7 +290,7 @@ public actor LoginBillingClient {
         // so a refused sign-in (account_mismatch, contract 1.16) changes nothing on the device.
         let todo = pending
         let first = Array(todo.prefix(Self.chunkSize))
-        let kept = slot.current()
+        let kept = try slot.currentOrThrow()
         // The stop applies to the account this device holds; K outlives an expired or unreadable pass, so it is read from K, not from the pass.
         let held = stopOthers ? k : nil
         let a = try await wire.signin(SigninBody(idToken: idToken, nonce: nonce, receipts: first.isEmpty ? nil : first.map(\.receipt), deviceLabel: deviceLabel, stopOthers: stopOthers ? true : nil, replaces: kept, heldK: held))
@@ -486,7 +490,7 @@ public actor LoginBillingClient {
     /// Refuses this device's pass, then removes all library data of the account from the device (pass, k, purchase mark, linked devices).
     /// A pass the server already refuses is just removed; when the call did not reach the server (network error, 5xx) everything stays so the user can retry.
     public func signOut() async throws {
-        let sent = slot.current(), at = signInCount
+        let sent = try slot.currentOrThrow(), at = signInCount
         do { try await wire.signout() } catch let error as LoginBillingError where error.status == 401 {}
         // A sign-in that came in while this was on its way stays as it is (contract 1.15).
         if sent != nil, signInCount != at { return }
@@ -496,6 +500,7 @@ public actor LoginBillingClient {
         try store.delete(Account.kind)
         try slot.delete()
         try store.delete(Account.k)
+        try store.delete(Account.origin)
         entitlements = []
         credited = []
         skipped = []

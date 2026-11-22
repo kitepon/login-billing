@@ -131,7 +131,7 @@ class HandoffPayloadTest : ServerTest() {
         val pa = bytes("approver key")
         server.enqueue(ready("PASS-NEW", b64(pa), approverTag(secret, SLOT, ps, pa)))
         assertArrayEquals(pa, device.waitForPass())
-        assertEquals("PASS-NEW", passes.get())
+        assertEquals("PASS-NEW", passes.kept())
         assertEquals("bad_request", failure { device.waitForPass() }.code) // the state is gone after the end
         assertNoSecret(secret)
     }
@@ -164,7 +164,7 @@ class HandoffPayloadTest : ServerTest() {
         assertEquals("ABCD-2345", s.shortCode)
         assertEquals(setOf("deviceLabel"), take().json().keys)
         assertNull(device.waitForPass())
-        assertEquals("PASS-NEW", passes.get())
+        assertEquals("PASS-NEW", passes.kept())
     }
 
     @Test fun aMissingOrWrongApproverTagKeepsNoPassSignsTheTakenOneOutAndDropsTheState() = runBlocking {
@@ -194,7 +194,7 @@ class HandoffPayloadTest : ServerTest() {
             val e = failure { device.waitForPass() }
             assertEquals("case $i", "binding_failed", e.code)
             assertEquals("binding_failed", e.message)
-            assertNull("case $i: no pass kept", store.get())
+            assertNull("case $i: no pass kept", store.kept())
             assertEquals("case $i", "bad_request", failure { device.waitForPass() }.code)
             take(); take()
             val signout = take()
@@ -216,7 +216,7 @@ class HandoffPayloadTest : ServerTest() {
         server.enqueue(ready("LATE", b64(ByteArray(0)), approverTag(secret, SLOT, bytes("k"), ByteArray(0))))
         t += 1
         assertEquals("slot_gone", failure { device.waitForPass() }.code)
-        assertNull(passes.get())
+        assertNull(passes.kept())
         assertEquals(1, server.requestCount) // nothing was taken
         assertEquals("bad_request", failure { device.waitForPass() }.code)
     }
@@ -228,7 +228,7 @@ class HandoffPayloadTest : ServerTest() {
         repeat(5) { server.enqueue(reply(200, """{"status":"pending"}""")) }
         device.startLogin("PC", bytes("k"))!!
         assertEquals("slot_gone", failure { device.waitForPass() }.code)
-        assertNull(passes.get())
+        assertNull(passes.kept())
         assertEquals(1 + 2, server.requestCount)
     }
 

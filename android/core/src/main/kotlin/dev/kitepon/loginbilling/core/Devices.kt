@@ -26,7 +26,12 @@ const val MAX_RECEIPTS_PER_CALL = 20
  * an answer of the current one is applied in full. A plain renewal is kept only while the pass it was sent with is still current.
  * Everything runs under the pass store's lock (every writer of that store takes it).
  */
-abstract class PassSession internal constructor(protected val wire: WireClient, protected val passStore: PassStore) {
+abstract class PassSession internal constructor(protected val wire: WireClient, passStore: PassStore) {
+    /** Contract 1.29: the given store, read and written only for this instance's base origin. */
+    protected val passStore: PassStore = OriginPassStore.of(passStore, wire.origin)
+
+    init { StoreClaims.claim(OriginPassStore.innerOf(passStore), wire.origin, this) }
+
     val pass: String? get() = passStore.get()
 
     /** The kind of the kept pass as this device knows it without a request; null when it does not know (a product's own store, a new run). */
@@ -250,15 +255,17 @@ class StoreDevice(
     passStore: PassStore,
     private val linked: LinkedDevicesStore,
     private val clock: Clock = Clock.systemUTC(),
-    private val account: AccountStore = MemoryAccountStore(),
+    account: AccountStore = MemoryAccountStore(),
     pollMs: Long = 2_000,
 ) : PassSession(wire, passStore) {
+    private val account: AccountStore = OriginAccountStore.of(account, wire.origin)
+
     /** The live entitlements the server last answered with (empty until sign-in or attachReceipts). */
     var entitlements: List<Entitlement> = emptyList()
         private set
 
     // Takes a handoff pass into the same pass store; what an earlier sign-in left goes first, so the kind reads right.
-    private val receiver = OtherDevice(wire, passStore, pollMs, clock, beforeKeep = ::makeRoomForHandoff, storedKind = { passKind }, storedEntitlements = { entitlements })
+    private val receiver = OtherDevice(wire, this.passStore, pollMs, clock, beforeKeep = ::makeRoomForHandoff, storedKind = { passKind }, storedEntitlements = { entitlements })
     // Receipts go one call at a time: each carries the pass the previous answer gave, so no attached contract is lost (contract 1.15).
     private val receiptCalls = Mutex()
 

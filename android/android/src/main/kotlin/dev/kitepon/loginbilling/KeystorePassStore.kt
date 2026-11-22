@@ -92,7 +92,7 @@ internal class SealedPassStore(private val files: LibraryFiles, private val keys
     private companion object { const val NAME = "pass" }
 }
 
-private class AndroidKeys(private val alias: String) : KeyProvider {
+internal class AndroidKeys(private val alias: String) : KeyProvider {
     private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
     override fun find() = keyStore().getKey(alias, null) as? SecretKey
@@ -114,5 +114,11 @@ private class AndroidKeys(private val alias: String) : KeyProvider {
  * [storageName] (contract 1.24): the instance's folder and, unless [alias] is given, its key alias "<storageName>_pass_key".
  * Not unit-testable (needs a device); the sealing is tested through AesGcmBox and the keep/delete rules through SealedPassStore.
  */
-class KeystorePassStore(context: Context, alias: String? = null, storageName: String = DEFAULT_STORAGE) :
-    PassStore by SealedPassStore(libraryFiles(context, storageName), AndroidKeys(alias ?: keyAlias(storageName)))
+class KeystorePassStore internal constructor(private val folder: File, keys: KeyProvider) : PassStore by SealedPassStore(LibraryFiles(folder), keys) {
+    constructor(context: Context, alias: String? = null, storageName: String = DEFAULT_STORAGE) :
+        this(storageFolder(context.applicationContext.noBackupFilesDir, storageName), AndroidKeys(alias ?: keyAlias(storageName)))
+
+    // Contract 1.29: two stores on one folder are one store, so a second instance of another origin on it is refused (StoreClaims).
+    override fun equals(other: Any?) = other is KeystorePassStore && other.folder.absoluteFile == folder.absoluteFile
+    override fun hashCode() = folder.absoluteFile.hashCode()
+}

@@ -135,7 +135,7 @@ final class WireClient: Sendable {
     /// a renewed pass is kept, and a pass the server calls dead is dropped. Another origin: bad_request, nothing sent.
     func authorized(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         guard let url = request.url, isBase(url) else { throw LoginBillingError(code: "bad_request") }
-        guard let pass = passes.current() else { throw LoginBillingError(code: "pass_invalid", status: 401) }
+        guard let pass = try passes.currentOrThrow() else { throw LoginBillingError(code: "pass_invalid", status: 401) }
         var r = request
         r.setValue("Bearer " + pass, forHTTPHeaderField: "Authorization")
         let data: Data, response: URLResponse
@@ -155,7 +155,7 @@ final class WireClient: Sendable {
         if let bearer {
             request.setValue("Bearer " + bearer, forHTTPHeaderField: "Authorization")
         } else if authed {
-            guard let pass = passes.current() else { throw LoginBillingError(code: "pass_invalid", status: 401) }
+            guard let pass = try passes.currentOrThrow() else { throw LoginBillingError(code: "pass_invalid", status: 401) }
             sent = pass
             request.setValue("Bearer " + pass, forHTTPHeaderField: "Authorization")
         }

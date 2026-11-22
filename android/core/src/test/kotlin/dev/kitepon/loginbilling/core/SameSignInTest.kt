@@ -30,7 +30,7 @@ class SameSignInTest : ServerTest() {
         val r = device.attachReceipts(listOf(pro)) { _, o -> recorded += o }
         assertEquals(listOf(ReceiptOutcome.ATTACHED), r.receiptResults)
         assertEquals(listOf(ReceiptOutcome.ATTACHED), recorded)
-        assertEquals("the receipt answer's pass holds the attached contract", "P2", passes.get())
+        assertEquals("the receipt answer's pass holds the attached contract", "P2", passes.kept())
         assertEquals(listOf("pro"), device.entitlements.map { it.productId })
     }
 
@@ -49,7 +49,7 @@ class SameSignInTest : ServerTest() {
         assertEquals(listOf(ReceiptOutcome.ATTACHED), purchase.await().receiptResults)
         assertEquals(listOf(ReceiptOutcome.ATTACHED), refresh.await().receiptResults)
         assertEquals("the second call carries the pass the first answer gave", listOf("Bearer P1", "Bearer P2"), seen.toList())
-        assertEquals("P3", passes.get())
+        assertEquals("P3", passes.kept())
     }
 
     @Test fun aPlainRenewalIsKeptOnlyWhileThePassItWasSentWithIsCurrent() = runBlocking {
@@ -61,6 +61,6 @@ class SameSignInTest : ServerTest() {
             }
         }
         device.authorizedRequest(server.url("/api/me").toString())
-        assertEquals("a renewal never replaces the pass that holds a newer attached contract", "P2", passes.get())
+        assertEquals("a renewal never replaces the pass that holds a newer attached contract", "P2", passes.kept())
     }
 }

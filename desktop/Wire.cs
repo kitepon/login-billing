@@ -28,6 +28,9 @@ internal sealed class Wire
 
     public bool IsBase(Uri url) => PassHandler.SameOrigin(baseUri, url);
 
+    /// <summary>The base origin (scheme://host:port); contract 1.29 keeps it beside the pass.</summary>
+    public string Origin => baseUri.Scheme + "://" + baseUri.Host + ":" + baseUri.Port;
+
     /// <summary>The answer body as JSON and the renewed pass, if any; a non-2xx answer throws its code.</summary>
     public async Task<(JsonNode Body, string? Renewed)> Post(string path, JsonObject body, string? pass, CancellationToken ct)
     {
