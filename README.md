@@ -34,6 +34,18 @@ Canonical text: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/boundar
 ## Testing a product
 `import { createTestKit } from "@kitepon/login-billing/testing"`. Pass `kit.fetch` and `kit.appleStore(...)` / `kit.googleStore(...)` to `createLoginBilling`, put fake purchases into `kit.apple` / `kit.google`, and make id tokens with `kit.appleIdToken` / `kit.googleIdToken`. Your tests then run the same server paths as production, offline. Use it in tests only.
 
+### A dev server for device runs (contract 1.25)
+For a run on a simulator or an emulator with no Apple ID or Google account, put a dev server together from the testing entry. Never do this on a deployed origin: login there is Apple or Google only.
+- Start the server part with `config.fetch = kit.fetch` (from `createTestKit()`), on loopback or a private network only. Give it its own throwaway kKey and passKeys, and no real store key (`kit.appleStore(bundleId)` / `kit.googleStore(...)`). Refuse to start it with a public origin. The testing entry also runs under workerd, as the library's own smoke does (`npm run test:workerd`).
+- The kit makes its fake Apple and Google keys when it is created, and they live only in that process. So the id token must come from the same process: add a dev-only route that answers `await kit.appleIdToken({ aud: <the audience the server lists, e.g. your bundle id>, sub, nonce })` (or `kit.googleIdToken`) for the nonce the app sends it.
+- In the app (debug builds only), give the part a function from the nonce to that token in place of the sheet. Everything after it is the normal sign-in, and the pass is a store pass.
+  - apple: `@_spi(Testing) import LoginBilling`, then `try await client.signIn(deviceLabel:stopOthers:authorize:)`.
+  - android: `lb.signInForTesting("google", idToken = { nonce -> ... })`.
+  - .NET Android: `await lb.SignInForTestingAsync("google", nonce => ...)`.
+  - JVM core: `StoreDevice.signInForTesting(...)` or `signIn(provider, idToken, nonce, ...)`.
+- A purchase against the fake store: register the transaction in `kit.apple.transactions` (a StoreKit-test transaction id) or put the purchase token in `kit.google.subscriptions` / `kit.google.products`, then buy and send as usual.
+- A device reaches a dev server at localhost (http is allowed only there). For a server on another machine, use a local port forward.
+
 ## Your own HTTP client
 authorizedRequest is the simple path. A product that keeps its own HTTP stack uses passHeader(url) and noteResponse(...) instead: docs/own-http-stack.md has an OkHttp interceptor, URLSession and fetch. The JVM core's authorizedRequest cannot send PATCH, a HttpURLConnection limit; send PATCH through your own stack.
 
