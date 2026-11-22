@@ -341,9 +341,10 @@ public actor LoginBillingClient {
         }
     }
 
-    /// Sends the receipts StoreKit holds (also those an earlier send left unfinished) and renews entitlements. A handoff pass: nothing.
+    /// Sends the receipts StoreKit holds (also those an earlier send left unfinished) and renews entitlements. A handoff or signed pass: nothing
+    /// (contract 1.24: a signed instance, also a foreign one, never sends a receipt; the app's purchases belong to its home deployment).
     public func refresh() async throws {
-        if passKind == .handoff { return }
+        if passKind == .handoff || passKind == .signed { return }
         let pending = await StoreKitReceipts.pending()
         // A transaction StoreKit no longer holds is no longer on this device.
         let held = Set(pending.map(\.receipt.transactionId))

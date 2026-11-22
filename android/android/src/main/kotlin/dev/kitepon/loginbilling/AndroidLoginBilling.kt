@@ -39,18 +39,28 @@ import dev.kitepon.loginbilling.core.WireClient
  * The product calls [start] at launch and on foreground.
  * [webReturn] (contract 1.20, web sign-in with Apple): the return address the operator lists, a verified https App Link of this app
  * ("https://app.example/lb/return") or a scheme only the Auth Tab sees ("dev.example.app:/lb"); null when the app does not sign in by the web way.
+ * [storageName] (contract 1.24): one instance per deployment, each with its own name ([a-z0-9_]{1,40}); the stores not given live under it.
+ * The default keeps the place of every earlier version. A foreign instance (another product's deployment) only calls [signInWeb] with
+ * "google" or "apple" and never [signIn] or [purchase]; its [serverClientId] is not used. Give each instance its own [webReturn], register
+ * each in onCreate, and hand a verified link's intent to each instance's [onWebReturn]: only the one waiting for that address takes it.
  */
 class AndroidLoginBilling(
     context: Context,
     private val serverClientId: String,
     baseUrl: String,
-    passStore: PassStore = KeystorePassStore(context),
-    linked: LinkedDevicesStore = FileLinkedDevicesStore(libraryFiles(context)),
-    account: AccountStore = FileAccountStore(libraryFiles(context)),
+    passStore: PassStore? = null,
+    linked: LinkedDevicesStore? = null,
+    account: AccountStore? = null,
     private val webReturn: String? = null,
+    storageName: String = DEFAULT_STORAGE,
 ) {
     private val app = context.applicationContext
-    val device = StoreDevice(WireClient(baseUrl), passStore, linked, account = account)
+    val device = StoreDevice(
+        WireClient(baseUrl),
+        passStore ?: KeystorePassStore(context, storageName = storageName),
+        linked ?: FileLinkedDevicesStore(libraryFiles(context, storageName)),
+        account = account ?: FileAccountStore(libraryFiles(context, storageName)),
+    )
     val billing = PlayBilling(app, device)
 
     val pass: String? get() = device.pass

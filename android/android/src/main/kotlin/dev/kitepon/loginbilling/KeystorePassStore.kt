@@ -15,11 +15,24 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/** Contract 1.24: the storage name of the one instance before 0.18.0; it keeps that folder and that key alias. */
+const val DEFAULT_STORAGE = "login_billing"
+private val STORAGE_NAME = Regex("^[a-z0-9_]{1,40}$")
+
+/** Contract 1.24: each instance (one per deployment) keeps everything in its own folder; a name is [a-z0-9_]{1,40}. */
+internal fun storageFolder(base: File, storageName: String): File {
+    require(STORAGE_NAME.matches(storageName)) { "storageName must be [a-z0-9_]{1,40}" }
+    return File(base, storageName)
+}
+
+internal fun keyAlias(storageName: String) = "${storageName}_pass_key"
+
 /**
- * Where all library data of this app lives: files under noBackupFilesDir, which Auto Backup and device transfer leave out.
+ * Where the library data of one instance lives: files under noBackupFilesDir, which Auto Backup and device transfer leave out.
  * The library ships no backup rules on purpose: it cannot set them without forcing them on the app.
  */
-internal fun libraryFiles(context: Context) = LibraryFiles(File(context.applicationContext.noBackupFilesDir, "login_billing"))
+internal fun libraryFiles(context: Context, storageName: String = DEFAULT_STORAGE) =
+    LibraryFiles(storageFolder(context.applicationContext.noBackupFilesDir, storageName))
 
 /** AES-256-GCM; the sealed bytes are iv (12) followed by ciphertext and tag. */
 internal class AesGcmBox(private val key: SecretKey) {
@@ -98,6 +111,8 @@ private class AndroidKeys(private val alias: String) : KeyProvider {
 
 /**
  * The pass, sealed with an AES/GCM key that lives in AndroidKeyStore and never leaves it; the ciphertext is a file under noBackupFilesDir.
+ * [storageName] (contract 1.24): the instance's folder and, unless [alias] is given, its key alias "<storageName>_pass_key".
  * Not unit-testable (needs a device); the sealing is tested through AesGcmBox and the keep/delete rules through SealedPassStore.
  */
-class KeystorePassStore(context: Context, alias: String = "login_billing_pass_key") : PassStore by SealedPassStore(libraryFiles(context), AndroidKeys(alias))
+class KeystorePassStore(context: Context, alias: String? = null, storageName: String = DEFAULT_STORAGE) :
+    PassStore by SealedPassStore(libraryFiles(context, storageName), AndroidKeys(alias ?: keyAlias(storageName)))
