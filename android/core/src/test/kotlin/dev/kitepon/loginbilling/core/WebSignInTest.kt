@@ -10,6 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.Socket
 import java.net.URI
 import java.security.MessageDigest
 import java.time.Clock
@@ -48,6 +49,39 @@ class WebSignInTest : ServerTest() {
         assertFalse("the page loads nothing from outside", page.contains("http"))
         assertEquals(mapOf("result" to "R-1", "state" to "x"), waiting.await())
         assertTrue("closed after the hit", runCatching<Int> { get(ret.address).responseCode }.isFailure)
+    }
+
+    private val browserHead = "\r\nUser-Agent: Mozilla/5.0\r\nAccept: text/html\r\nAccept-Language: ja\r\n\r\n"
+
+    private fun request(ret: LoopbackReturn, result: String): Socket {
+        val u = URI(ret.address)
+        return Socket("127.0.0.1", u.port).apply {
+            soTimeout = 10_000
+            getOutputStream().write("GET ${u.path}?result=$result HTTP/1.1\r\nHost: ${u.authority}$browserHead".toByteArray())
+        }
+    }
+
+    // t5d: a browser sends a whole head; a close with part of it unread resets the connection, which can take the page from the browser.
+    @Test fun loopbackReadsTheWholeHeadAndClosesWithoutAReset() = runBlocking {
+        val ret = LoopbackReturn()
+        val waiting = async(kotlinx.coroutines.Dispatchers.IO) { ret.await(10_000) }
+        request(ret, "R-2").use { s ->
+            val page = s.getInputStream().readBytes().decodeToString()
+            assertEquals(mapOf("result" to "R-2"), waiting.await())
+            assertTrue(page, page.startsWith("HTTP/1.1 200 "))
+            Thread.sleep(200)
+            // A reset already received makes this write fail; after a plain close it is accepted.
+            assertTrue("closed without a reset", runCatching { s.getOutputStream().write(1); s.getOutputStream().flush() }.isSuccess)
+            assertTrue("the icon is named inline, so the browser asks for nothing more", page.contains("<link rel=\"icon\" href=\"data:,\">"))
+        }
+    }
+
+    @Test fun aSilentConnectionFirstIsDroppedAndTheWaitGoesOn() = runBlocking {
+        val ret = LoopbackReturn()
+        val waiting = async(kotlinx.coroutines.Dispatchers.IO) { ret.await(20_000) }
+        Socket("127.0.0.1", URI(ret.address).port).use { // a browser's preconnected socket: open, silent
+            request(ret, "R-3").use { assertEquals(mapOf("result" to "R-3"), waiting.await()) }
+        }
     }
 
     @Test fun loopbackGivesNullWhenNothingComes() = runBlocking {

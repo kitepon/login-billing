@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.Closeable
+import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -31,7 +32,8 @@ interface WebReturn : Closeable {
 
 /**
  * The desktop return (JVM): a raw socket on the literal 127.0.0.1, a free port and a random path made for this login.
- * It answers one matching GET with a page that loads nothing from outside (no referrer, no cache) and closes; other requests get 404.
+ * It answers one matching GET with a page that loads nothing from outside (no referrer, no cache, its icon inline) and closes; other requests
+ * get 404, and a connection that sends nothing within 5 s, or goes away, is dropped while the wait goes on.
  */
 class LoopbackReturn : WebReturn {
     private val socket = ServerSocket(0, 1, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)))
@@ -47,21 +49,18 @@ class LoopbackReturn : WebReturn {
                 // Short accepts, so a cancelled wait ends within a second.
                 socket.soTimeout = left.coerceAtMost(1000).toInt().coerceAtLeast(1)
                 val conn = try { socket.accept() } catch (_: SocketTimeoutException) { ensureActive(); continue }
-                conn.use { c ->
+                val params = conn.use { c ->
                     c.soTimeout = 5000
-                    val target = requestTarget(c.getInputStream())
+                    // A connection that sends no request in time or goes away (a browser's spare socket) is not the return: drop it and wait on.
+                    val target = try { requestTarget(c.getInputStream()) } catch (_: IOException) { return@use null }
                     val query = target?.takeIf { it.substringBefore('?') == path }?.substringAfter('?', "")
-                    val out = c.getOutputStream()
-                    if (query == null) {
-                        out.write(response(404, "Not found.").toByteArray())
-                        out.flush()
-                    } else {
-                        val params = parseQuery(query)
-                        out.write(response(200, if (params.containsKey("result")) "You are signed in. You can close this window and return to the app." else "The sign-in ended. Return to the app.").toByteArray())
-                        out.flush()
-                        return@withContext params
-                    }
+                    val params = query?.let(::parseQuery)
+                    val text = when { params == null -> "Not found."; params.containsKey("result") -> "You are signed in. You can close this window and return to the app."; else -> "The sign-in ended. Return to the app." }
+                    // The browser may have left; what it sent is still the answer.
+                    try { c.getOutputStream().apply { write(response(if (params == null) 404 else 200, text).toByteArray()); flush() } } catch (_: IOException) {}
+                    params
                 }
+                if (params != null) return@withContext params
             }
             @Suppress("UNREACHABLE_CODE") null
         } finally {
@@ -72,13 +71,22 @@ class LoopbackReturn : WebReturn {
     override fun close() = socket.close()
 
     private companion object {
-        /** The target of a "GET <target> HTTP/1.x" request line; reads at most 8 KB. */
+        /**
+         * The target of a "GET <target> HTTP/1.x" request line. The whole head is read, to its empty line (at most 8 KB): a close with unread
+         * bytes resets the connection, and a browser that has not read the page yet then shows an error instead of it.
+         */
         fun requestTarget(input: InputStream): String? {
             val buf = StringBuilder()
-            while (buf.length < 8192) {
+            var lines = 0
+            var length = 0
+            for (n in 0 until 8192) {
                 val b = input.read()
-                if (b < 0 || b == '\n'.code) break
-                if (b != '\r'.code) buf.append(b.toChar())
+                if (b < 0) break
+                if (b == '\r'.code) continue
+                if (b != '\n'.code) { if (lines == 0) buf.append(b.toChar()); length++; continue }
+                if (length == 0 && lines > 0) break
+                lines++
+                length = 0
             }
             val parts = buf.split(' ')
             return if (parts.size == 3 && parts[0] == "GET" && parts[2].startsWith("HTTP/")) parts[1] else null
@@ -90,7 +98,7 @@ class LoopbackReturn : WebReturn {
         }
 
         fun response(status: Int, text: String): String {
-            val body = "<!doctype html><meta charset=\"utf-8\"><title>Sign-in</title><p>$text</p>"
+            val body = "<!doctype html><meta charset=\"utf-8\"><link rel=\"icon\" href=\"data:,\"><title>Sign-in</title><p>$text</p>"
             val reason = if (status == 200) "OK" else "Not Found"
             return "HTTP/1.1 $status $reason\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.toByteArray().size}\r\n" +
                 "Referrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n$body"

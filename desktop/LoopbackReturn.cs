@@ -7,8 +7,8 @@ namespace Kitepon.LoginBilling.Desktop;
 
 /// <summary>
 /// The desktop return of a web sign-in (contract 1.20): a raw socket on the literal 127.0.0.1, a free port and a random path made for this
-/// login. One matching GET is answered with a page that loads nothing from outside (no referrer, no cache), then the socket closes; other
-/// requests get 404. Nothing can be typed in.
+/// login. One matching GET is answered with a page that loads nothing from outside (no referrer, no cache, its icon inline), then the socket closes;
+/// other requests get 404, and a connection that sends nothing within 5 s is dropped while the wait goes on. Nothing can be typed in.
 /// </summary>
 internal sealed class LoopbackReturn : IDisposable
 {
@@ -35,7 +35,10 @@ internal sealed class LoopbackReturn : IDisposable
                 using var client = await listener.AcceptTcpClientAsync(deadline.Token).ConfigureAwait(false);
                 var stream = client.GetStream();
                 stream.ReadTimeout = 5000;
-                var target = await RequestTarget(stream, deadline.Token).ConfigureAwait(false);
+                string? target;
+                // A connection that sends no request in time or goes away (a browser's spare socket) is not the return: drop it and wait on.
+                try { target = await RequestTarget(stream, deadline.Token).ConfigureAwait(false); }
+                catch (Exception e) when ((e is OperationCanceledException or IOException) && !deadline.IsCancellationRequested) { continue; }
                 var q = target?.Split('?', 2);
                 if (q is null || q[0] != path)
                 {
@@ -53,17 +56,23 @@ internal sealed class LoopbackReturn : IDisposable
 
     public void Dispose() => listener.Stop();
 
-    /// <summary>The target of "GET target HTTP/1.x"; at most 8 KB is read.</summary>
+    /// <summary>The target of "GET target HTTP/1.x". The whole head is read, to its empty line (at most 8 KB): a close with unread bytes resets
+    /// the connection, and a browser that has not read the page yet then shows an error instead of it.</summary>
     private static async Task<string?> RequestTarget(NetworkStream stream, CancellationToken ct)
     {
         var line = new List<byte>();
         var one = new byte[1];
-        while (line.Count < 8192)
+        int lines = 0, length = 0;
+        for (var n = 0; n < 8192; n++)
         {
             using var t = CancellationTokenSource.CreateLinkedTokenSource(ct);
             t.CancelAfter(5000);
-            if (await stream.ReadAsync(one, t.Token).ConfigureAwait(false) == 0 || one[0] == '\n') break;
-            if (one[0] != '\r') line.Add(one[0]);
+            if (await stream.ReadAsync(one, t.Token).ConfigureAwait(false) == 0) break;
+            if (one[0] == '\r') continue;
+            if (one[0] != '\n') { if (lines == 0) line.Add(one[0]); length++; continue; }
+            if (length == 0 && lines > 0) break;
+            lines++;
+            length = 0;
         }
         var parts = Encoding.ASCII.GetString(line.ToArray()).Split(' ');
         return parts.Length == 3 && parts[0] == "GET" && parts[2].StartsWith("HTTP/", StringComparison.Ordinal) ? parts[1] : null;
@@ -82,11 +91,15 @@ internal sealed class LoopbackReturn : IDisposable
 
     private static async Task Respond(NetworkStream stream, int status, string text)
     {
-        var body = Encoding.UTF8.GetBytes("<!doctype html><meta charset=\"utf-8\"><title>Sign-in</title><p>" + text + "</p>");
+        var body = Encoding.UTF8.GetBytes("<!doctype html><meta charset=\"utf-8\"><link rel=\"icon\" href=\"data:,\"><title>Sign-in</title><p>" + text + "</p>");
         var head = Encoding.ASCII.GetBytes("HTTP/1.1 " + status + (status == 200 ? " OK" : " Not Found") + "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + body.Length +
             "\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
-        await stream.WriteAsync(head).ConfigureAwait(false);
-        await stream.WriteAsync(body).ConfigureAwait(false);
-        await stream.FlushAsync().ConfigureAwait(false);
+        try
+        {
+            await stream.WriteAsync(head).ConfigureAwait(false);
+            await stream.WriteAsync(body).ConfigureAwait(false);
+            await stream.FlushAsync().ConfigureAwait(false);
+        }
+        catch (IOException) { } // the browser left; what it sent is still the answer
     }
 }

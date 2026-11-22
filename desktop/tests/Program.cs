@@ -274,6 +274,36 @@ foreach (var provider in new[] { "google", "apple" })
     finally { if (Directory.Exists(top)) Directory.Delete(top, true); }
 }
 
+// 10. The desktop return as a real browser meets it (t5d): a request with a whole head, the close after the page, a silent spare connection.
+{
+    const string head = "\r\nUser-Agent: Mozilla/5.0\r\nAccept: text/html\r\nAccept-Language: ja\r\n\r\n";
+    using (var ret = new LoopbackReturn())
+    {
+        var u = new Uri(ret.Address);
+        var waiting = ret.AwaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
+        using var hit = new System.Net.Sockets.TcpClient();
+        await hit.ConnectAsync(IPAddress.Loopback, u.Port);
+        var s = hit.GetStream();
+        await s.WriteAsync(Encoding.ASCII.GetBytes("GET " + u.AbsolutePath + "?result=R-10 HTTP/1.1\r\nHost: " + u.Authority + head));
+        var page = Encoding.UTF8.GetString(await ReadToEnd(s));
+        Check((await waiting)?.GetValueOrDefault("result") == "R-10" && page.StartsWith("HTTP/1.1 200 "), "the return takes a request with a whole head");
+        await Task.Delay(200);
+        Check(SendsAfterClose(hit), "the return closes without a reset (a reset can take the page from a browser that has not read it yet)");
+        Check(page.Contains("<link rel=\"icon\" href=\"data:,\">"), "the page names its icon inline, so the browser asks for nothing more");
+    }
+    using (var ret = new LoopbackReturn())
+    {
+        var u = new Uri(ret.Address);
+        var waiting = ret.AwaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
+        using var spare = new System.Net.Sockets.TcpClient();
+        await spare.ConnectAsync(IPAddress.Loopback, u.Port); // a browser's preconnected socket: open, silent
+        using var hit = new System.Net.Sockets.TcpClient();
+        await hit.ConnectAsync(IPAddress.Loopback, u.Port);
+        await hit.GetStream().WriteAsync(Encoding.ASCII.GetBytes("GET " + u.AbsolutePath + "?result=R-11 HTTP/1.1\r\nHost: " + u.Authority + head));
+        Check((await waiting)?.GetValueOrDefault("result") == "R-11", "a silent connection first is dropped after 5 s and the wait takes the real return");
+    }
+}
+
 Console.WriteLine("desktop checks: all passed");
 return 0;
 
@@ -293,6 +323,14 @@ static HttpRequestMessage Req(HttpMethod m, string url, string? bearer)
 static HttpResponseMessage Reply(int status, string body) => new((HttpStatusCode)status) { Content = new StringContent(body) };
 
 static string? Header(HttpResponseMessage r, string name) => r.Headers.TryGetValues(name, out var v) ? v.FirstOrDefault() : null;
+
+static async Task<byte[]> ReadToEnd(Stream s) { var m = new MemoryStream(); await s.CopyToAsync(m); return m.ToArray(); }
+
+// A reset already received makes the next send fail; after a plain close it is accepted (the peer answers that one with a reset).
+static bool SendsAfterClose(System.Net.Sockets.TcpClient c)
+{
+    try { c.Client.Send([0x78]); return true; } catch (System.Net.Sockets.SocketException) { return false; }
+}
 
 static void Check(bool ok, string what)
 {
