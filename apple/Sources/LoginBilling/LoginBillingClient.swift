@@ -256,6 +256,13 @@ public actor LoginBillingClient {
         try await signIn(deviceLabel: deviceLabel, stopOthers: stopOthers, authorize: { try await AppleSignIn.authorize(anchor: anchor, nonce: $0) }, receipts: StoreKitReceipts.pending)
     }
 
+    /// Contract 1.25, for a dev server only (reached with `@_spi(Testing) import LoginBilling`; compile it into debug builds only): the normal
+    /// sign-in, with an id token the dev server made in place of the Sign in with Apple sheet. `authorize` gets the server's nonce and answers
+    /// the id token; the receipts StoreKit holds go along as with `signIn(anchor:)`, and the pass is a store pass.
+    @_spi(Testing) public func signIn(deviceLabel: String? = nil, stopOthers: Bool = false, authorize: (String) async throws -> String) async throws {
+        try await signIn(deviceLabel: deviceLabel, stopOthers: stopOthers, authorize: authorize, receipts: StoreKitReceipts.pending)
+    }
+
     func signIn(deviceLabel: String? = nil, stopOthers: Bool = false, authorize: (String) async throws -> String, receipts: () async -> [PendingReceipt]) async throws {
         let nonce = try await wire.signinNonce().nonce
         let idToken = try await authorize(nonce)

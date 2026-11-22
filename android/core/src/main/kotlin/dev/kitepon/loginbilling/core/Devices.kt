@@ -329,6 +329,15 @@ class StoreDevice(
     suspend fun signInNonce(): String = wire.call("signin/nonce", buildJsonObject {}, NonceReply.serializer()).value.nonce
 
     /**
+     * Contract 1.25, for a dev server only (debug builds only): asks the server's nonce, takes the id token [idToken] makes for it in place of
+     * the provider's sheet, then the normal [signIn] ([provider] "google" or "apple"), so the pass is a store pass.
+     */
+    suspend fun signInForTesting(provider: String, idToken: suspend (String) -> String, receipts: List<Receipt> = emptyList(), deviceLabel: String? = null, onApplied: (SignInResult) -> Unit = {}): SignInResult {
+        val nonce = signInNonce()
+        return signIn(provider, idToken(nonce), nonce, receipts, deviceLabel, onApplied = onApplied)
+    }
+
+    /**
      * [stopOthers] (contract 1.14, SEC-058): in this one call every older pass of the account is refused and the returned pass starts now;
      * it is how a lost or stolen phone is stopped. The pass kept until now goes as replaces and is refused by the server in the same call.
      */

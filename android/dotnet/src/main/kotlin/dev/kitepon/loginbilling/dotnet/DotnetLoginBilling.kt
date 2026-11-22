@@ -42,6 +42,15 @@ class DotnetLoginBilling(context: Context, serverClientId: String, baseUrl: Stri
     fun signIn(activity: Activity, deviceLabel: String, withPurchases: Boolean, cb: Callback) =
         bridge.run(cb) { lb.signIn(activity, deviceLabel, withPurchases).json() }
 
+    /** Contract 1.25, for a dev server only: [token] answers the id token for the server's nonce through TokenAnswer, once. */
+    fun signInForTesting(provider: String, deviceLabel: String, withPurchases: Boolean, token: TestToken, cb: Callback) = bridge.run(cb) {
+        lb.signInForTesting(provider, { nonce ->
+            val answer = CompletableDeferred<String>()
+            token.token(nonce, TokenAnswer(answer))
+            answer.await()
+        }, deviceLabel, withPurchases).json()
+    }
+
     fun stopAllOthers(activity: Activity, deviceLabel: String, cb: Callback) = bridge.run(cb) { lb.stopAllOthers(activity, deviceLabel).json() }
 
     /** [productIdsJson] is a JSON array of product ids. The answer lists what Play knows; the objects stay here for [purchase]. */
@@ -154,4 +163,14 @@ interface Confirm {
 
 class ConfirmAnswer internal constructor(private val answer: CompletableDeferred<Boolean>) {
     fun answer(yes: Boolean) { answer.complete(yes) }
+}
+
+/** Contract 1.25, dev servers only: the product makes the id token for [token]'s nonce and calls [TokenAnswer.answer] (or [TokenAnswer.fail]) once. */
+interface TestToken {
+    fun token(nonce: String, answer: TokenAnswer)
+}
+
+class TokenAnswer internal constructor(private val answer: CompletableDeferred<String>) {
+    fun answer(idToken: String) { answer.complete(idToken) }
+    fun fail() { answer.completeExceptionally(LoginBillingException("signin_failed")) }
 }

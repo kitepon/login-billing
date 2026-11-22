@@ -83,6 +83,14 @@ class AndroidLoginBilling(
     }
 
     /**
+     * Contract 1.25, for a dev server only (compile the call into debug builds only): the normal sign-in, with an id token the dev server made
+     * for the server's nonce in place of the Credential Manager sheet. [idToken] gets the nonce and answers the token for [provider]
+     * ("google" or "apple"); with [withPurchases] what Play holds goes along as with [signIn]. The pass is a store pass.
+     */
+    suspend fun signInForTesting(provider: String, idToken: suspend (String) -> String, deviceLabel: String = Build.MODEL, withPurchases: Boolean = true): SignInResult =
+        signedIn(withPurchases) { receipts, applied -> device.signInForTesting(provider, idToken, receipts, deviceLabel, applied) }
+
+    /**
      * Another account may own what was refused before, so a sign-in sends everything Play holds; afterwards the run's memory holds
      * only this sign-in's answers (an answer for the previous pass is dropped as pass_changed; contract 1.14, O1).
      */

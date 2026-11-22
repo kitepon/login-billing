@@ -119,6 +119,14 @@ public sealed class LoginBilling(Context context, string serverClientId, string 
     public async Task<SignInResult> SignInAsync(Activity activity, string? deviceLabel = null, bool withPurchases = true) =>
         JsonSerializer.Deserialize((await Call(cb => lb.SignIn(activity, Label(deviceLabel), withPurchases, cb)))!, Wire.Default.SignInResult)!;
 
+    /// <summary>
+    /// Contract 1.25, for a dev server only (compile the call into debug builds only): the normal sign-in, with an id token the dev server made
+    /// for the server's nonce in place of the Credential Manager sheet. <paramref name="idToken"/> gets the nonce and answers the token for
+    /// <paramref name="provider"/> ("google" or "apple"); a failing function ends the sign-in as signin_failed. The pass is a store pass.
+    /// </summary>
+    public async Task<SignInResult> SignInForTestingAsync(string provider, Func<string, Task<string>> idToken, string? deviceLabel = null, bool withPurchases = true) =>
+        JsonSerializer.Deserialize((await Call(cb => lb.SignInForTesting(provider, Label(deviceLabel), withPurchases, new TokenBridge(idToken), cb)))!, Wire.Default.SignInResult)!;
+
     /// <summary>Lost or stolen phone: a Google sign-in that stops every other login of the account; only this phone's new pass survives.</summary>
     public async Task<SignInResult> StopAllOthersAsync(Activity activity, string? deviceLabel = null) =>
         JsonSerializer.Deserialize((await Call(cb => lb.StopAllOthers(activity, Label(deviceLabel), cb)))!, Wire.Default.SignInResult)!;
@@ -185,6 +193,20 @@ public sealed class LoginBilling(Context context, string serverClientId, string 
 
     /// <summary>The kind and entitlements of the kept pass, asked of the server.</summary>
     public async Task<CheckResult> CheckAsync() => JsonSerializer.Deserialize((await Call(lb.Check))!, Wire.Default.CheckResult)!;
+
+    private sealed class TokenBridge(Func<string, Task<string>> idToken) : Java.Lang.Object, ITestToken
+    {
+        public void Token(string nonce, TokenAnswer answer) => _ = Run(nonce, answer);
+
+        // The library waits for exactly one answer; a failing function ends the sign-in.
+        private async Task Run(string nonce, TokenAnswer answer)
+        {
+            string token;
+            try { token = await idToken(nonce); }
+            catch (Exception) { answer.Fail(); return; }
+            answer.Answer(token);
+        }
+    }
 
     private sealed class ConfirmBridge(Func<string, string, Task<bool>> confirm) : Java.Lang.Object, IConfirm
     {
