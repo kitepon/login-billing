@@ -6,6 +6,11 @@ import Foundation
 /// or a pass from a web sign-in (1.20, signed: it never buys; it receives the contract from the person's phone).
 public enum PassKind: String, Sendable { case none, store, handoff, signed }
 
+/// Contract 1.31: whether the server was told of a sign-out; the device is signed out either way.
+/// delivered: ok or pass_* (the pass was already dead), or no pass was kept. notDelivered: no connection, a timeout or any other answer;
+/// the pass dies unused within 14 days, and "stop all others" ends a feared copy.
+public enum SignOutResult: Sendable, Equatable { case delivered, notDelivered }
+
 /// What an approval came to (contract 1.20): the device logged in, declined, or nothing to hand over (the other device already has access).
 public enum ApproveResult: Sendable, Equatable {
     case approved(LinkedDevice)
@@ -486,13 +491,18 @@ public actor LoginBillingClient {
         try linkedDeviceList()?.remove(passId: passId)
     }
 
-    /// Refuses this device's pass, then removes all library data of the account from the device (pass, k, purchase mark, linked devices).
-    /// A pass the server already refuses is just removed; when the call did not reach the server (network error, 5xx) everything stays so the user can retry.
-    public func signOut() async throws {
+    /// Contract 1.31: asks the server once to refuse this device's pass, then removes all library data of the account from the device
+    /// (pass, k, purchase mark, linked devices) whatever the answer: no connection, a 5xx or a 429 sign the device out too, and the result says so.
+    /// Only a record that cannot be removed throws (pass_store_unavailable); then the device is not signed out.
+    @discardableResult
+    public func signOut() async throws -> SignOutResult {
         let sent = slot.current(), at = signInCount
-        do { try await wire.signout() } catch let error as LoginBillingError where error.status == 401 {}
+        var result = SignOutResult.delivered
+        if sent != nil {
+            do { try await wire.signout() } catch let error as LoginBillingError where error.code.hasPrefix("pass_") {} catch { result = .notDelivered }
+        }
         // A sign-in that came in while this was on its way stays as it is (contract 1.15).
-        if sent != nil, signInCount != at { return }
+        if sent != nil, signInCount != at { return result }
         // The pass and K go last: if one removal fails, a retry still finds K to clear the list.
         try linkedDeviceList()?.clear()
         try store.delete(Account.purchaseMark)
@@ -505,6 +515,7 @@ public actor LoginBillingClient {
         skipped = []
         otherAccount = [:]
         signInCount += 1
+        return result
     }
 
     /// checked* carry the one-time secret of a checked handoff (contract 1.17).

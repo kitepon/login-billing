@@ -279,23 +279,37 @@ public sealed class DesktopLoginBilling
     public DelegatingHandler CreateHttpHandler(HttpMessageHandler? inner = null) =>
         new PassHandler(PassHeader, NoteResponse, inner ?? new SocketsHttpHandler { AllowAutoRedirect = false });
 
-    /// <summary>Removes the pass; a pass the server already refuses is just removed; when the call did not reach the server it stays, so it can be retried. An unreadable record is removed without a server call (contract 1.22).</summary>
-    public async Task SignOutAsync(CancellationToken ct = default)
+    /// <summary>Contract 1.31: asks the operator once, then removes the pass whatever the answer (also when <paramref name="ct"/> cancels the call); the result says whether the operator was told. An unreadable record is removed without a server call (1.22). Only a record that cannot be removed throws (pass_store_unavailable).</summary>
+    public async Task<SignOutResult> SignOutAsync(CancellationToken ct = default)
     {
         string? sent;
         long at;
         lock (gate) { sent = KeptOrUnreadable(out _)?.Pass; at = signIn; }
-        if (sent is not null)
+        var result = SignOutResult.Delivered;
+        try
         {
-            try { await wire.Post("signout", [], sent, ct).ConfigureAwait(false); }
-            catch (LoginBillingException e) when (e.Code.StartsWith("pass_", StringComparison.Ordinal)) { }
+            if (sent is not null)
+            {
+                try { await wire.Post("signout", [], sent, ct).ConfigureAwait(false); }
+                catch (LoginBillingException e) { if (!e.Code.StartsWith("pass_", StringComparison.Ordinal)) result = SignOutResult.NotDelivered; }
+            }
         }
-        lock (gate)
+        finally
         {
-            if (signIn != at) return;
-            store.Delete();
-            entitlements = null;
-            signIn++;
+            lock (gate)
+            {
+                // 1.15: a sign-in that came in meanwhile is left as it is.
+                if (signIn == at)
+                {
+                    store.Delete();
+                    entitlements = null;
+                    signIn++;
+                }
+            }
         }
+        return result;
     }
 }
+
+/// <summary>Contract 1.31: whether the operator was told of a sign-out; the device is signed out either way. Delivered: ok or pass_* (already dead), or no pass was kept. NotDelivered: no connection, a timeout or any other answer; the pass dies unused within 14 days.</summary>
+public enum SignOutResult { Delivered, NotDelivered }

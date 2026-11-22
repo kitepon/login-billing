@@ -133,28 +133,6 @@ import Testing
         #expect(await client.entitlements.isEmpty)
     }
 
-    @Test func signOutThatDidNotReachTheServerKeepsEverything() async throws {
-        let store = InMemoryPassStore()
-        let down = serverStub { $0.path == "signout" ? .init(status: 503, body: #"{"error":"internal"}"#) : nil }
-        let client = try await signedInClient(down, store: store)
-        _ = try await client.approveQr("lbq1:" + slot) { _, _ in true }
-        await #expect(throws: LoginBillingError(code: "internal", status: 503)) { try await client.signOut() }
-        for account in [Account.pass, Account.k, Account.purchaseMark, Account.devices(testK)] { #expect(try store.read(account) != nil) }
-    }
-
-    @Test func signOutWithARefusedPassStillDeletesButNetworkFailureKeeps() async throws {
-        let refused = serverStub { $0.path == "signout" ? .init(status: 401, body: #"{"error":"pass_refused"}"#) : nil }
-        let c1 = try await signedInClient(refused)
-        try await c1.signOut()
-        #expect(await c1.pass == nil)
-
-        let down = serverStub { if $0.path == "signout" { throw URLError(.timedOut) } else { return nil } }
-        let c2 = try await signedInClient(down)
-        await #expect(throws: LoginBillingError(code: "network")) { try await c2.signOut() }
-        #expect(await c2.pass == "pass-1")
-        #expect(await c2.k == testK)
-    }
-
     @Test func linkedDevicesAreKeptPerK() throws {
         let store = InMemoryPassStore()
         let a = LinkedDevices(store: store, k: "a"), b = LinkedDevices(store: store, k: "b")

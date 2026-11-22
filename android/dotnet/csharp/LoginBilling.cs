@@ -47,6 +47,8 @@ public sealed record HttpReply(int Status, string Body);
 /// <summary>What the product shows to be logged in by the person's phone: the QR (QrPayload), the typed code and the check number.</summary>
 public sealed record LoginStart(string QrPayload, string ShortCode, string CheckNumber, string ExpiresAt);
 public sealed record ApproveResult(ApproveOutcome Outcome, string? PassId);
+/// <summary>Contract 1.31: whether the operator was told of a sign-out; the device is signed out either way. Delivered: ok or pass_* (already dead), or no pass was kept. NotDelivered: no connection, a timeout or any other answer; the pass dies unused within 14 days.</summary>
+public enum SignOutResult { Delivered, NotDelivered }
 public sealed record LinkedDevice(string PassId, string Label, string LinkedAt);
 public sealed record CheckResult(PassKind Kind, IReadOnlyList<Entitlement> Entitlements);
 internal sealed record EntitlementsAnswer(IReadOnlyList<Entitlement> Entitlements);
@@ -158,8 +160,8 @@ public sealed class LoginBilling(Context context, string serverClientId, string 
     public async Task<HttpReply> AuthorizedRequestAsync(string url, string method = "GET", string? body = null, string contentType = "application/json") =>
         JsonSerializer.Deserialize((await Call(cb => lb.AuthorizedRequest(url, method, body, contentType, cb)))!, Wire.Default.HttpReply)!;
 
-    /// <summary>Removes pass, k, purchase mark and linked devices; if the server was not reached everything stays, so it can be retried.</summary>
-    public Task SignOutAsync() => Call(lb.SignOut);
+    /// <summary>Removes pass, k, purchase mark and linked devices, also when the server was not reached (contract 1.31); the result says whether it was. Only a record that cannot be removed throws (pass_store_unavailable).</summary>
+    public async Task<SignOutResult> SignOutAsync() => await Call(lb.SignOut) == "not_delivered" ? SignOutResult.NotDelivered : SignOutResult.Delivered;
 
     public PassKind PassKind => lb.PassKind() switch { "store" => PassKind.Store, "handoff" => PassKind.Handoff, "signed" => PassKind.Signed, _ => PassKind.None };
 

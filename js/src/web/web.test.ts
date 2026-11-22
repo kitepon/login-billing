@@ -66,13 +66,13 @@ test("desktop: bearer pass kept in the product's store; slot end is reported", a
   await lb.handoffConfirm(phone.pass, { slotId: slotIdFromQr(s.qrPayload)! });
   await waiting;
   assert.equal((await lb.check(saved!)).k, phone.k);
-  await app.signOut();
+  assert.equal(await app.signOut(), "delivered");
   assert.equal(saved, undefined);
   await assert.rejects(app.waitForPass(), (e: unknown) => e instanceof LoginBillingClientError && e.code === "slot_gone");
   assert.throws(() => createWebClient({ baseUrl: "x", carrier: "bearer" }));
 });
 
-test("web client: https only, base origin only, abort, transient errors, offline sign-out keeps the pass", async () => {
+test("web client: https only, base origin only, abort, transient errors, offline sign-out signs out (1.31)", async () => {
   assert.throws(() => createWebClient({ baseUrl: "http://api.example/auth/v1" }));
   assert.ok(createWebClient({ baseUrl: "http://localhost:8787/auth/v1" }));
   const { lb, phone, h } = await setup();
@@ -101,11 +101,13 @@ test("web client: https only, base origin only, abort, transient errors, offline
   assert.equal(await waiting, true, "two 500s did not drop the slot");
   const own = saved!;
   offline = true;
-  await assert.rejects(app.signOut());
-  assert.equal(saved, own, "offline sign-out keeps the pass");
+  assert.ok(own);
+  assert.equal(await app.signOut(), "not_delivered");
+  assert.equal(saved, undefined, "1.31: an offline sign-out signs out");
   offline = false;
-  await app.signOut();
-  assert.equal(saved, undefined);
+  const before = sent.length;
+  assert.equal(await app.signOut(), "delivered", "no pass: nothing was due");
+  assert.equal(sent.length, before, "and nothing is sent");
   const s2 = await app.startLogin("Desktop");
   const ctl = new AbortController();
   const w2 = app.waitForPass(ctl.signal);
@@ -135,4 +137,55 @@ test("own HTTP stack: passHeader for the base origin only; noteResponse keeps a 
   assert.equal(saved, undefined);
   const browser = createWebClient({ baseUrl: "https://api.example/auth/v1" });
   assert.equal(await browser.passHeader("https://api.example/items"), undefined, "cookie mode: the browser carries the pass");
+});
+
+test("1.31: a bearer sign-out always signs out and says whether the server was told; the cookie carrier keeps its error", async () => {
+  const { lb, phone, h, browserFetch, jar } = await setup();
+  let saved: string | undefined;
+  const store: PassStore = { get: async () => saved, set: async (p) => { saved = p; }, delete: async () => { saved = undefined; } };
+  let answer: (() => Promise<Response>) | undefined;
+  const desktopFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = new Request(input, init);
+    if (answer && new URL(req.url).pathname.endsWith("/signout")) return answer();
+    return (await h.handle(req)) ?? new Response("{}", { status: 404 });
+  }) as typeof fetch;
+  const app = createWebClient({ baseUrl: "https://api.example/auth/v1", carrier: "bearer", store, fetch: desktopFetch, pollMs: 2 });
+  for (const [status, error, result] of [[500, "internal", "not_delivered"], [429, "rate_limited", "not_delivered"], [401, "pass_refused", "delivered"]] as const) {
+    saved = "PASS";
+    answer = async () => new Response(JSON.stringify({ error }), { status });
+    assert.equal(await app.signOut(), result, status + " " + error);
+    assert.equal(saved, undefined, status + ": signed out");
+  }
+
+  // A sign-in that lands while an undelivered sign-out is on its way is left as it is.
+  saved = "OLD";
+  const s = await app.startLogin("Desktop");
+  const waiting = app.waitForPass();
+  answer = async () => {
+    await lb.handoffApprove(phone.pass, { shortCode: s.shortCode });
+    await lb.handoffConfirm(phone.pass, { slotId: slotIdFromQr(s.qrPayload)! });
+    await waiting;
+    return new Response('{"error":"internal"}', { status: 503 });
+  };
+  assert.equal(await app.signOut(), "not_delivered");
+  assert.ok(saved && saved !== "OLD", "the new sign-in stays");
+
+  // A record that cannot be removed: the store's error, and the device is not signed out.
+  const stuck = createWebClient({ baseUrl: "https://api.example/auth/v1", carrier: "bearer", fetch: desktopFetch,
+    store: { get: async () => "PASS", set: async () => {}, delete: async () => { throw new Error("pass_store_unavailable"); } } });
+  answer = async () => new Response('{"ok":true}');
+  await assert.rejects(stuck.signOut(), /pass_store_unavailable/);
+
+  // Cookie: only the server can remove the HttpOnly cookie, so an unreached sign-out still throws and the cookie stays.
+  const web = createWebClient({ baseUrl: "https://api.example/auth/v1", fetch: browserFetch, pollMs: 5 });
+  const c = await web.startLogin("Chrome");
+  const cw = web.waitForPass();
+  await lb.handoffApprove(phone.pass, { slotId: slotIdFromQr(c.qrPayload)! });
+  await lb.handoffConfirm(phone.pass, { slotId: slotIdFromQr(c.qrPayload)! });
+  await cw;
+  const offline = createWebClient({ baseUrl: "https://api.example/auth/v1", fetch: (async () => { throw new TypeError("network down"); }) as typeof fetch });
+  await assert.rejects(offline.signOut(), (e: unknown) => e instanceof LoginBillingClientError && e.code === "unreachable");
+  assert.ok(jar.get("lb_pass"), "the cookie is still there");
+  assert.equal(await web.signOut(), "delivered");
+  assert.equal(jar.size, 0);
 });
