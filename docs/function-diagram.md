@@ -46,10 +46,11 @@ Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/librar
 | handoffTake | slotId, takeSecret, carrier?, accept? | pending, or pass with the approver's payload? and tag?; a checked cookie take: held (tags, no pass) until accept true (pass) or false (dropped) | slot_gone |
 | refuse | store pass, passId | ok | pass_*, not_store_device, bad_request (other K) |
 | signOut | any pass | ok (own pass id refused) | pass_* |
+| endAllLogins (1.32; not on the wire, no client call: the product's own account-deletion code) | any pass | ok and no pass: notbefore:<K> = max(now, the caller's start + 1 ms) (never below a kept notBefore: a valid caller started at or after it) for the pass lifetime, so every pass of K begun before the call dies at its next check, the caller's included; nothing issued or renewed; onPassEnded { k, all: true } once | pass_* (nothing written) |
 | deriveK | provider, subject | K | - |
 | known | K | active, none, unknown | - |
 | onNone | callback(K) | - | - |
-| onPassEnded | callback({ k, passId } or { k, allExcept: passId }) (contract 1.19) | called after the refusal is written, in refuse, signOut, a replaced pass in signIn (with that pass's own k) and signIn with stopOthers (allExcept = the new pass); never for an expiry; a throwing listener never fails the call; nothing stored or retried | - |
+| onPassEnded | callback({ k, passId }, { k, allExcept: passId } or { k, all: true }) (contract 1.19; all: 1.32) | called after the refusal is written, in refuse, signOut, a replaced pass in signIn (with that pass's own k), signIn with stopOthers (allExcept = the new pass) and endAllLogins (all); never for an expiry; a throwing listener never fails the call; nothing stored or retried | - |
 
 ## Every device signs in (contract 1.20; server part 0.10.0)
 | Function | Input | Output | Fails with |

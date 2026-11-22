@@ -559,3 +559,113 @@ test("1.22 F1: a full anonymous slot budget leaves a signed start working (separ
   assert.equal(DEFAULT_BUDGETS.sslot, 20_000);
   assert.equal(DEFAULT_BUDGETS.scode, 20_000);
 });
+
+// ---- 1.32: endAllLogins, for a product's account deletion (server part only) ----
+const keysOf = (s: MemoryStorage) => new Set((s as unknown as { items: Map<string, unknown> }).items.keys());
+
+test("1.32 endAllLogins: from a store, a signed and a handoff pass, every login of K before the call ends, the caller's included; another K lives; a sign-in after lives", async () => {
+  for (const from of ["store", "signed", "handoff"] as const) {
+    storage = new MemoryStorage(now);
+    const lb = make(webConfig());
+    const events: unknown[] = [];
+    lb.onPassEnded((e) => events.push(e));
+    const phone = await paidPhone(lb);
+    const phone2 = await paidPhone(lb);
+    const pc = await signedDevice(lb);
+    const s = await lb.handoffStart({ deviceLabel: "PC" });
+    await lb.handoffApprove(phone.pass, { slotId: s.slotId });
+    await lb.handoffConfirm(phone.pass, { slotId: s.slotId });
+    const handoff = ((await lb.handoffTake({ slotId: s.slotId, takeSecret: s.takeSecret })) as { pass: string }).pass;
+    const other = await paidPhone(lb, "other-subject");
+    // An open slot confirmed before the call and taken after it.
+    const late = await lb.handoffStart({ deviceLabel: "late" });
+    await lb.handoffApprove(phone.pass, { slotId: late.slotId });
+    await lb.handoffConfirm(phone.pass, { slotId: late.slotId });
+    // A renewal and a receipt answer issued before the call.
+    clock += 25 * 3_600_000;
+    const renewed = (await lb.check(phone2.pass)).renewedPass!;
+    assert.ok(renewed);
+    const receiptPass = (await lb.attachReceipt(phone.pass, [{ store: "apple", transactionId: "1001" }])).pass;
+    // A ticket for a user's own server, issued before the call.
+    const { code: c } = await lb.proveStart(phone.pass, { audience: AUD, nonce: NONCE, ticketFor: "ticket-value" });
+    const ticket = (await lb.proveTake({ code: c, audience: AUD, nonce: NONCE })).ticket!;
+    assert.ok(ticket);
+
+    const caller = { store: phone.pass, signed: pc.pass, handoff }[from];
+    const before = keysOf(storage);
+    events.length = 0;
+    assert.deepEqual(await lb.endAllLogins(caller), { ok: true }, from + ": ok and no pass");
+    const added = [...keysOf(storage)].filter((key) => !before.has(key));
+    assert.deepEqual(added, ["notbefore:" + phone.k], from + ": nothing new but the notBefore record");
+    assert.deepEqual(events, [{ k: phone.k, all: true }], from + ": onPassEnded once");
+    // The approver's login is ended, so the slot gives nothing.
+    await assert.rejects(lb.handoffTake({ slotId: late.slotId, takeSecret: late.takeSecret }), code("slot_gone"), from + ": a slot confirmed before the call");
+    for (const [name, pass] of [["store", phone.pass], ["second store", phone2.pass], ["signed", pc.pass], ["handoff", handoff], ["renewed", renewed], ["receipt answer", receiptPass]] as const) {
+      await assert.rejects(lb.check(pass), code("pass_refused"), from + ": " + name);
+    }
+    await assert.rejects(lb.ticketCheck({ ticket }), code("ticket_ended"), from + ": the ticket");
+    assert.equal((await lb.check(other.pass)).k, other.k, from + ": another K still checks");
+    clock += 1;
+    const again = await paidPhone(lb);
+    assert.equal((await lb.check(again.pass)).k, phone.k, from + ": a sign-in after the call gets a working pass");
+    // The record's expiry is the pass lifetime.
+    clock += 14 * 86_400_000 - 2;
+    assert.ok(await storage.get("notbefore:" + phone.k), from + ": kept until the pass lifetime");
+    clock += 1;
+    assert.equal(await storage.get("notbefore:" + phone.k), undefined, from + ": then gone");
+  }
+});
+
+test("1.32 endAllLogins: a pass begun in the same millisecond dies too; a notBefore ahead of this clock is never lowered", async () => {
+  const lb = make(webConfig());
+  const phone = await paidPhone(lb);
+  await lb.endAllLogins(phone.pass); // the same clock value as the sign-in
+  await assert.rejects(lb.check(phone.pass), code("pass_refused"), "same millisecond");
+  await storage.put("notbefore:" + phone.k, String(clock + 60_000), 86_400_000); // a stop on a server whose clock runs ahead
+  clock += 1;
+  const { nonce } = await lb.signInNonce();
+  const ahead = await lb.signIn({ provider: "apple", idToken: await appleToken({ nonce: await sha(nonce) }), nonce, stopOthers: true });
+  await lb.endAllLogins(ahead.pass);
+  assert.ok(Number(await storage.get("notbefore:" + phone.k)) > clock + 60_000 - 1, "above the earlier value");
+  await assert.rejects(lb.check(ahead.pass), code("pass_refused"), "the caller started ahead of this clock and still dies");
+});
+
+const valuesOf = (s: MemoryStorage) => [...(s as unknown as { items: Map<string, { value: string; until: number }> }).items].map(([k, v]) => k + "=" + v.value + "@" + v.until).sort();
+
+test("1.32 endAllLogins: an invalid, refused or expired pass answers pass_* and writes nothing; no wire route reaches it", async () => {
+  const lb = make(webConfig());
+  const expired = await paidPhone(lb);
+  clock += 15 * 86_400_000;
+  const refused = await paidPhone(lb);
+  await lb.signOut(refused.pass);
+  const live = await paidPhone(lb);
+  const events: unknown[] = [];
+  lb.onPassEnded((e) => events.push(e));
+  const before = valuesOf(storage);
+  for (const [c, pass] of [["pass_invalid", "not-a-pass"], ["pass_refused", refused.pass], ["pass_expired", expired.pass]] as const) {
+    await assert.rejects(lb.endAllLogins(pass), code(c), c);
+  }
+  assert.deepEqual(valuesOf(storage), before, "pass_* writes nothing");
+  assert.deepEqual(events, [], "and ends nothing");
+
+  // Every route of section 4, POST and GET, with the live pass, and the names it could have had.
+  let reached = 0;
+  const spy = { ...lb, endAllLogins: async () => { reached++; return { ok: true as const }; } };
+  const h = createHandler(spy, { prefix: "/auth/v1", origins: [ORIGIN] });
+  const routes = ["websignin/start", "websignin/take", "websignin/callback", "prove/start", "prove/take", "ticket/check", "check", "signin/nonce", "signin", "receipt", "handoff/start", "handoff/approve", "handoff/confirm", "handoff/take", "refuse", "signout", "endalllogins", "endAllLogins", "end-all-logins", "endall", "me", "account"];
+  for (const route of routes) for (const method of ["POST", "GET"]) {
+    await h.handle(new Request("https://api.example/auth/v1/" + route, { method, headers: { authorization: "Bearer " + live.pass, "content-type": "application/json", origin: ORIGIN }, ...(method === "POST" ? { body: "{}" } : {}) }));
+  }
+  assert.equal(reached, 0, "no route calls endAllLogins");
+});
+
+test("1.32 endAllLogins, stated: a web sign-in whose provider step ended before the call and whose take comes after starts at the take and lives", async () => {
+  const lb = make(webConfig());
+  const phone = await paidPhone(lb);
+  const w = await webUpTo(lb, "apple");
+  clock += 1;
+  await lb.endAllLogins(phone.pass);
+  clock += 1;
+  const r = await lb.webSignInTake({ loginId: w.started.loginId, secret: SECRET, resultCode: resultOf(w.cb) });
+  assert.equal((await lb.check(r.pass)).k, phone.k);
+});

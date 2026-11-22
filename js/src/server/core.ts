@@ -66,7 +66,8 @@ export type LoginBillingConfig = {
 
 /** Public outputs (contract 1.18): k, kind, passId, entitlements, renewedPass. pid (= passId), label and refs are not part of the contract and may change. */
 /** A login ended by the server part (contract 1.19): one pass, or every pass of K except the new one. Nothing is stored for it. */
-export type PassEnded = { k: string; passId: string } | { k: string; allExcept: string };
+/** 1.19; 1.32 adds { k, all: true }: every login of K ended (endAllLogins). */
+export type PassEnded = { k: string; passId: string } | { k: string; allExcept: string } | { k: string; all: true };
 
 export type Checked = { k: string; kind: PassKind; passId: string; pid: string; label: string; refs: Ref[]; entitlements: Entitlement[]; renewedPass?: string };
 
@@ -729,6 +730,18 @@ export function createLoginBilling(config: LoginBillingConfig) {
     return { ok: true as const };
   }
 
+  /**
+   * 1.32: ends every login of the pass's K, the caller's included, for a product's account deletion; not on the wire, no client call.
+   * The stop-all-others record of K, after the caller's own start, so a login begun in this same millisecond dies too. It is never lowered:
+   * a valid caller started at or after any kept notBefore, so its start + 1 is above it. Nothing is issued or renewed.
+   */
+  async function endAllLogins(token: string) {
+    const body = await openValid(token);
+    await config.storage.put("notbefore:" + body.k, String(Math.max(now(), body.iat + 1)), lifetimeMs);
+    passEnded({ k: body.k, all: true });
+    return { ok: true as const };
+  }
+
   return {
     allow,
     webSignInStart,
@@ -747,10 +760,11 @@ export function createLoginBilling(config: LoginBillingConfig) {
     handoffTake,
     refuse,
     signOut,
+    endAllLogins,
     deriveK,
     known: (k: string) => answers.known(k),
     onNone: (callback: (k: string) => void) => { noneListeners.push(callback); },
-    /** Called when the server part ends a login (refuse, signOut, a replaced pass, stopOthers); not for a pass that simply expires (contract 1.19). */
+    /** Called when the server part ends a login (refuse, signOut, a replaced pass, stopOthers, endAllLogins); not for a pass that simply expires (contract 1.19). */
     onPassEnded: (callback: (event: PassEnded) => void) => { endedListeners.push(callback); },
     passLifetimeSeconds: lifetimeMs / 1000,
   };
