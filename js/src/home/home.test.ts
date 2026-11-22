@@ -285,3 +285,33 @@ test("1.0.2: a valid session asking for what it may not do gets 403 FORBIDDEN an
   for (let i = 0; i < 15; i++) await assert.rejects(home.consoleLogin(12345, "peer-c"), code("LOGIN_INPUT_INVALID"));
   await assert.rejects(home.consoleLogin("well-formed-but-unknown", "peer-c"), code("LOGIN_CODE_INVALID"), "malformed tries were never counted");
 });
+
+// selfhosted-form 1.0.3: a device that signed in by itself is in no phone's list; this list carries its pass id, so the owner's phone stops it.
+test("home 1.0.3: sessions carry the pass id of an account session; the owner's phone stops that one login; it ends at its next check", async () => {
+  const { p } = await bound();
+  const self = await phone(OWNER, false); // a device of the owner that signed in by itself: no phone approved it
+  const entered = await home.prove(await proofInput(self.pass), "peer-a");
+  await home.consoleLogin((await home.consoleIssue()).code, "peer-a");
+  const list = await home.sessions();
+  const own = list.find((s) => s.id === entered.sessionId)!;
+  assert.equal(own.passId, (await lb.check(self.pass)).pid, "the login this session hangs on");
+  const consoles = list.filter((s) => s.kind === "console");
+  assert.equal(consoles.length, 1);
+  assert.equal("passId" in consoles[0]!, false, "a console session has none");
+  const stranger = await phone("stranger-" + OWNER);
+  await assert.rejects(lb.refuse(stranger.pass, own.passId!), (e: { code?: string }) => e.code === "bad_request", "another account's id is refused");
+  await lb.refuse(p.pass, own.passId!);
+  clock += 11 * 60_000;
+  const { events } = await home.sweep({ used: [entered.sessionId] });
+  assert.ok(events.some((e) => e.type === "session.ended" && e.sessionId === entered.sessionId), JSON.stringify(events));
+  assert.equal((await home.sessions()).some((s) => s.id === entered.sessionId), false);
+});
+
+test("home 1.0.3: a state saved before 0.18.5 whose account session has no pid lists it without a pass id", async () => {
+  await bound();
+  for (const s of store.doc!.sessions) delete s.pid;
+  home = createHomePart({ operator: "https://op.example/auth/v1", store, fetch: opFetch, now });
+  const list = await home.sessions();
+  assert.equal(list.length, 1);
+  assert.equal(list[0]!.passId, undefined);
+});
