@@ -22,7 +22,7 @@ test("testing entry: a product test signs in and attaches purchases on the real 
   assert.equal(r.entitlements[0]?.productId, "monthly");
   kit.google.subscriptions["tok"] = { subscriptionState: "SUBSCRIPTION_STATE_ACTIVE", acknowledgementState: "ACKNOWLEDGEMENT_STATE_PENDING", lineItems: [{ productId: "monthly", expiryTime: new Date(Date.now() + 86400_000).toISOString() }] };
   const g = await lb.signInNonce();
-  const s = await lb.signIn({ provider: "google", idToken: await kit.googleIdToken({ aud: "web-client", sub: "user-2", nonce: g.nonce }), nonce: g.nonce, receipts: [{ store: "google", productId: "monthly", purchaseToken: "tok" }] });
+  const s = await lb.signIn({ provider: "google", idToken: await kit.googleIdToken({ aud: "web-client.apps.googleusercontent.com", sub: "user-2", nonce: g.nonce }), nonce: g.nonce, receipts: [{ store: "google", productId: "monthly", purchaseToken: "tok" }] });
   assert.deepEqual(s.receiptResults, [{ result: "attached" }]);
   assert.equal(kit.google.subscriptions["tok"]!.acknowledgementState, "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED");
   kit.down = true;
