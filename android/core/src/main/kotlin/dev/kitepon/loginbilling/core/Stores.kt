@@ -30,9 +30,10 @@ interface LinkedDevicesStore {
 /**
  * What sign-in handed out for this account: [purchaseMark] goes on every purchase. Neither is a secret, but both are removed at sign-out.
  * [kind] (1.20): "signed" after a web sign-in; null for a native sign-in and for an install from before 1.20 (read as store, as before).
+ * [origin] (1.29): the base origin of the instance that wrote it; null in a record from before 0.18.6 (read as the instance's own).
  */
 @Serializable
-data class Account(val k: String, val purchaseMark: String, val kind: String? = null) {
+data class Account(val k: String, val purchaseMark: String, val kind: String? = null, val origin: String? = null) {
     // K is the account number: never printed (contract 1.14).
     override fun toString() = "Account(…)"
 }
@@ -106,4 +107,65 @@ class FileLinkedDevicesStore(private val files: LibraryFiles) : LinkedDevicesSto
     override fun clear() = files.delete(NAME)
     private fun save(devices: List<LinkedDevice>) = files.write(NAME, LinkedDevices.encode(devices).toByteArray(Charsets.UTF_8))
     private companion object { const val NAME = "linked.json" }
+}
+
+/**
+ * Contract 1.29: what an instance keeps carries its base origin, and an instance uses only a record of its own origin. A record of another
+ * origin is neither sent nor overwritten: reading it for a call answers pass_store_unavailable (detail other_origin). A record from before
+ * 0.18.6 has no origin: it is read as before and gets the origin at its next write. The pass is kept as "o1 <origin> <pass>".
+ */
+internal class OriginPassStore private constructor(val inner: PassStore, val origin: String) : PassStore {
+    override fun get(): String? {
+        val raw = inner.get() ?: return null
+        if (!raw.startsWith(PREFIX)) return raw
+        val rest = raw.substring(PREFIX.length)
+        val at = rest.indexOf(' ')
+        if (at < 0) throw LoginBillingException("pass_store_unavailable")
+        if (rest.substring(0, at) != origin) throw otherOrigin()
+        return rest.substring(at + 1)
+    }
+
+    override fun set(pass: String) { ownOrUnreadable(); inner.set("$PREFIX$origin $pass") }
+    override fun delete() { ownOrUnreadable(); inner.delete() }
+
+    // An unreadable record may still be replaced or removed as before; only another origin's record is left alone.
+    private fun ownOrUnreadable() {
+        try { get() } catch (e: LoginBillingException) { if (e.detail == OTHER_ORIGIN) throw e }
+    }
+
+    companion object {
+        private const val PREFIX = "o1 "
+        fun of(store: PassStore, origin: String): PassStore = if (store is OriginPassStore && store.origin == origin) store else OriginPassStore(innerOf(store), origin)
+        fun innerOf(store: PassStore): PassStore = if (store is OriginPassStore) store.inner else store
+    }
+}
+
+internal class OriginAccountStore private constructor(private val inner: AccountStore, private val origin: String) : AccountStore {
+    override fun get(): Account? = inner.get()?.also { if (it.origin != null && it.origin != origin) throw otherOrigin() }
+    override fun set(account: Account) { get(); inner.set(account.copy(origin = origin)) }
+    override fun delete() { get(); inner.delete() }
+
+    companion object {
+        fun of(store: AccountStore, origin: String): AccountStore = if (store is OriginAccountStore && store.origin == origin) store else OriginAccountStore(store, origin)
+    }
+}
+
+internal const val OTHER_ORIGIN = "other_origin"
+private fun otherOrigin() = LoginBillingException("pass_store_unavailable", detail = OTHER_ORIGIN)
+
+/**
+ * Contract 1.29: in one process, an instance on a store that a live instance of another origin uses is refused when it is made (store_in_use,
+ * a programming error). The same origin may make it again (an app that re-creates its instance). Owners are held weakly: a dropped instance
+ * frees its store. Stores are told apart by equals: the library's own stores by their place, a product's store object by itself.
+ */
+internal object StoreClaims {
+    private class Claim(val origin: String, owner: Any) { val owner = java.lang.ref.WeakReference(owner) }
+    private val claims = java.util.WeakHashMap<Any, MutableList<Claim>>()
+
+    @Synchronized fun claim(store: Any, origin: String, owner: Any) {
+        val list = claims.getOrPut(store) { mutableListOf() }
+        list.removeAll { it.owner.get() == null }
+        if (list.any { it.origin != origin }) throw IllegalStateException("store_in_use")
+        list += Claim(origin, owner)
+    }
 }

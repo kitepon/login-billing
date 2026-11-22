@@ -99,7 +99,7 @@ class HomeConnectionTest {
         val e = failure { home.endHomeSession() }
         assertEquals(401, e.status)
         assertEquals("UNAUTHORIZED", e.code)
-        assertNull(store.get())
+        assertNull(store.kept())
         assertNull(home.homeHeader(base))
     }
 
@@ -114,16 +114,16 @@ class HomeConnectionTest {
 
     @Test fun cannotJudgeKeepsTheRecordAndANewTicketForIsDue() = runBlocking {
         connect()
-        val kept = store.get()
+        val kept = store.kept()
         server.enqueue(answer(7))
         server.enqueue(reply(503, """{"error":"LOGIN_OPERATOR_UNREACHABLE"}"""))
         val e = failure { home.reproveIfDue("push-hash-2") }
         assertEquals("LOGIN_OPERATOR_UNREACHABLE", e.code)
-        assertEquals(kept, store.get())
+        assertEquals(kept, store.kept())
         assertEquals("push-hash-2", proofs.last().third)
         server.enqueue(reply(500, "{}"))
         assertEquals(500, failure { home.endHomeSession() }.status)
-        assertEquals("a failed end keeps the record for a retry", kept, store.get())
+        assertEquals("a failed end keeps the record for a retry", kept, store.kept())
     }
 
     @Test fun withoutTicketForARandomValueIsKeptAndEndClears() = runBlocking {
@@ -139,7 +139,7 @@ class HomeConnectionTest {
         home.endHomeSession()
         repeat(4) { server.takeRequest() }
         assertEquals("DELETE", server.takeRequest().method)
-        assertNull(store.get())
+        assertNull(store.kept())
     }
 
     @Test fun refusedInputSendsNothing() = runBlocking {
@@ -154,14 +154,14 @@ class HomeConnectionTest {
     @Test fun aRefusedProofKeepsNoRecord() = runBlocking {
         server.enqueue(answer(5)); server.enqueue(answer(6))
         assertEquals("NOT_OWNER_ACCOUNT", failure { home.connectHome(base, "android") }.code)
-        assertNull(store.get())
+        assertNull(store.kept())
     }
 
     @Test fun aForbiddenActionKeepsTheToken() = runBlocking {
         connect()
-        val kept = store.get()
+        val kept = store.kept()
         server.enqueue(reply(403, """{"error":"FORBIDDEN"}"""))
         assertEquals("FORBIDDEN", failure { home.endHomeSession() }.code)
-        assertEquals(kept, store.get())
+        assertEquals(kept, store.kept())
     }
 }

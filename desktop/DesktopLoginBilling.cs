@@ -45,7 +45,8 @@ public sealed class DesktopLoginBilling
     public DesktopLoginBilling(string baseUrl, IPassStore store, HttpMessageHandler? transport = null)
     {
         wire = new Wire(baseUrl, transport);
-        this.store = store;
+        this.store = new OriginStore(store, wire.Origin);
+        StoreClaims.Take(store, wire.Origin, this);
     }
 
     private StoredPass? Kept() { lock (gate) return store.Read(); }
@@ -55,7 +56,8 @@ public sealed class DesktopLoginBilling
     {
         unreadable = false;
         try { return Kept(); }
-        catch (LoginBillingException e) when (e.Code == "pass_store_unavailable") { unreadable = true; return null; }
+        // Contract 1.29: another origin's record is not "unreadable": it is never replaced or removed.
+        catch (LoginBillingException e) when (e.Code == "pass_store_unavailable" && e.Detail != OriginStore.OtherOrigin) { unreadable = true; return null; }
     }
 
     /// <summary>Contract 1.22: the provider address is opened only when it is https, without user info, on the default port and on the provider's own host.</summary>

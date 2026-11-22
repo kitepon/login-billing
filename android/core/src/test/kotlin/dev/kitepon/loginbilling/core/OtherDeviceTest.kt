@@ -45,7 +45,7 @@ class OtherDeviceTest : ServerTest() {
             assertEquals("SECRET-TAKE", b["takeSecret"]!!.jsonPrimitive.content)
             assertEquals("bearer", b["carrier"]!!.jsonPrimitive.content)
         }
-        assertEquals("PASS-NEW", passes.get())
+        assertEquals("PASS-NEW", passes.kept())
         assertEquals("PASS-NEW", device.pass)
     }
 
@@ -57,7 +57,7 @@ class OtherDeviceTest : ServerTest() {
         server.enqueue(reply(200, """{"status":"ready","pass":"PASS-NEW"}"""))
         device.startLogin("Linux PC")!!
         device.waitForPass()
-        assertEquals("PASS-NEW", passes.get())
+        assertEquals("PASS-NEW", passes.kept())
         assertEquals(5, server.requestCount)
 
         server.enqueue(reply(200, started))
@@ -89,7 +89,7 @@ class OtherDeviceTest : ServerTest() {
         server.enqueue(reply(410, """{"error":"slot_gone"}"""))
         device.startLogin("Linux PC")!!
         assertEquals("slot_gone", failure { device.waitForPass() }.code)
-        assertNull(passes.get())
+        assertNull(passes.kept())
         assertEquals("bad_request", failure { device.waitForPass() }.code)
     }
 
@@ -109,7 +109,7 @@ class OtherDeviceTest : ServerTest() {
         assertEquals("""{"a":1}""", req.body!!.utf8())
         assertEquals(200, r.status)
         assertEquals("""{"hello":1}""", r.body)
-        assertEquals("PASS2", passes.get())
+        assertEquals("PASS2", passes.kept())
     }
 
     @Test fun authorizedRequestReturnsErrorAnswersAsTheyAre() = runBlocking {
@@ -125,11 +125,11 @@ class OtherDeviceTest : ServerTest() {
         passes.set("PASS1")
         server.enqueue(reply(401, """{"error":"pass_refused"}"""))
         assertEquals(401, device.authorizedRequest(server.url("/api/x").toString()).status)
-        assertNull(passes.get())
+        assertNull(passes.kept())
         passes.set("PASS1")
         server.enqueue(reply(401, """{"error":"login_needed"}"""))
         device.authorizedRequest(server.url("/api/x").toString())
-        assertEquals("PASS1", passes.get())
+        assertEquals("PASS1", passes.kept())
     }
 
     @Test fun authorizedRequestToAnotherOriginSendsNothing() = runBlocking {
@@ -148,6 +148,6 @@ class OtherDeviceTest : ServerTest() {
         server.enqueue(reply(200, """{"ok":true}"""))
         device.signOut()
         assertEquals("Bearer PASS1", server.takeRequest().headers["Authorization"])
-        assertNull(passes.get())
+        assertNull(passes.kept())
     }
 }

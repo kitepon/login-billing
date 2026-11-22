@@ -65,7 +65,7 @@ class HandoffPassTest : ServerTest() {
         account.delete()
         assertEquals("signed_in", failure { device.startLogin("Pixel")!! }.code)
         assertEquals(0, server.requestCount)
-        assertEquals("HANDOFF-PASS", passes.get())
+        assertEquals("HANDOFF-PASS", passes.kept())
     }
 
     @Test fun aHandoffPassNeverBuysNorSendsReceiptsNorActsAsAStoreDevice() = runBlocking {
@@ -77,7 +77,7 @@ class HandoffPassTest : ServerTest() {
         assertEquals("not_store_device", failure { device.linkedDevices() }.code)
         assertEquals("not_store_device", failure { device.stop("pid") }.code)
         assertEquals(before, server.requestCount)
-        assertEquals("HANDOFF-PASS", passes.get())
+        assertEquals("HANDOFF-PASS", passes.kept())
     }
 
     @Test fun aHandoffPassStillCarriesRequestsAndRenews() = runBlocking {
@@ -85,7 +85,7 @@ class HandoffPassTest : ServerTest() {
         server.enqueue(reply(200, "{}", RENEWED_PASS_HEADER to "HANDOFF-RENEWED"))
         device.authorizedRequest(server.url("/api/me").toString())
         assertEquals("Bearer HANDOFF-PASS", server.takeRequest().headers["Authorization"])
-        assertEquals("HANDOFF-RENEWED", passes.get())
+        assertEquals("HANDOFF-RENEWED", passes.kept())
         assertEquals(PassKind.HANDOFF, device.passKind)
         assertEquals("Bearer HANDOFF-RENEWED", device.passHeader(server.url("/api/x").toString()))
     }
@@ -98,7 +98,7 @@ class HandoffPassTest : ServerTest() {
         account.set(Account("k", "m"))
         linked.add(LinkedDevice("p1", "PC", "t"))
         assertEquals("signed_in", failure { device.waitForPass() }.code)
-        assertEquals("STORE-PASS", passes.get())
+        assertEquals("STORE-PASS", passes.kept())
         assertEquals(Account("k", "m"), account.get())
         assertEquals(1, linked.list().size)
         assertEquals(PassKind.STORE, device.passKind)
@@ -115,7 +115,7 @@ class HandoffPassTest : ServerTest() {
         val d = StoreDevice(wire, passes, linked, account = brokenAccount)
         server.enqueue(reply(200, """{"pass":"STORE-PASS","k":"k1","purchaseMark":"m1","entitlements":[]}"""))
         try { d.signIn("google", "ID", "N"); throw AssertionError("expected the write to fail") } catch (_: java.io.IOException) {}
-        assertNull(passes.get())
+        assertNull(passes.kept())
         assertEquals(PassKind.NONE, d.passKind)
     }
 

@@ -27,7 +27,7 @@ class AccountMismatchTest : ServerTest() {
         val b = server.takeRequest().json()
         assertEquals(a, b["heldK"]!!.jsonPrimitive.content)
         assertEquals("PASS-A", b["replaces"]!!.jsonPrimitive.content)
-        assertEquals("PASS-A", passes.get())
+        assertEquals("PASS-A", passes.kept())
         assertEquals(Account(a, a), account.get())
         assertEquals(1, linked.list().size)
         assertEquals(PassKind.STORE, device.passKind)
@@ -46,7 +46,7 @@ class AccountMismatchTest : ServerTest() {
         }
         val r = device.attachReceipts(listOf(Receipt("google", productId = "pro", purchaseToken = "T")))
         assertEquals(listOf(ReceiptOutcome.ATTACHED), r.receiptResults)
-        assertEquals("PASS-A2", passes.get())
+        assertEquals("PASS-A2", passes.kept())
     }
 
     @Test fun theHeldAccountIsSentAlsoWhenThePassIsGoneAndOnTheIdOnlyRoute() = runBlocking {

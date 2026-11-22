@@ -131,7 +131,7 @@ foreach (var provider in new[] { "google", "apple" })
         var d = new DesktopLoginBilling(api, fs);
         Check((await Fails(() => d.CheckAsync())).Code == "pass_store_unavailable" && (await Fails(() => Task.FromResult(d.SignedIn))).Code == "pass_store_unavailable", "calls nobody asked for over a damaged record: pass_store_unavailable");
         Check((await Fails(() => d.StartLoginAsync("Linux PC"))).Code == "pass_store_unavailable", "starting a phone login over a damaged record: pass_store_unavailable");
-        var offline = new DesktopLoginBilling("http://127.0.0.1:1/auth/v1", fs, new FakeTransport(null));
+        var offline = new DesktopLoginBilling(api, fs, new FakeTransport(null)); // same origin as d (1.29: one store, one origin)
         Check((await Fails(() => offline.SignInWebAsync("google", _ => Task.CompletedTask, stopOthers: true))).Code == "pass_store_unavailable" && File.ReadAllText(file) == "not json", "stopOthers over a damaged record: refused before any request, record untouched");
         await d.SignInWebAsync("google", Browser("person-f"));
         Check(fs.Read() is { Kind: "signed" } && d.SignedIn, "a plain sign-in over a damaged record goes through and replaces it");
@@ -326,6 +326,46 @@ foreach (var provider in new[] { "google", "apple" })
     finally { if (Directory.Exists(top)) Directory.Delete(top, true); }
 }
 
+// 12. Contract 1.29: the library keeps two instances apart itself. Start state: a temp folder that does not exist, new memory stores.
+{
+    var top = Path.Combine(Path.GetTempPath(), "lb-apart-" + Guid.NewGuid().ToString("N"));
+    var foreignApi = api.Replace("127.0.0.1", "localhost");
+    try
+    {
+        var path = Path.Combine(top, "pass");
+        var home = new DesktopLoginBilling(api, new FilePassStore(path));
+        Check(Refused(() => new DesktopLoginBilling(foreignApi, new FilePassStore(path))), "1.29: a second instance of another origin on the same pass file is refused when it is made");
+        var mem = new MemoryPassStore();
+        var m1 = new DesktopLoginBilling(api, mem);
+        Check(Refused(() => new DesktopLoginBilling(foreignApi, mem)), "1.29: the same for one store object");
+        _ = new DesktopLoginBilling(api, mem);
+        Check(!home.SignedIn && !m1.SignedIn, "1.29: the same origin may make its instance again");
+
+        var other = new MemoryPassStore();
+        var foreign = new StoredPass("PASS-OF-OTHER", "signed", "K", "https://other.example:443"); // as another process's instance left it
+        other.Write(foreign);
+        var b = new DesktopLoginBilling(api, other);
+        var opened = false;
+        Check((await Fails(() => Task.FromResult(b.PassHeader(api + "/check")))).Code == "pass_store_unavailable", "1.29: another origin's pass is not given to the own stack");
+        Check((await Fails(() => b.CheckAsync())).Code == "pass_store_unavailable", "1.29: nor sent with a call");
+        Check((await Fails(() => b.SignInWebAsync("google", _ => { opened = true; return Task.CompletedTask; }))).Code == "pass_store_unavailable" && !opened, "1.29: a sign-in over it is refused before anything opens");
+        Check((await Fails(() => b.SignOutAsync())).Code == "pass_store_unavailable", "1.29: a sign-out does not remove it");
+        Check(other.Read() == foreign, "1.29: the record is left as it was");
+
+        var c = new DesktopLoginBilling(api, new MemoryPassStore());
+        var cStore = new MemoryPassStore();
+        await new DesktopLoginBilling(api, cStore).SignInWebAsync("google", Browser("person-o"));
+        var old = cStore.Read()! with { Origin = null, Kind = "store" }; // a record from before 0.18.6: no origin
+        var legacy = new MemoryPassStore();
+        legacy.Write(old);
+        var d = new DesktopLoginBilling(api, legacy);
+        Check((await d.CheckAsync()).Kind == PassKind.Signed, "1.29: a record without an origin is read and used as before");
+        Check(legacy.Read()!.Origin == new Uri(api).GetLeftPart(UriPartial.Scheme) + new Uri(api).Host + ":" + new Uri(api).Port, "1.29: and carries the origin after its next write");
+        _ = c;
+    }
+    finally { if (Directory.Exists(top)) Directory.Delete(top, true); }
+}
+
 Console.WriteLine("desktop checks: all passed");
 return 0;
 
@@ -352,6 +392,11 @@ static async Task<byte[]> ReadToEnd(Stream s) { var m = new MemoryStream(); awai
 static bool SendsAfterClose(System.Net.Sockets.TcpClient c)
 {
     try { c.Client.Send([0x78]); return true; } catch (System.Net.Sockets.SocketException) { return false; }
+}
+
+static bool Refused(Action make)
+{
+    try { make(); return false; } catch (InvalidOperationException e) { return e.Message == "store_in_use"; }
 }
 
 static void Check(bool ok, string what)

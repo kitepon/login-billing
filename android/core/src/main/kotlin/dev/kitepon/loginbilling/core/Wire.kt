@@ -119,6 +119,9 @@ class WireClient(baseUrl: String, private val timeoutMs: Int = 15_000, plainHttp
      * Any URL (the product's own routes too). With a [pass] the URL must have the base origin, else bad_request and nothing is sent.
      * Never follows a redirect: the Bearer pass must not leave for another place.
      */
+    /** The base origin (scheme://host[:port]); contract 1.29 keeps it beside every record. */
+    internal val origin: String get() = baseOrigin
+
     /** True only for a URL of the base origin (the pass may go there). */
     fun isBaseOrigin(url: String): Boolean = baseOrigin != null && originOf(url) == baseOrigin
 

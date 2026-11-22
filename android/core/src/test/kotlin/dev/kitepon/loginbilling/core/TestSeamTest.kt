@@ -25,7 +25,7 @@ class TestSeamTest : ServerTest() {
         assertEquals("DEV-ID-TOKEN", signin["idToken"]!!.jsonPrimitive.content)
         assertEquals("SERVER-NONCE", signin["nonce"]!!.jsonPrimitive.content)
         assertEquals("google", signin["provider"]!!.jsonPrimitive.content)
-        assertEquals("PASS-DEV", passes.get())
+        assertEquals("PASS-DEV", passes.kept())
         assertEquals(k, account.get()!!.k)
         assertEquals(PassKind.STORE, device.passKind)
     }
@@ -45,7 +45,7 @@ class TestSeamTest : ServerTest() {
         assertEquals("Bearer PASS-DEV", sent.headers["Authorization"])
         assertEquals("DEV-TOKEN", sent.json()["receipts"]!!.jsonArray[0].jsonObject["purchaseToken"]!!.jsonPrimitive.content)
         assertEquals(listOf(ReceiptOutcome.ATTACHED), r.receiptResults)
-        assertEquals("PASS-WITH-CONTRACT", passes.get())
+        assertEquals("PASS-WITH-CONTRACT", passes.kept())
         assertEquals(listOf("monthly"), device.entitlements.map { it.productId })
     }
 

@@ -192,7 +192,7 @@ class WebSignInTest : ServerTest() {
         device.waitForPass()
         assertEquals("Bearer PASS-SIGNED", server.takeRequest().headers["Authorization"])
         assertEquals("Bearer PASS-SIGNED", server.takeRequest().headers["Authorization"])
-        assertEquals("PASS-REISSUED", passes.get())
+        assertEquals("PASS-REISSUED", passes.kept())
         assertEquals(PassKind.SIGNED, device.passKind())
     }
 
@@ -275,7 +275,7 @@ class WebSignInTest : ServerTest() {
         assertEquals(503, failure { OtherDevice(wire, passes).signInWeb("apple", FakeReturn(mapOf("result" to "R")), {}, stopOthers = true) }.status)
         server.takeRequest()
         assertEquals("nothing else was sent", 1, server.requestCount)
-        assertEquals("P-KEPT", passes.get())
+        assertEquals("P-KEPT", passes.kept())
         server.enqueue(reply(401, """{"error":"pass_expired"}"""))
         server.enqueue(reply(200, started))
         server.enqueue(reply(200, taken))
@@ -283,6 +283,6 @@ class WebSignInTest : ServerTest() {
         server.takeRequest()
         val start = server.takeRequest().json()
         assertNull("a device that holds no account", start["heldK"])
-        assertEquals("PASS-SIGNED", passes.get())
+        assertEquals("PASS-SIGNED", passes.kept())
     }
 }

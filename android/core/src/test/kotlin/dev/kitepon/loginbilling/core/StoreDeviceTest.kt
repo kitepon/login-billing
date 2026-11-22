@@ -45,9 +45,9 @@ class StoreDeviceTest : ServerTest() {
             listOf(ReceiptOutcome.ATTACHED, ReceiptOutcome.OTHER_ACCOUNT, ReceiptOutcome.INVALID, ReceiptOutcome.STORE_UNREACHABLE, ReceiptOutcome.STORE_UNREACHABLE),
             r.receiptResults,
         )
-        assertEquals("PASS1", passes.get())
+        assertEquals("PASS1", passes.kept())
         assertEquals(r.entitlements, device.entitlements)
-        assertEquals(Account(r.k, r.purchaseMark), account.get())
+        assertEquals(Account(r.k, r.purchaseMark), account.get()!!.copy(origin = null))
     }
 
     @Test fun signInNonceAsksTheServerWithoutAPass() = runBlocking {
@@ -76,7 +76,7 @@ class StoreDeviceTest : ServerTest() {
         val second = server.takeRequest()
         assertEquals(1, second.json()["receipts"]!!.jsonArray.size)
         assertEquals("Bearer PASS2", second.headers["Authorization"])
-        assertEquals("PASS3", passes.get())
+        assertEquals("PASS3", passes.kept())
         assertEquals(21, r.receiptResults.size)
         assertEquals(ReceiptOutcome.INVALID, r.receiptResults.last())
         assertEquals(1, r.credited.size)
@@ -104,12 +104,12 @@ class StoreDeviceTest : ServerTest() {
             storePass()
             server.enqueue(reply(401, """{"error":"$code"}"""))
             assertEquals(code, failure { device.attachReceipts(emptyList()) }.code)
-            assertNull(passes.get())
+            assertNull(passes.kept())
         }
         storePass()
         server.enqueue(reply(403, """{"error":"not_store_device"}"""))
         failure { device.stop("pid") }
-        assertEquals("PASS1", passes.get())
+        assertEquals("PASS1", passes.kept())
     }
 
     @Test fun anotherAccountDoesNotInheritTheLinkedDevices() = runBlocking {
@@ -130,7 +130,7 @@ class StoreDeviceTest : ServerTest() {
         val b = server.takeRequest().json()
         assertEquals(setOf("provider", "authCode", "deviceLabel"), b.keys)
         assertEquals("AUTH-CODE", b["authCode"]!!.jsonPrimitive.content)
-        assertEquals("PASS1", passes.get())
+        assertEquals("PASS1", passes.kept())
         assertEquals("11111111-1111-4111-8111-111111111111", r.k)
     }
 
@@ -145,7 +145,7 @@ class StoreDeviceTest : ServerTest() {
         assertNull("no pass authenticates a stop (SEC-058)", req.headers["Authorization"])
         assertEquals("true", req.json()["stopOthers"]!!.jsonPrimitive.content)
         assertEquals("PASS0", req.json()["replaces"]!!.jsonPrimitive.content)
-        assertEquals("PASS1", passes.get())
+        assertEquals("PASS1", passes.kept())
         assertTrue("same K, but every other login is stopped", linked.list().isEmpty())
     }
 
@@ -155,7 +155,7 @@ class StoreDeviceTest : ServerTest() {
         val r = device.authorizedRequest(server.url("/api/me").toString())
         assertEquals(200, r.status)
         assertEquals("Bearer PASS1", server.takeRequest().headers["Authorization"])
-        assertEquals("PASS2", passes.get())
+        assertEquals("PASS2", passes.kept())
     }
 
     @Test fun passHeaderOnlyForTheBaseOrigin() {
@@ -170,15 +170,15 @@ class StoreDeviceTest : ServerTest() {
         val base = server.url("/api/items").toString()
         storePass()
         device.noteResponse("https://evil.example/x", 200, { if (it == "Login-Billing-Pass") "EVIL" else null })
-        assertEquals("PASS1", passes.get())
+        assertEquals("PASS1", passes.kept())
         device.noteResponse(base, 200, { if (it == "Login-Billing-Pass") "PASS2" else null }, sent = "Bearer PASS1")
-        assertEquals("PASS2", passes.get())
+        assertEquals("PASS2", passes.kept())
         device.noteResponse(base, 200, { if (it == "Login-Billing-Pass") "STALE" else null }, sent = "Bearer PASS1")
-        assertEquals("PASS2", passes.get())
+        assertEquals("PASS2", passes.kept())
         device.noteResponse("https://evil.example/x", 401, { null }, "pass_refused")
-        assertEquals("PASS2", passes.get())
+        assertEquals("PASS2", passes.kept())
         device.noteResponse(base, 401, { null }, "pass_refused", sent = "Bearer PASS2")
-        assertNull(passes.get())
+        assertNull(passes.kept())
     }
 
     @Test fun signInWithoutOptionalFieldsOmitsThem() = runBlocking {
@@ -190,7 +190,7 @@ class StoreDeviceTest : ServerTest() {
     @Test fun signInErrorKeepsNoPass() = runBlocking {
         server.enqueue(reply(401, """{"error":"signin_invalid"}"""))
         assertEquals("signin_invalid", failure { device.signIn(idToken = "T", nonce = "N") }.code)
-        assertNull(passes.get())
+        assertNull(passes.kept())
     }
 
     @Test fun attachReceiptsReplacesThePass() = runBlocking {
@@ -201,7 +201,7 @@ class StoreDeviceTest : ServerTest() {
         assertEquals("/auth/v1/receipt", req.url.encodedPath)
         assertEquals("Bearer PASS1", req.headers["Authorization"])
         assertEquals("pro", req.json()["receipts"]!!.jsonArray[0].jsonObject["productId"]!!.jsonPrimitive.content)
-        assertEquals("PASS2", passes.get())
+        assertEquals("PASS2", passes.kept())
         assertEquals(1, r.entitlements.size)
     }
 
@@ -281,7 +281,7 @@ class StoreDeviceTest : ServerTest() {
         device.signOut()
         assertTrue(device.entitlements.isEmpty())
         assertEquals("/auth/v1/signout", server.takeRequest().url.encodedPath)
-        assertNull(passes.get())
+        assertNull(passes.kept())
         assertNull(account.get())
         assertNull(device.purchaseMark)
         assertTrue(linked.list().isEmpty())
@@ -300,7 +300,7 @@ class StoreDeviceTest : ServerTest() {
         storePass()
         server.enqueue(reply(401, """{"error":"pass_expired"}"""))
         device.signOut()
-        assertNull(passes.get())
+        assertNull(passes.kept())
     }
 
     @Test fun signOutFailureKeepsThePassForARetry() = runBlocking {
@@ -309,7 +309,7 @@ class StoreDeviceTest : ServerTest() {
         account.set(Account("k", "m"))
         linked.add(LinkedDevice("p1", "PC", "t"))
         failure { device.signOut() }
-        assertEquals("PASS1", passes.get())
+        assertEquals("PASS1", passes.kept())
         assertEquals(Account("k", "m"), account.get())
         assertEquals(1, linked.list().size)
     }

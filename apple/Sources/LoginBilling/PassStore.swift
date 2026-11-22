@@ -15,6 +15,50 @@ enum Account {
     /// Contract 1.20: "signed" after a web sign-in; absent after a native sign-in and on an install from before 1.20.
     static let kind = "kind"
     static func devices(_ k: String) -> String { "devices:" + k }
+    /// Contract 1.29: the base origin of the instance that keeps this store's items.
+    static let origin = "origin"
+}
+
+/// Contract 1.29: an instance keeps its base origin beside its items (one "origin" item in its store) and uses the store only when that origin
+/// is its own. Another origin's items are neither read for a call nor written nor removed: pass_store_unavailable. A store from before
+/// 0.18.6 has no origin item: it is used as before and gets the item at its next write.
+final class OriginStore: PassStore, @unchecked Sendable {
+    let inner: PassStore
+    let origin: String
+    init(_ inner: PassStore, origin: String) { self.inner = inner; self.origin = origin }
+
+    private func own() throws {
+        guard let d = try inner.read(Account.origin) else { return }
+        if String(decoding: d, as: UTF8.self) != origin { throw LoginBillingError(code: "pass_store_unavailable", detail: "other_origin") }
+    }
+    func read(_ account: String) throws -> Data? { try own(); return try inner.read(account) }
+    func write(_ account: String, _ data: Data) throws {
+        try own()
+        if try inner.read(Account.origin) == nil { try inner.write(Account.origin, Data(origin.utf8)) }
+        try inner.write(account, data)
+    }
+    func delete(_ account: String) throws { try own(); try inner.delete(account) }
+}
+
+/// Contract 1.29: in one process, an instance on a store that a live instance of another origin uses is refused when it is made (store_in_use).
+/// The same origin may make it again. A Keychain store is told apart by its service and access group, a class store by its identity; a
+/// value-type store the product writes itself cannot be told apart (the origin item still keeps its items from the wrong server).
+enum StoreClaims {
+    private final class Claim { let origin: String; weak var owner: AnyObject?; init(_ origin: String, _ owner: AnyObject) { self.origin = origin; self.owner = owner } }
+    nonisolated(unsafe) private static var claims: [AnyHashable: [Claim]] = [:]
+    private static let lock = NSLock()
+
+    static func claim(_ store: PassStore, origin: String, owner: AnyObject) throws {
+        let key: AnyHashable
+        if let k = store as? KeychainPassStore { key = "keychain:" + k.claimKey }
+        else if type(of: store) is AnyClass { key = ObjectIdentifier(store as AnyObject) }
+        else { return }
+        try lock.withLock {
+            let live = (claims[key] ?? []).filter { $0.owner != nil }
+            if live.contains(where: { $0.origin != origin }) { throw LoginBillingError(code: "store_in_use") }
+            claims[key] = live + [Claim(origin, owner)]
+        }
+    }
 }
 
 extension PassStore {
@@ -35,6 +79,8 @@ final class PassSlot: Sendable {
     init(_ store: PassStore) { self.store = store }
 
     func current() -> String? { lock.withLock { store.readString(Account.pass) } }
+    /// Like current, but a store that cannot be used (another origin's, contract 1.29; an unreadable one) is thrown, not read as "no pass".
+    func currentOrThrow() throws -> String? { try lock.withLock { try store.readStringOrThrow(Account.pass) } }
     func set(_ pass: String) throws { try lock.withLock { try store.writeString(Account.pass, pass) } }
     func delete() throws { try lock.withLock { try store.delete(Account.pass) } }
     /// A renewed pass replaces only the pass the request was sent with: if stopAllOthers or signIn wrote another one, or signOut removed it, the late answer is dropped.
@@ -64,6 +110,8 @@ public final class KeychainPassStore: PassStore {
         self.service = service
         self.accessGroup = accessGroup
     }
+
+    var claimKey: String { service + "|" + (accessGroup ?? "") }
 
     private func query(_ account: String) -> [String: Any] {
         var q: [String: Any] = [
