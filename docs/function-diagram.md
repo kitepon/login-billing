@@ -89,7 +89,7 @@ Device-side codes added: `return_not_received`, `signin_cancelled`, `signin_fail
 | prove at the first binding (1.0.2, F4) | the right setup code is spent before the operator is asked (a wrong one spends nothing); the owner is written only if the server is still unbound at that write, else NOT_OWNER_ACCOUNT with nothing kept; a code spent with no binding answers with the event setup.needed (the product calls setupCode again) |
 | entitlement({ sessionId }) | { state, entitlements } from memory only |
 | pushTicket({ sessionId } or { value }) | { ticket, value } or none |
-| sessions / endSession, addresses / addAddress / removeAddress | the lists and their changes |
+| sessions / endSession, addresses / addAddress / removeAddress | the lists and their changes. sessions: { id, kind, appKind, passId (account sessions only, selfhosted-form 1.0.3, 0.18.5: the pass id the session hangs on, so a store device of the owner can stop that one login with stop(passId)), state, created, lastUse }; a state saved before 0.18.5 has the pass id already (kept since 0.15.0); one without it lists that session without a pass id |
 | consoleIssue / consoleList / consoleRevoke / resetOwner | the host's own way in and out (resetOwner: every session ends; enforced stays, unbound) |
 | sweep({ used, streaming, budgetMs }) | use marks; due ticket checks (10 min for a session in use): ended ends it, an answer refreshes it, no answer keeps it (never an end by its own clock); idle 14 days ends; resumable; returns events session.created / session.ended / entitlement.changed |
 | publishedSet() | { v: 1, hashes } for the guard |

@@ -268,8 +268,12 @@ export function createHomePart(config: HomeConfig) {
     return s?.ticket && s.tv !== undefined ? { ticket: s.ticket, value: s.tv } : undefined;
   }
 
-  async function sessions() {
-    return (await current()).sessions.map((s) => ({ id: s.id, kind: s.kind, appKind: s.appKind, state: s.state, created: new Date(s.created).toISOString(), lastUse: new Date(s.lastUse).toISOString() }));
+  /** selfhosted-form 1.0.3: an account session carries the pass id it hangs on, so the owner's phone can stop that one login (stop(passId)). */
+  async function sessions(): Promise<{ id: string; kind: "account" | "console"; appKind: string; passId?: string; state: EntitlementState; created: string; lastUse: string }[]> {
+    return (await current()).sessions.map((s) => ({
+      id: s.id, kind: s.kind, appKind: s.appKind, ...(s.kind === "account" && s.pid ? { passId: s.pid } : {}),
+      state: s.state, created: new Date(s.created).toISOString(), lastUse: new Date(s.lastUse).toISOString(),
+    }));
   }
 
   async function endSession(sessionId: string): Promise<HomeEvent[]> {

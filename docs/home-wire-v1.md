@@ -10,7 +10,7 @@ Between an app and its user's home server. The home part ships the handler: `han
 | POST login/prove | - (a console session: binds an account on a console-owned server) | { code, audience, nonce, kind, setupCode?, ticketFor? (the value the app gave the operator for its ticket, at most 64 bytes, so the product's push sender can find the session by it) } | { token (once), sessionId, state, entitlements }; the first proof of an unbound server binds it (setupCode required) |
 | POST login/console | - | { code } (from consoleIssue on the host) | { token (once), sessionId } (a console session) |
 | POST session/prove | account | { code, audience, nonce, ticketFor? } | { sessionId, state, entitlements } (reprove; never capped) |
-| GET sessions | any | - | { sessions: [{ id, kind, appKind, state, created, lastUse, current }] } |
+| GET sessions | any | - | { sessions: [{ id, kind, appKind, passId? (account sessions, 1.0.3), state, created, lastUse, current }] } |
 | DELETE sessions/{id} | any | - | { ok: true } (one's own id is the sign-out) |
 | GET addresses | any | - | { addresses } |
 | POST addresses | owner's account session ("the address I am connected through") or console | { address } | { addresses } |
