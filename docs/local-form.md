@@ -19,6 +19,9 @@ A frame is a 4-byte big-endian length, then 12-byte random nonce ‖ ciphertext 
 ## Nonces
 `nonce(prefix, id)` = base64url(SHA-256(UTF-8 `prefix|id`)). `lbl2` for the wanting device's own Google token, `lbp2` for the phone's token in a reply. The prefixes differ so the wanting device's own token can never stand as the phone's.
 
+## Google's flow for desktop apps (1.37)
+The browser, a loopback return on 127.0.0.1, PKCE S256, scope openid, the nonce; then the token request to https://oauth2.googleapis.com/token with code, code_verifier, client_id, redirect_uri, grant_type and, when the product gives one, client_secret. Google answers a client of type Desktop app without it "client_secret is missing." (measured by Neon on BellTeam's client, 2026-11-23), although its reference marks it optional. The secret is product configuration like the client ids (Google treats an installed app's secret as non-confidential) and is never logged. Phones use their own client types (Android, iOS), which have no secret.
+
 ## Identity token checks
 In this order: format; signature (RS256 only, the key by `kid` from the provider's published keys: Apple https://appleid.apple.com/auth/keys, Google https://www.googleapis.com/oauth2/v3/certs); issuer per provider (Apple `https://appleid.apple.com`; Google `https://accounts.google.com` or `accounts.google.com`); audience among the product's configured client ids; not expired (`exp` equal to now is expired); the nonce (a missing one is `other_request`). Errors: `request_invalid`, `request_expired`, `other_request`; `other_account` when the subject is not the expected one (compared by the caller).
 

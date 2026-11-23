@@ -850,6 +850,11 @@ foreach (var provider in new[] { "google", "apple" })
             await local.SignInLocalAsync("google", OpenBrowser);
             Check(local.SignedInProvider == "google" && forms.Count == 1 && !forms[0].ContainsKey("client_secret") && forms[0]["grant_type"] == "authorization_code" && forms[0]["client_id"] == desktopClient, "1.36 local form: SignInLocal keeps provider and subject; no client secret was sent");
             Check(authQuery!["code_challenge"] == B64(SHA256.HashData(Encoding.ASCII.GetBytes(forms[0]["code_verifier"]))), "1.36 local form: the code verifier answers the S256 challenge");
+            // 1.37 (Neon on the real endpoint: a Desktop client answers "client_secret is missing."): the product's installed-app secret goes along when set.
+            forms.Clear();
+            var withSecret = new DesktopLocal(config with { GoogleClientSecret = "installed-app-secret" }, new MemoryPassStore(), google) { Clock = () => now, Addresses = () => [IPAddress.Loopback], ReturnTimeout = TimeSpan.FromSeconds(10) };
+            await withSecret.SignInLocalAsync("google", OpenBrowser);
+            Check(forms.Count == 1 && forms[0].GetValueOrDefault("client_secret") == "installed-app-secret" && forms[0].ContainsKey("code_verifier"), "1.37 local form: the Google client secret is sent when the product sets it (PKCE kept)");
             local.SignOutLocal();
             nonceOverride = "another-nonce";
             var other = NewLocal();
