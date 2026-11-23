@@ -1,0 +1,324 @@
+using System.Buffers.Text;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Text.Json.Nodes;
+
+namespace Kitepon.LoginBilling.Desktop;
+
+/// <summary>
+/// What a product configures for the local form (contract 1.36). <paramref name="Audiences"/>: the product's client ids (Google's and Apple's) that a
+/// phone's token may be made for. <paramref name="GoogleClientId"/>: the product's Google client of type "Desktop app" (no client secret is used).
+/// <paramref name="Apple"/>, <paramref name="Play"/>: what a store proof must match (a store the product does not configure is not accepted).
+/// <paramref name="GoogleDays"/>: how long a Play proof counts from the time Google signed the phone's token (31 when none).
+/// </summary>
+public sealed record LocalConfig(IReadOnlyList<string> Audiences, string GoogleClientId, AppleRules? Apple = null, PlayRules? Play = null, int GoogleDays = 31);
+
+/// <summary>What a reply proved: the product, when it ends (null: no end, a one-time purchase) and the store ("apple" or "google").</summary>
+public sealed record LocalPaid(string ProductId, DateTimeOffset? Until, string Store);
+
+/// <summary>
+/// The phone's reply (docs/local-form.md step 5). <paramref name="Store"/>: "apple", "google" or "none". An iPhone sends Jws, an Android phone Data and Sig;
+/// Pt is the phone's fresh Google token when the hello carried the device's own, At the iPhone's Apple token when it did not.
+/// </summary>
+public sealed record LocalReply(string Id, string Store, string? Jws = null, string? Data = null, string? Sig = null, string? Pt = null, string? At = null)
+{
+    // No proof or token is ever printed.
+    public override string ToString() => "LocalReply(" + Store + ")";
+
+    /// <summary>The reply from its JSON text; anything that is not a version 1 reply throws a FormatException.</summary>
+    internal static LocalReply Parse(string json)
+    {
+        var o = JsonNode.Parse(json)!.AsObject();
+        if (o["v"]!.GetValue<int>() != 1) throw new FormatException();
+        string? S(string k) => o[k]?.GetValue<string>();
+        return new LocalReply(S("id") ?? throw new FormatException(), S("s") ?? throw new FormatException(), S("jws"), S("data"), S("sig"), S("pt"), S("at"));
+    }
+}
+
+/// <summary>Where the local form keeps its record (provider, subject and the accepted reply).</summary>
+public static class LocalStore
+{
+    /// <summary>The usual place, beside the hosted form's pass file: %LOCALAPPDATA%\app\login-billing\local, or $XDG_DATA_HOME (~/.local/share)/app/login-billing/local. Sealed with DPAPI on Windows, a 0600 file elsewhere.</summary>
+    public static IPassStore ForApp(string app) => new FilePassStore(Path.Combine(Path.GetDirectoryName(FilePassStore.ForApp(app).FullPath)!, "local"));
+}
+
+/// <summary>
+/// The local form on a desktop (Windows, Linux; contract 1.36, docs/local-form.md): this device is the WANTING device. It shows a QR, the person's
+/// phone (signed in with Apple or Google, holding the purchase) reads it, connects straight to this device over the same Wi-Fi and sends one sealed reply;
+/// this device checks the reply itself. No server of any kind takes part, and nothing leaves this machine but Google's own sign-in and its public keys.
+/// Kept on this device (a protected file): provider and subject, and the accepted reply. No token, proof or subject goes into an error or a log.
+/// <example>
+/// <code>
+/// var local = new DesktopLocal(new LocalConfig(["web-client-id.apps.googleusercontent.com", "ios-bundle-id"], "desktop-client-id.apps.googleusercontent.com",
+///     Apple: new AppleRules(["dev.example.app"], ["monthly"]), Play: new PlayRules("dev.example.app", ["monthly"], playPublicKey)), LocalStore.ForApp("YourApp"));
+/// if (local.PaidUntil() is null)
+/// {
+///     using var request = await local.MakeRequestAsync("google");   // the browser opens for Google; then show request.Qr as a QR code
+///     var paid = await request.AwaitPaidAsync();                    // the phone answers; paid.ProductId, paid.Until
+/// }
+/// </code>
+/// </example>
+/// A failed try (the phone answers another account, a product the configuration does not name ...) ends that request with its code; make a new one. Not tested on Windows:
+/// the firewall's first prompt is the person's step, and a Wi-Fi marked Public keeps the phone out (unreachable_same_wifi on the phone).
+/// </summary>
+public sealed class DesktopLocal
+{
+    private const string GoogleKeysUrl = "https://www.googleapis.com/oauth2/v3/certs";
+    private const string AppleKeysUrl = "https://appleid.apple.com/auth/keys";
+    private const string GoogleAuthUrl = "https://accounts.google.com/o/oauth2/v2/auth";
+    private const string GoogleTokenUrl = "https://oauth2.googleapis.com/token";
+    private const int MaxBody = 64 * 1024;
+    private static readonly TimeSpan KeysTtl = TimeSpan.FromHours(1);
+    private static readonly Regex OAuthError = new("^[a-z_]{1,40}\\z");
+
+    private readonly LocalConfig config;
+    private readonly IPassStore store;
+    private readonly HttpClient http;
+    private readonly object gate = new();
+    private readonly Dictionary<string, LocalRequest> open = [];
+    private readonly Dictionary<string, (JsonNode Keys, DateTimeOffset At)> keys = [];
+    internal Func<DateTimeOffset> Clock { get; set; } = () => DateTimeOffset.UtcNow;
+    internal Func<IReadOnlyList<IPAddress>> Addresses { get; set; } = LocalWire.PrivateAddresses;
+    internal TimeSpan Lifetime { get; set; } = TimeSpan.FromMinutes(10);
+    internal TimeSpan ReturnTimeout { get; set; } = TimeSpan.FromMinutes(10);
+
+    /// <param name="config">What the product configures.</param>
+    /// <param name="store">Usually <see cref="LocalStore.ForApp"/>.</param>
+    /// <param name="transport">The product's own HTTP handler for Google's token endpoint and public keys, or null for the default (no redirects followed).</param>
+    public DesktopLocal(LocalConfig config, IPassStore store, HttpMessageHandler? transport = null)
+    {
+        if (config.GoogleDays < 1) throw new ArgumentOutOfRangeException(nameof(config));
+        this.config = config;
+        this.store = store;
+        http = new HttpClient(transport ?? new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(15) };
+    }
+
+    /// <summary>The provider ("google" or "apple") this device is signed in with, or null.</summary>
+    public string? SignedInProvider => Kept()?["provider"]?.GetValue<string>();
+
+    /// <summary>
+    /// Signs this device in with Google (the system browser or <paramref name="openBrowser"/>, a loopback address of this machine, PKCE S256, scope openid, no client secret)
+    /// and keeps provider and subject. "apple" is not offered on a desktop (NotSupportedException): an iPhone's reply carries its Apple token instead.
+    /// Failures: signin_cancelled, signin_failed (Detail: Google's error word), return_not_received, unreachable, request_invalid (the token did not check).
+    /// </summary>
+    public async Task SignInLocalAsync(string provider, Func<Uri, Task>? openBrowser = null, CancellationToken ct = default)
+    {
+        if (provider == "apple") throw new NotSupportedException("Apple sign-in is not offered on a desktop; an iPhone's reply carries its own Apple token.");
+        if (provider != "google") throw new ArgumentException("provider", nameof(provider));
+        var (_, claims) = await GoogleTokenAsync(Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16)), openBrowser, ct).ConfigureAwait(false);
+        var kept = Kept();
+        // The same account signing in again keeps its accepted reply; another account starts empty.
+        Keep("google", claims.Sub, kept?["provider"]?.GetValue<string>() == "google" && kept["sub"]?.GetValue<string>() == claims.Sub ? kept["reply"] : null, kept?["iat"]?.GetValue<long>());
+    }
+
+    /// <summary>
+    /// Makes a request (a new QR): a random id and one-time key; for "google" first a fresh Google sign-in (the browser each try) whose nonce is bound to the id, its hash in the QR.
+    /// Listens on this device's private addresses. No private address: unreachable_same_wifi at once ("put both on the same Wi-Fi, marked as a private network").
+    /// </summary>
+    public async Task<LocalRequest> MakeRequestAsync(string provider, Func<Uri, Task>? openBrowser = null, CancellationToken ct = default)
+    {
+        if (provider is not ("google" or "apple")) throw new ArgumentException("provider", nameof(provider));
+        var addresses = Addresses();
+        if (addresses.Count == 0) throw new LoginBillingException("unreachable_same_wifi");
+        var id = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16));
+        string? token = null, sub = null;
+        if (provider == "google")
+        {
+            (token, var claims) = await GoogleTokenAsync(LocalProofs.Nonce("lbl2", id), openBrowser, ct).ConfigureAwait(false);
+            sub = claims.Sub;
+        }
+        var request = new LocalRequest(id, RandomNumberGenerator.GetBytes(16), token, token is null ? null : Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(token))), sub,
+            addresses, Clock() + Lifetime, Lifetime, async (r, c) => { await WarmKeysAsync(r, c).ConfigureAwait(false); return Accept(r); }, Release);
+        lock (gate) open[id] = request;
+        request.Begin();
+        return request;
+    }
+
+    private void Release(string id) { lock (gate) open.Remove(id); }
+
+    /// <summary>
+    /// Checks a reply against its open request and keeps it. request_gone: no open request has the reply's id (also a second reply: the first ends the request, whatever it proved).
+    /// The store proof (Apple jws; Play data and sig) is checked, then the token that follows the hello: with the device's own Google token, pt (Google, nonce lbp2) must be the same
+    /// account (other_account); without one, at (Apple) is checked and kept as this device's sign-in. A Play proof ends at pt's iat plus GoogleDays, an Apple proof at its own end.
+    /// "none" is not_paid. A reply that lacks what the hello asked for is request_invalid. The provider's public keys must be fetched already (<see cref="MakeRequestAsync"/> fetches Google's,
+    /// <see cref="LocalRequest.AwaitPaidAsync"/> fetches Apple's when the reply carries at); with none it is unreachable. Public for tests; <see cref="LocalRequest.AwaitPaidAsync"/> calls it.
+    /// </summary>
+    public LocalPaid Accept(LocalReply reply)
+    {
+        LocalRequest? request;
+        lock (gate) { if (!open.Remove(reply.Id, out request)) throw new LoginBillingException("request_gone"); }
+        try
+        {
+            var now = Clock();
+            LocalPaid paid;
+            switch (reply.Store)
+            {
+                case "none": throw new LoginBillingException("not_paid");
+                case "apple":
+                    var t = LocalProofs.VerifyAppleTransaction(reply.Jws ?? throw new LoginBillingException("proof_invalid"), config.Apple ?? throw new InvalidOperationException("not_configured"), now);
+                    paid = new LocalPaid(t.ProductId, t.Until, "apple");
+                    break;
+                case "google":
+                    var p = LocalProofs.VerifyPlayPurchase(reply.Data ?? throw new LoginBillingException("proof_invalid"), reply.Sig ?? throw new LoginBillingException("proof_invalid"), config.Play ?? throw new InvalidOperationException("not_configured"));
+                    paid = new LocalPaid(p.ProductId, null, "google");
+                    break;
+                default: throw new LoginBillingException("request_invalid");
+            }
+            var nonce = LocalProofs.Nonce("lbp2", reply.Id);
+            string provider;
+            IdentityClaims who;
+            if (request.OwnSub is { } own)
+            {
+                who = LocalProofs.VerifyIdentityToken(reply.Pt ?? throw new LoginBillingException("request_invalid"), "google", CachedKeys("google"), config.Audiences, nonce, now);
+                if (who.Sub != own) throw new LoginBillingException("other_account");
+                provider = "google";
+            }
+            else
+            {
+                who = LocalProofs.VerifyIdentityToken(reply.At ?? throw new LoginBillingException("request_invalid"), "apple", CachedKeys("apple"), config.Audiences, nonce, now);
+                provider = "apple";
+            }
+            // A Play proof states no end: it counts from the time Google signed the phone's token, so it needs pt (a request without one is answered by an iPhone only).
+            long? iat = null;
+            if (reply.Store == "google")
+            {
+                if (provider != "google") throw new LoginBillingException("request_invalid");
+                iat = who.Iat;
+                paid = paid with { Until = DateTimeOffset.FromUnixTimeSeconds(who.Iat).AddDays(config.GoogleDays) };
+            }
+            Keep(provider, who.Sub, JsonNode.Parse(StoredReply(reply))!, iat);
+            request.Settle(paid, null);
+            return paid;
+        }
+        catch (Exception e) { request.Settle(null, e); throw; }
+    }
+
+    /// <summary>What the kept reply proves now (the proof checked again against this device's clock), or null: nothing kept, or the period ended. Call it at every app opening; when null, make a new request.</summary>
+    public LocalPaid? PaidUntil()
+    {
+        if (Kept()?["reply"] is not { } r) return null;
+        var now = Clock();
+        try
+        {
+            if (r["s"]!.GetValue<string>() == "apple")
+            {
+                var t = LocalProofs.VerifyAppleTransaction(r["jws"]!.GetValue<string>(), config.Apple ?? throw new InvalidOperationException("not_configured"), now);
+                return new LocalPaid(t.ProductId, t.Until, "apple");
+            }
+            var p = LocalProofs.VerifyPlayPurchase(r["data"]!.GetValue<string>(), r["sig"]!.GetValue<string>(), config.Play ?? throw new InvalidOperationException("not_configured"));
+            var until = DateTimeOffset.FromUnixTimeSeconds(Kept()!["iat"]!.GetValue<long>()).AddDays(config.GoogleDays);
+            return until > now ? new LocalPaid(p.ProductId, until, "google") : null;
+        }
+        catch (LoginBillingException) { return null; } // a proof that no longer holds (ended, revoked ...) pays nothing
+    }
+
+    /// <summary>Removes what this device keeps: provider, subject and the accepted reply. Nothing to tell anyone.</summary>
+    public void SignOutLocal() { lock (gate) store.Delete(); }
+
+    // The reply as kept: the proof only; the tokens did their work when it was accepted.
+    private static string StoredReply(LocalReply r)
+    {
+        var o = new JsonObject { ["s"] = r.Store };
+        if (r.Jws is not null) o["jws"] = r.Jws;
+        if (r.Data is not null) o["data"] = r.Data;
+        if (r.Sig is not null) o["sig"] = r.Sig;
+        return o.ToJsonString();
+    }
+
+    private JsonObject? Kept()
+    {
+        try { lock (gate) return store.Read() is { Kind: "local" } p ? JsonNode.Parse(p.Pass)!.AsObject() : null; }
+        catch (System.Text.Json.JsonException) { throw new LoginBillingException("pass_store_unavailable"); }
+    }
+
+    private void Keep(string provider, string sub, JsonNode? reply, long? iat)
+    {
+        var o = new JsonObject { ["provider"] = provider, ["sub"] = sub, ["reply"] = reply?.DeepClone() };
+        if (iat is not null) o["iat"] = iat;
+        lock (gate) store.Write(new StoredPass(o.ToJsonString(), "local", null));
+    }
+
+    /// <summary>The Google flow for desktop apps: the system browser, 127.0.0.1 loopback return, PKCE S256, scope openid, no client secret; the id_token is checked against Google's keys.</summary>
+    private async Task<(string Token, IdentityClaims Claims)> GoogleTokenAsync(string nonce, Func<Uri, Task>? openBrowser, CancellationToken ct)
+    {
+        var verifier = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
+        var state = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16));
+        using var ret = new LoopbackReturn();
+        var url = new Uri(GoogleAuthUrl + "?" + string.Join("&", new Dictionary<string, string>
+        {
+            ["client_id"] = config.GoogleClientId, ["redirect_uri"] = ret.Address, ["response_type"] = "code", ["scope"] = "openid", ["state"] = state, ["nonce"] = nonce,
+            ["code_challenge"] = Base64Url.EncodeToString(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))), ["code_challenge_method"] = "S256",
+        }.Select(p => p.Key + "=" + Uri.EscapeDataString(p.Value))));
+        var waiting = ret.AwaitAsync(ReturnTimeout, ct);
+        await (openBrowser ?? DesktopLoginBilling.OpenSystemBrowser)(url).ConfigureAwait(false);
+        var back = await waiting.ConfigureAwait(false) ?? throw new LoginBillingException("return_not_received");
+        if (back.TryGetValue("error", out var error)) throw new LoginBillingException(error == "access_denied" ? "signin_cancelled" : "signin_failed");
+        if (!back.TryGetValue("code", out var code) || back.GetValueOrDefault("state") != state) throw new LoginBillingException("signin_failed");
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, GoogleTokenUrl)
+        {
+            Content = new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["code"] = code, ["code_verifier"] = verifier, ["client_id"] = config.GoogleClientId, ["redirect_uri"] = ret.Address, ["grant_type"] = "authorization_code",
+            }),
+        };
+        var (status, text) = await Send(request, ct).ConfigureAwait(false);
+        JsonNode? answer = null;
+        try { answer = JsonNode.Parse(text); } catch (System.Text.Json.JsonException) { }
+        if (status < 200 || status >= 300)
+        {
+            var why = answer?["error"] is JsonValue v && v.TryGetValue<string>(out var w) && OAuthError.IsMatch(w) ? w : null;
+            throw new LoginBillingException("signin_failed", 0, why);
+        }
+        var token = answer?["id_token"] is JsonValue t && t.TryGetValue<string>(out var s) ? s : throw new LoginBillingException("signin_failed");
+        return (token, LocalProofs.VerifyIdentityToken(token, "google", await KeysAsync("google", ct).ConfigureAwait(false), [config.GoogleClientId], nonce, Clock()));
+    }
+
+    /// <summary>The provider's published keys: fetched, then kept for an hour.</summary>
+    internal async Task<JsonNode> KeysAsync(string provider, CancellationToken ct)
+    {
+        lock (gate) if (keys.TryGetValue(provider, out var k) && Clock() - k.At < KeysTtl) return k.Keys;
+        var url = provider == "google" ? GoogleKeysUrl : AppleKeysUrl;
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        var (status, text) = await Send(request, ct).ConfigureAwait(false);
+        JsonNode? jwks = null;
+        try { jwks = JsonNode.Parse(text); } catch (System.Text.Json.JsonException) { }
+        if (status != 200 || jwks?["keys"] is not JsonArray) throw new LoginBillingException("unreachable");
+        lock (gate) keys[provider] = (jwks, Clock());
+        return jwks;
+    }
+
+    private Task WarmKeysAsync(LocalReply reply, CancellationToken ct) => reply.At is null ? Task.CompletedTask : KeysAsync("apple", ct);
+
+    private JsonNode CachedKeys(string provider)
+    {
+        lock (gate) return keys.TryGetValue(provider, out var k) ? k.Keys : throw new LoginBillingException("unreachable");
+    }
+
+    /// <summary>One call to Google or Apple: answers up to 64 KB, a redirect is never followed and a foreign final address is refused. Only a code leaves on failure (the exception text can carry the URL).</summary>
+    private async Task<(int Status, string Body)> Send(HttpRequestMessage request, CancellationToken ct)
+    {
+        var sent = request.RequestUri!;
+        HttpResponseMessage response;
+        try { response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception) { throw new LoginBillingException("unreachable"); }
+        using (response)
+        {
+            var status = (int)response.StatusCode;
+            if (status is >= 300 and < 400 || !PassHandler.SameOrigin(sent, response.RequestMessage?.RequestUri)) throw new LoginBillingException("bad_response", status);
+            await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            var buffer = new MemoryStream();
+            var chunk = new byte[8192];
+            int n;
+            while ((n = await stream.ReadAsync(chunk, ct).ConfigureAwait(false)) > 0)
+            {
+                if (buffer.Length + n > MaxBody) throw new LoginBillingException("response_too_large", status);
+                buffer.Write(chunk, 0, n);
+            }
+            return (status, Encoding.UTF8.GetString(buffer.ToArray()));
+        }
+    }
+}

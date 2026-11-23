@@ -7,10 +7,10 @@ using System.Text.Json.Nodes;
 
 namespace Kitepon.LoginBilling.Desktop;
 
-/// <summary>What a product configures for Apple proofs (contract 1.35). <paramref name="Roots"/>: null is the shipped Apple Root CA - G3; tests pass their own.</summary>
+/// <summary>What a product configures for Apple proofs (contract 1.36). <paramref name="Roots"/>: null is the shipped Apple Root CA - G3; tests pass their own.</summary>
 public sealed record AppleRules(IReadOnlyList<string> BundleIds, IReadOnlyList<string> Products, bool Sandbox = false, X509Certificate2Collection? Roots = null);
 
-/// <summary>What a product configures for Play proofs (contract 1.35). <paramref name="PublicKey"/>: the app's Base64 key of the Play Console.</summary>
+/// <summary>What a product configures for Play proofs (contract 1.36). <paramref name="PublicKey"/>: the app's Base64 key of the Play Console.</summary>
 public sealed record PlayRules(string PackageName, IReadOnlyList<string> Products, string PublicKey);
 
 /// <summary>An Apple signed transaction that holds: the product, when it ends (null: no end) and the original transaction id.</summary>
@@ -31,7 +31,7 @@ public sealed record IdentityClaims(string Sub, long Iat)
 }
 
 /// <summary>
-/// The local form's checks (contract 1.35, docs/local-form.md): pure, no network. Every refusal is a <see cref="LoginBillingException"/> with the doc's code;
+/// The local form's checks (contract 1.36, docs/local-form.md): pure, no network. Every refusal is a <see cref="LoginBillingException"/> with the doc's code;
 /// no token, proof or subject goes into an error.
 /// </summary>
 public static class LocalProofs
@@ -58,9 +58,9 @@ public static class LocalProofs
     private const string AppleLeafOid = "1.2.840.113635.100.6.11.1";
     private const string AppleIntermediateOid = "1.2.840.113635.100.6.2.1";
 
-    /// <summary>The nonce of an identity token: base64url(SHA-256("prefix|id|serverOrigin")); prefix lbl1 for a request's token, lbr1 for a phone's token in a Google reply.</summary>
-    public static string Nonce(string prefix, string id, string serverOrigin) =>
-        Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(prefix + "|" + id + "|" + serverOrigin)));
+    /// <summary>The nonce of an identity token (1.36): base64url(SHA-256("prefix|id")), bound to the request id only; prefix lbl2 for the wanting device's own token, lbp2 for the phone's token in a reply (pt, at).</summary>
+    public static string Nonce(string prefix, string id) =>
+        Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(prefix + "|" + id)));
 
     /// <summary>Checks an Apple signed transaction (StoreKit jwsRepresentation) at <paramref name="now"/>. Codes: proof_invalid, not_this_app, product_unknown, revoked, ended, sandbox_refused.</summary>
     public static AppleTransaction VerifyAppleTransaction(string jws, AppleRules rules, DateTimeOffset now)
@@ -78,7 +78,7 @@ public static class LocalProofs
 
     /// <summary>
     /// Checks an identity token (RS256, the key by kid from <paramref name="jwks"/>, issuer per provider "apple" or "google", audience among
-    /// <paramref name="audiences"/>, not expired, nonce = <paramref name="expectedNonce"/>). Codes: request_invalid, request_expired, other_server.
+    /// <paramref name="audiences"/>, not expired, nonce = <paramref name="expectedNonce"/>). Codes: request_invalid, request_expired, other_request.
     /// </summary>
     public static IdentityClaims VerifyIdentityToken(string token, string provider, JsonNode jwks, IReadOnlyList<string> audiences, string expectedNonce, DateTimeOffset now)
     {
@@ -87,7 +87,7 @@ public static class LocalProofs
     }
 
     // Malformed input surfaces as one of these from base64, JSON, the node accessors and the crypto classes.
-    private static bool IsBadInput(Exception e) => e is FormatException or JsonException or InvalidOperationException or InvalidCastException or ArgumentException or CryptographicException;
+    internal static bool IsBadInput(Exception e) => e is FormatException or JsonException or InvalidOperationException or InvalidCastException or ArgumentException or CryptographicException;
 
     private static AppleTransaction Apple(string jws, AppleRules rules, DateTimeOffset now)
     {
@@ -152,7 +152,7 @@ public static class LocalProofs
         var iat = claims["iat"]!.GetValue<long>();
         if (sub.Length == 0) throw Invalid("request_invalid");
         if (claims["exp"]!.GetValue<long>() <= now.ToUnixTimeSeconds()) throw new LoginBillingException("request_expired");
-        if (claims["nonce"]?.GetValue<string>() != expectedNonce) throw new LoginBillingException("other_server");
+        if (claims["nonce"]?.GetValue<string>() != expectedNonce) throw new LoginBillingException("other_request");
         return new IdentityClaims(sub, iat);
     }
 
