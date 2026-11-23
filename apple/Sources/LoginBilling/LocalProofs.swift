@@ -53,22 +53,9 @@ public func verifyAppleTransaction(_ jws: String, rules: AppleRules, now: Date) 
           let body = jsonObject(parts[1]), let signed = body["signedDate"] as? Double,
           let raw = Binding.fromB64u(parts[2]), raw.count == 64 else { throw bad }
     let ders = x5c.compactMap { Data(base64Encoded: $0) }
-    let certs = ders.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
-    guard ders.count == 3, certs.count == 3, hasExtension(ders[0], leafOID), hasExtension(ders[1], intermediateOID) else { throw bad }
+    let key = try verifyAppleChain(ders, roots: rules.roots, at: Date(timeIntervalSince1970: signed / 1000))
 
-    // The chain: only the configured roots anchor it, at the date the transaction was signed, and the root it ends in is the one x5c names.
-    var made: SecTrust?
-    guard SecTrustCreateWithCertificates([certs[0], certs[1]] as CFArray, SecPolicyCreateBasicX509(), &made) == errSecSuccess, let trust = made,
-          SecTrustSetAnchorCertificates(trust, rules.roots.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) } as CFArray) == errSecSuccess,
-          SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
-          SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess,
-          SecTrustSetVerifyDate(trust, Date(timeIntervalSince1970: signed / 1000) as CFDate) == errSecSuccess,
-          SecTrustEvaluateWithError(trust, nil),
-          let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let end = chain.last,
-          SecCertificateCopyData(end) as Data == ders[2] else { throw bad }
-
-    guard let key = SecCertificateCopyKey(certs[0]),
-          SecKeyVerifySignature(key, .ecdsaSignatureMessageX962SHA256, Data("\(parts[0]).\(parts[1])".utf8) as CFData,
+    guard SecKeyVerifySignature(key, .ecdsaSignatureMessageX962SHA256, Data("\(parts[0]).\(parts[1])".utf8) as CFData,
                                 Data(derWrap(0x30, derInteger(raw.prefix(32)) + derInteger(raw.suffix(32)))) as CFData, nil),
           let productId = body["productId"] as? String, let original = body["originalTransactionId"] as? String else { throw bad }
 
@@ -82,6 +69,27 @@ public func verifyAppleTransaction(_ jws: String, rules: AppleRules, now: Date) 
     guard environment == "Production" || environment == "Sandbox" else { throw bad }
     guard environment == "Production" || rules.sandbox else { throw LoginBillingError(code: "sandbox_refused") }
     return StoreProof(productId: productId, until: until, original: original)
+}
+
+/// The chain alone (1.38): three certificates, the leaf and the intermediate carrying Apple's OIDs, ending in the root x5c names, which must be a configured root,
+/// valid at `at`. Returns the leaf's key.
+@discardableResult
+func verifyAppleChain(_ ders: [Data], roots: [Data], at: Date) throws -> SecKey {
+    let bad = LoginBillingError(code: "proof_invalid")
+    let certs = ders.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
+    guard ders.count == 3, certs.count == 3, hasExtension(ders[0], leafOID), hasExtension(ders[1], intermediateOID) else { throw bad }
+
+    // Only the configured roots anchor it, and the root it ends in is the one x5c names.
+    var made: SecTrust?
+    guard SecTrustCreateWithCertificates([certs[0], certs[1]] as CFArray, SecPolicyCreateBasicX509(), &made) == errSecSuccess, let trust = made,
+          SecTrustSetAnchorCertificates(trust, roots.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) } as CFArray) == errSecSuccess,
+          SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
+          SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess,
+          SecTrustSetVerifyDate(trust, at as CFDate) == errSecSuccess,
+          SecTrustEvaluateWithError(trust, nil),
+          let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let end = chain.last,
+          SecCertificateCopyData(end) as Data == ders[2], let key = SecCertificateCopyKey(certs[0]) else { throw bad }
+    return key
 }
 
 /// Play's purchase (Purchase.getOriginalJson and getSignature): SHA1withRSA over the JSON's UTF-8 bytes under the app's public key.
@@ -114,7 +122,7 @@ public func verifyIdentityToken(_ token: String, provider: String, jwks: Data, a
           let key = rsaKey(Data(derWrap(0x30, derInteger(n) + derInteger(e)))), let sig = Binding.fromB64u(parts[2]),
           SecKeyVerifySignature(key, .rsaSignatureMessagePKCS1v15SHA256, Data("\(parts[0]).\(parts[1])".utf8) as CFData, sig as CFData, nil),
           let claims = jsonObject(parts[1]), let iss = claims["iss"] as? String, issuers.contains(iss),
-          let sub = claims["sub"] as? String, let iat = claims["iat"] as? Double, let exp = claims["exp"] as? Double else { throw bad }
+          let sub = claims["sub"] as? String, !sub.isEmpty, let iat = claims["iat"] as? Double, let exp = claims["exp"] as? Double else { throw bad }
     let aud = claims["aud"] as? String ?? ""
     guard (claims["aud"] as? [String] ?? [aud]).contains(where: audiences.contains) else { throw bad }
     if now >= Date(timeIntervalSince1970: exp) { throw LoginBillingError(code: "request_expired") }

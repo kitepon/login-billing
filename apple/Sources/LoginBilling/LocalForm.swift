@@ -18,6 +18,7 @@ public struct LocalRules: Sendable {
     /// How long a Play reply counts, from the phone's token (31 when none is given).
     public var playDays: Int
     public init(apple: AppleRules, play: PlayRules? = nil, audiences: [String], googleClientId: String? = nil, playDays: Int = 31) {
+        precondition(playDays >= 1, "playDays must be at least 1") // 1.38: product configuration, never attacker input
         self.apple = apple; self.play = play; self.audiences = audiences; self.googleClientId = googleClientId; self.playDays = playDays
     }
 }
@@ -64,10 +65,15 @@ func randomBytes(_ n: Int) -> Data { Data((0..<n).map { _ in UInt8.random(in: 0.
 /// The providers' published keys over https, kept 10 minutes (a key Apple or Google adds is picked up then).
 actor JWKSCache {
     private var cache: [String: (data: Data, at: Date)] = [:]
+    private let session: URLSession
+    init(session: URLSession = .shared) { self.session = session }
     func keys(_ provider: String) async throws -> Data {
         if let hit = cache[provider], Date().timeIntervalSince(hit.at) < 600 { return hit.data }
         let url = URL(string: provider == "apple" ? "https://appleid.apple.com/auth/keys" : "https://www.googleapis.com/oauth2/v3/certs")!
-        guard let (data, response) = try? await URLSession.shared.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200 else { throw LoginBillingError(code: "network") }
+        // 1.38: no redirect and at most 256 KiB, as the other parts read the keys.
+        guard let (bytes, response) = try? await session.bytes(from: url, delegate: NoRedirect()), (response as? HTTPURLResponse)?.statusCode == 200 else { throw LoginBillingError(code: "network") }
+        var data = Data()
+        do { for try await byte in bytes { data.append(byte); if data.count > 256 * 1024 { throw LoginBillingError(code: "network") } } } catch { throw LoginBillingError(code: "network") }
         cache[provider] = (data, Date())
         return data
     }
@@ -75,12 +81,14 @@ actor JWKSCache {
 
 /// The wanting device's open requests: a reply is taken against one of these, once.
 final class RequestBook: @unchecked Sendable {
-    struct Open { let provider: String; let subject: String }
+    struct Open { let provider: String; let subject: String; let server: LocalServer }
     private let lock = NSLock()
     private var open: [String: Open] = [:]
     func add(_ id: String, _ o: Open) { lock.withLock { open[id] = o } }
     func remove(_ id: String) { lock.withLock { open[id] = nil } }
     func take(_ id: String) -> Open? { lock.withLock { open.removeValue(forKey: id) } }
+    /// Forgets every open request and hands back their listeners to finish (1.38, L3).
+    func dropAll() -> [LocalServer] { lock.withLock { defer { open = [:] }; return open.values.map(\.server) } }
 }
 
 /// One request on the wanting device: show qr, then await the phone's reply.
@@ -119,6 +127,8 @@ public actor LocalForm {
     private let store: PassStore
     private let seams: LocalSeams
     private let book = RequestBook()
+    /// Counts the sign-outs and account changes: an accept that started under an earlier count writes nothing (1.38, L3).
+    private var epoch = 0
 
     init(rules: LocalRules, store: PassStore, seams: LocalSeams) { self.rules = rules; self.store = store; self.seams = seams }
 
@@ -138,10 +148,13 @@ public actor LocalForm {
         guard provider == "apple" || provider == "google" else { throw LoginBillingError(code: "bad_request") }
         let token = try await seams.identity(provider, nonce)
         let subject = try await verify(token, provider: provider, nonce: nonce).sub
+        // From the check to the write nothing awaits, so signIn, signOutLocal and accept's write never interleave (1.38, L3).
         let had = keptSignin()
+        let changed = had?.provider != provider || had?.subject != subject
+        // Another account's reply must not outlive its sign-in: the old record goes first, so a failed delete leaves the old sign-in (1.38).
+        if changed { try store.delete(Self.paidAccount) }
         try store.write(Self.signinAccount, JSONEncoder().encode(Signin(provider: provider, subject: subject)))
-        // Another account's reply must not outlive its sign-in.
-        if had?.provider != provider || had?.subject != subject { try store.delete(Self.paidAccount) }
+        if changed { dropRequests() }
         return (token, subject)
     }
 
@@ -156,7 +169,14 @@ public actor LocalForm {
     /// Provider and subject kept on this device, nil when signed out.
     var signedIn: (provider: String, subject: String)? { keptSignin().map { ($0.provider, $0.subject) } }
 
+    /// Ends every open request and discards any reply still being checked (1.38, L3).
+    private func dropRequests() {
+        epoch += 1
+        book.dropAll().forEach { $0.finish(LoginBillingError(code: "request_gone")) }
+    }
+
     public func signOutLocal() throws {
+        dropRequests()
         do { try store.delete(Self.signinAccount) } catch { try? store.delete(Self.paidAccount); throw error }
         try store.delete(Self.paidAccount)
     }
@@ -174,7 +194,9 @@ public actor LocalForm {
         let server = LocalServer(id: id, key: key, hello: LocalHello(t: own.token), openWait: seams.openWait)
         server.onClose = { [book] in book.remove(id) }
         let (port, bound) = try await server.start(addresses: addresses, lifetime: seams.lifetime)
-        book.add(id, .init(provider: provider, subject: own.subject))
+        // Signed out, or in as another account, while the listener started: no request (1.38, L3).
+        guard signedIn?.provider == provider, signedIn?.subject == own.subject else { server.finish(LoginBillingError(code: "request_gone"), notify: false); throw LoginBillingError(code: "request_gone") }
+        book.add(id, .init(provider: provider, subject: own.subject, server: server))
         let hash = Binding.b64u(Data(SHA256.hash(data: Data(own.token.utf8))))
         let qr = LocalQR(id: id, key: key, addresses: Array(bound.prefix(4)), port: port, hash: hash).encoded()
         return LocalRequest(qr: qr, expiresAt: seams.now().addingTimeInterval(seams.lifetime), id: id, key: key, server: server, form: self)
@@ -185,11 +207,14 @@ public actor LocalForm {
     public func accept(_ reply: LocalReply) async throws -> LocalPaid? {
         guard let open = book.take(reply.id) else { throw LoginBillingError(code: "request_gone") }
         if reply.s == "none" { return nil }
+        let started = epoch
         guard let pt = reply.pt else { throw LoginBillingError(code: "proof_invalid") }
         let token = try await verify(pt, provider: open.provider, nonce: localNonce(prefix: "lbp2", id: reply.id))
         guard token.sub == open.subject else { throw LoginBillingError(code: "other_account") }
         let kept = Kept(s: reply.s, jws: reply.jws, data: reply.data, sig: reply.sig, since: token.iat.timeIntervalSince1970)
         let paid = try evaluate(kept, now: seams.now())
+        // 1.38, L3: a sign-out or another account's sign-in while this reply was checked discards it; nothing awaits from here to the write.
+        guard epoch == started, signedIn?.provider == open.provider, signedIn?.subject == open.subject else { throw LoginBillingError(code: "request_gone") }
         try store.write(Self.paidAccount, JSONEncoder().encode(kept))
         return paid
     }
@@ -236,7 +261,9 @@ public actor LocalForm {
             guard Binding.b64u(Data(SHA256.hash(data: Data(t.utf8)))) == q.hash else { throw LoginBillingError(code: "other_request") }
             guard let p = Self.provider(of: t) else { throw LoginBillingError(code: "request_invalid") }
             let sub = try await verify(t, provider: p, nonce: localNonce(prefix: "lbl2", id: q.id)).sub
-            if signedIn?.provider != p { try await signInLocal(p) }
+            // 1.38: another provider than this phone's own sign-in is refused before any sheet, which would overwrite that sign-in.
+            if let own = signedIn, own.provider != p { throw LoginBillingError(code: "other_account") }
+            if signedIn == nil { try await signInLocal(p) }
             guard signedIn?.provider == p, signedIn?.subject == sub else { throw LoginBillingError(code: "other_account") }
             provider = p
         } else if q.hash != nil { throw LoginBillingError(code: "other_request") }
