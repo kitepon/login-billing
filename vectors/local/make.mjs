@@ -177,11 +177,13 @@ const hello = JSON.stringify({ v: 1, t: tokens.cases[0].token });
 const frames = {
   key: KEY.toString("base64url"),
   requestId: REQ,
-  rule: "a frame = 4-byte big-endian length + (12-byte random nonce || ciphertext || 16-byte tag); AES-128-GCM under the QR's key; AAD = UTF-8 'lbl2|' + request id + '|' + direction (hello: wanting device to phone; reply: phone to wanting device; taken: wanting device to phone); a length over 16 KiB is refused before the body is read",
+  rule: "a frame = 4-byte big-endian length + (12-byte random nonce || ciphertext || 16-byte tag); AES-128-GCM under the QR's key; AAD = UTF-8 'lbl2|' + request id + '|' + direction (open and reply: phone to wanting device; hello and taken: wanting device to phone); a length over 16 KiB is refused before the body is read",
   cases: [
     { name: "a reply", dir: "reply", frame: goodFrame, expect: { ok: true, plain: reply } },
     { name: "a hello with a Google token", dir: "hello", frame: seal(hello, { dir: "hello" }), expect: { ok: true, plain: hello } },
     { name: "taken", dir: "taken", frame: seal(JSON.stringify({ v: 1, taken: true }), { dir: "taken" }), expect: { ok: true, plain: JSON.stringify({ v: 1, taken: true }) } },
+    { name: "open (the phone's first frame)", dir: "open", frame: seal(JSON.stringify({ v: 1 }), { dir: "open" }), expect: { ok: true, plain: JSON.stringify({ v: 1 }) } },
+    { name: "a reply opened as open (another direction)", dir: "open", frame: seal(reply), expect: { error: "sealed_invalid" } },
     { name: "sealed with another key", dir: "reply", frame: seal(reply, { key: Buffer.alloc(16, 4) }), expect: { error: "sealed_invalid" } },
     { name: "sealed for another request", dir: "reply", frame: seal(reply, { id: b64u(Buffer.alloc(16, 8)) }), expect: { error: "sealed_invalid" } },
     { name: "a hello opened as a reply (another direction)", dir: "reply", frame: seal(reply, { dir: "hello" }), expect: { error: "sealed_invalid" } },

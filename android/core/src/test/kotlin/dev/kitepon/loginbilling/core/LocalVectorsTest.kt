@@ -1,6 +1,7 @@
 package dev.kitepon.loginbilling.core
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonNull
@@ -17,7 +18,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.time.Instant
 
-/** Contract 1.35 section 10: every case of vectors/local/cases.json, at the case file's own `now`. */
+/** Contract 1.36 section 10: every case of vectors/local/cases.json, at the case file's own `now`. */
 class LocalVectorsTest {
     private val cases: JsonObject = run {
         var dir: File? = File("").absoluteFile
@@ -32,7 +33,7 @@ class LocalVectorsTest {
 
     private fun expected(expect: JsonObject, vararg keys: String): String =
         expect["error"]?.let { "error:" + it.jsonPrimitive.content }
-            ?: keys.joinToString("|") { k -> expect[k]?.takeIf { it !is JsonNull }?.jsonPrimitive?.content ?: "none" }
+            ?: keys.joinToString("|") { k -> expect[k]?.takeIf { it !is JsonNull }?.let { v -> if (v is JsonArray) v.joinToString(",") { it.jsonPrimitive.content } else v.jsonPrimitive.content } ?: "none" }
 
     /** Runs every case; the failures are named together so one run counts them all. */
     private fun check(group: JsonObject, run: (JsonObject) -> String, keys: List<String>, extra: List<JsonObject> = emptyList()) {
@@ -71,15 +72,31 @@ class LocalVectorsTest {
         val audiences = strings(t["config"]!!.jsonObject["audiences"]!!)
         val keys = parseJwks(t["jwks"]!!.toString())
         val now = Instant.ofEpochMilli(t["now"]!!.jsonPrimitive.long)
-        val server = t["server"]!!.jsonPrimitive.content
         val id = t["requestId"]!!.jsonPrimitive.content
-        assertEquals(t["requestNonce"]!!.jsonPrimitive.content, localNonce("lbl1", id, server))
-        assertEquals(t["replyNonce"]!!.jsonPrimitive.content, localNonce("lbr1", id, server))
+        assertEquals(t["requestNonce"]!!.jsonPrimitive.content, localNonce("lbl2", id))
+        assertEquals(t["replyNonce"]!!.jsonPrimitive.content, localNonce("lbp2", id))
         check(t, { c ->
-            val prefix = if (c["use"]!!.jsonPrimitive.content == "request") "lbl1" else "lbr1"
-            val r = verifyIdentityToken(c["token"]!!.jsonPrimitive.content, c["provider"]!!.jsonPrimitive.content, keys, audiences, localNonce(prefix, id, server), now)
+            val prefix = if (c["use"]!!.jsonPrimitive.content == "request") "lbl2" else "lbp2"
+            val r = verifyIdentityToken(c["token"]!!.jsonPrimitive.content, c["provider"]!!.jsonPrimitive.content, keys, audiences, localNonce(prefix, id), now)
             r.sub + "|" + r.iat.epochSecond
         }, listOf("sub", "iat"))
+    }
+
+    @Test fun sealedFrames() {
+        val f = cases["frames"]!!.jsonObject
+        val key = Binding.fromB64u(f["key"]!!.jsonPrimitive.content)!!
+        val id = f["requestId"]!!.jsonPrimitive.content
+        check(f, { c ->
+            LocalFrames.read(java.io.ByteArrayInputStream(java.util.Base64.getDecoder().decode(c["frame"]!!.jsonPrimitive.content)), key, id, c["dir"]!!.jsonPrimitive.content)
+        }, listOf("plain"))
+    }
+
+    @Test fun qrCodes() {
+        val q = cases["qr"]!!.jsonObject
+        check(q, { c ->
+            val r = parseQr(c["qr"]!!.jsonPrimitive.content)
+            listOf(r.id, r.addresses.joinToString(","), r.port.toString(), r.hash ?: "none").joinToString("|")
+        }, listOf("id", "addresses", "port", "hash"))
     }
 
     @Test fun embeddedAppleRootIsTheRealOne() {

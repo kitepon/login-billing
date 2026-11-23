@@ -27,7 +27,7 @@ import java.util.Base64
 import java.util.Date
 
 /*
- * The local form's store and identity checks (contract 1.35 section 10; docs/local-form.md): pure functions, no network.
+ * The local form's store and identity checks (contract 1.36 section 10; docs/local-form.md): pure functions, no network.
  * A token, a proof and a subject never reach a message, toString or log.
  */
 
@@ -78,9 +78,9 @@ private inline fun <T> orInvalid(code: String, body: () -> T): T =
 private fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 private fun JsonObject.num(key: String) = (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull
 
-/** base64url(SHA-256 of "prefix|id|origin"): the nonce of a request's token (lbl1) or of a phone's token (lbr1). */
-fun localNonce(prefix: String, id: String, serverOrigin: String): String =
-    Binding.b64u(MessageDigest.getInstance("SHA-256").digest("$prefix|$id|$serverOrigin".toByteArray(Charsets.UTF_8)))
+/** base64url(SHA-256 of "prefix|id"): the nonce of the wanting device's own token (lbl2) or of the phone's token in a reply (lbp2); 1.36. */
+fun localNonce(prefix: String, id: String): String =
+    Binding.b64u(MessageDigest.getInstance("SHA-256").digest("$prefix|$id".toByteArray(Charsets.UTF_8)))
 
 /** The `keys` of a provider's JWKS document (RSA ones only; anything else is skipped). */
 fun parseJwks(text: String): List<Jwk> = orInvalid("request_invalid") {
@@ -158,7 +158,7 @@ fun verifyPlayPurchase(data: String, signature: String, rules: PlayRules): Store
 }
 
 /**
- * An identity token (makeRequest's on the phone; a reply's `pt` on the wanting device): RS256 only, key by kid, issuer per provider,
+ * An identity token (the hello's `t` on the phone; a reply's `pt` or `at` on the wanting device): RS256 only, key by kid, issuer per provider,
  * audience among [audiences], not expired, nonce = [expectedNonce]. The subject is compared by the caller (other_account).
  */
 fun verifyIdentityToken(token: String, provider: String, jwks: List<Jwk>, audiences: List<String>, expectedNonce: String, now: Instant): IdentityClaims {
@@ -187,6 +187,6 @@ fun verifyIdentityToken(token: String, provider: String, jwks: List<Jwk>, audien
     if (sub == null || iat == null || exp == null) throw LoginBillingException("request_invalid")
     if (now.epochSecond >= exp) throw LoginBillingException("request_expired")
     val nonce = claims.str("nonce")
-    if (nonce == null || !MessageDigest.isEqual(nonce.toByteArray(Charsets.UTF_8), expectedNonce.toByteArray(Charsets.UTF_8))) throw LoginBillingException("other_server")
+    if (nonce == null || !MessageDigest.isEqual(nonce.toByteArray(Charsets.UTF_8), expectedNonce.toByteArray(Charsets.UTF_8))) throw LoginBillingException("other_request")
     return IdentityClaims(sub, Instant.ofEpochSecond(iat))
 }

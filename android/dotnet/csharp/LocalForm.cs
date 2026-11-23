@@ -1,0 +1,108 @@
+using System.Text.Json;
+using Android.App;
+using Android.Content;
+using Dev.Kitepon.Loginbilling.Dotnet;
+
+namespace Kitepon.LoginBilling;
+
+// Contract 1.36 section 10, the local form: two devices and no server. Every rule runs in the Kotlin part (AndroidLocal); this only translates.
+
+/// <summary>Apple's store rules for a reply's signed transaction. <paramref name="Sandbox"/>: accept Sandbox transactions (a test build only).</summary>
+public sealed record LocalAppleRules(IReadOnlyList<string> BundleIds, IReadOnlyList<string> Products, bool Sandbox = false);
+/// <summary>Play's rules for a reply's signed purchase: the app's package, the products, and its Base64 public key from Play Console.</summary>
+public sealed record LocalPlayRules(string PackageName, IReadOnlyList<string> Products, string PublicKey);
+/// <summary>What the product names: its Google client ids (the web client id given to <see cref="LocalForm"/> must be one), the store rules it uses, and the days a Play proof counts from its token (31).</summary>
+public sealed record LocalConfig(IReadOnlyList<string> Audiences, LocalAppleRules? Apple = null, LocalPlayRules? Play = null, int GoogleDays = 31);
+/// <summary>Paid until <paramref name="Until"/> (null for a one-time purchase), in <paramref name="Store"/> ("apple" or "google").</summary>
+public sealed record LocalPaid(string ProductId, DateTimeOffset? Until, string Store);
+/// <summary>A paid purchase this phone holds; the token and signature stay in the library.</summary>
+public sealed record OwnPurchase(IReadOnlyList<string> Products);
+/// <summary>What the phone did with a QR: Taken (reply accepted), NoPurchase (it holds none; said so), Declined (the person said no; nothing sent).</summary>
+public enum LocalAnswered { Taken, NoPurchase, Declined }
+internal sealed record MadeRequest(string Handle, string Qr, DateTimeOffset ExpiresAt);
+
+/// <summary>One request on the wanting device: show <see cref="Qr"/>, then <see cref="AwaitPaidAsync"/>. <see cref="Dispose"/> ends it (the wait then fails with request_gone).</summary>
+public sealed class LocalRequest : IDisposable
+{
+    private readonly DotnetLocalForm form;
+    private readonly string handle;
+
+    internal LocalRequest(DotnetLocalForm form, MadeRequest made)
+    {
+        this.form = form; handle = made.Handle; Qr = made.Qr; ExpiresAt = made.ExpiresAt;
+    }
+
+    public string Qr { get; }
+    public DateTimeOffset ExpiresAt { get; }
+
+    /// <summary>Waits until the phone's reply is accepted (unreachable_same_wifi, request_expired after 10 minutes, or the reply's refusal).</summary>
+    public async Task<LocalPaid> AwaitPaidAsync() =>
+        JsonSerializer.Deserialize((await LoginBilling.Call(cb => form.AwaitPaid(handle, cb)))!, Wire.Default.LocalPaid)!;
+
+    public void Dispose() => form.CloseRequest(handle);
+}
+
+/// <summary>
+/// The local form for a .NET Android app: this device as the wanting device (sign in, show a QR, take the phone's reply) and as the authenticating
+/// phone (answer a QR), with its own Play purchases. Answers arrive on the main thread. Apple sign-in is not offered here; an iPhone may answer a request.
+/// </summary>
+/// <param name="serverClientId">The Google web client id the tokens are made for; it must be in <paramref name="config"/>'s audiences.</param>
+/// <param name="storageName">The folder and key alias of what the device keeps ([a-z0-9_]{1,40}); null for the default.</param>
+public sealed class LocalForm(Context context, string serverClientId, LocalConfig config, string? storageName = null)
+{
+    private readonly DotnetLocalForm lf = new(context.ApplicationContext ?? context, serverClientId, JsonSerializer.Serialize(config, Wire.Default.LocalConfig), storageName);
+
+    /// <summary>A product duty: call in the activity's OnCreate (before it starts), so the library can ask for local network access where Android requires it.</summary>
+    public void RegisterLocalNetwork(Activity activity) => lf.RegisterLocalNetwork(activity);
+
+    /// <summary>Google sign-in by Credential Manager; keeps provider and subject. "apple" is refused (provider_unsupported).</summary>
+    public Task SignInLocalAsync(Activity activity, string provider = "google") => LoginBilling.Call(cb => lf.SignInLocal(activity, provider, cb));
+
+    /// <summary>Listens on this device's private addresses and returns the request to show. No private address: unreachable_same_wifi.</summary>
+    public async Task<LocalRequest> MakeRequestAsync(Activity activity, string provider = "google") =>
+        new(lf, JsonSerializer.Deserialize((await LoginBilling.Call(cb => lf.MakeRequest(activity, provider, cb)))!, Wire.Default.MadeRequest)!);
+
+    /// <summary>The kept reply checked again against now (call at every app opening); null when none or ended: make a new request.</summary>
+    public LocalPaid? PaidUntil() => lf.PaidUntilJson() is { } json ? JsonSerializer.Deserialize(json, Wire.Default.LocalPaid) : null;
+
+    /// <summary>The phone's role: reads <paramref name="qr"/>, checks it is this phone's own account (other_account), asks <paramref name="confirm"/>, sends this phone's purchase.</summary>
+    public async Task<LocalAnswered> AnswerAsync(Activity activity, string qr, Func<Task<bool>> confirm) =>
+        await LoginBilling.Call(cb => lf.Answer(activity, qr, new ConfirmBridge(confirm), cb)) switch
+        {
+            "taken" => LocalAnswered.Taken,
+            "no_purchase" => LocalAnswered.NoPurchase,
+            _ => LocalAnswered.Declined,
+        };
+
+    /// <summary>Every paid purchase Play holds for this device.</summary>
+    public async Task<IReadOnlyList<OwnPurchase>> OwnPurchasesAsync() =>
+        JsonSerializer.Deserialize((await LoginBilling.Call(lf.OwnPurchases))!, Wire.Default.OwnPurchaseArray)!;
+
+    /// <summary>What Play knows of these products. Call it before <see cref="PurchaseAsync"/>, which buys by product id.</summary>
+    public async Task<ProductInfo[]> ProductDetailsAsync(IEnumerable<string> productIds, bool subscription)
+    {
+        var ids = JsonSerializer.Serialize(productIds.ToArray(), Wire.Default.StringArray);
+        return JsonSerializer.Deserialize((await LoginBilling.Call(cb => lf.ProductDetails(ids, subscription, cb)))!, Wire.Default.ProductInfoArray)!;
+    }
+
+    /// <summary>The Play purchase screen with no account mark; the paid purchase, acknowledged, or null when cancelled or pending.</summary>
+    public async Task<OwnPurchase?> PurchaseAsync(Activity activity, string productId, string? offerToken = null) =>
+        await LoginBilling.Call(cb => lf.Purchase(activity, productId, offerToken, cb)) is { } json ? JsonSerializer.Deserialize(json, Wire.Default.OwnPurchase) : null;
+
+    /// <summary>Removes provider, subject and the accepted reply; nothing to tell anyone.</summary>
+    public void SignOutLocal() => lf.SignOutLocal();
+
+    private sealed class ConfirmBridge(Func<Task<bool>> confirm) : Java.Lang.Object, ILocalConfirm
+    {
+        public void Confirm(ConfirmAnswer answer) => _ = Run(answer);
+
+        // The library waits for exactly one answer; a failing screen counts as "no".
+        private async Task Run(ConfirmAnswer answer)
+        {
+            var yes = false;
+            try { yes = await confirm(); }
+            catch (Exception) { yes = false; }
+            finally { answer.Answer(yes); }
+        }
+    }
+}

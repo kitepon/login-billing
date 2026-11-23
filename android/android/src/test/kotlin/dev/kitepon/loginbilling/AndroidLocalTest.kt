@@ -22,4 +22,12 @@ class AndroidLocalTest {
     }
 
     @Test fun tokenAndSignatureStayOutOfToString() = assertFalse(held("TOKEN-SECRET", true, true).own.toString().let { it.contains("SECRET") || it.contains("SIG") })
+
+    @Test fun sendsTheFirstPurchaseOfAProductTheRulesNameElseNone() {
+        val a = OwnPurchase("{}", "s", listOf("other"), "tA")
+        val b = OwnPurchase("{}", "s", listOf("pro"), "tB")
+        assertEquals("tB", forRequest(listOf(a, b), listOf("pro"))?.purchaseToken)
+        assertEquals(null, forRequest(listOf(a), listOf("pro")))
+        assertEquals("tA", forRequest(listOf(a, b), null)?.purchaseToken)
+    }
 }

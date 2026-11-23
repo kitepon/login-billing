@@ -38,6 +38,17 @@ public class MainActivity : Activity
             _ = await lb.SignInWebAsync(this);
             _ = lb.OnWebReturn(Intent);
             await lb.SignOutAsync();
+            // 1.36, the local form
+            var local = new LocalForm(this, "web-client-id.apps.googleusercontent.com", new LocalConfig(["web-client-id.apps.googleusercontent.com"], new LocalAppleRules(["dev.example.app"], ["monthly"]), new LocalPlayRules("dev.example.app", ["monthly"], "MIIB")));
+            local.RegisterLocalNetwork(this);
+            await local.SignInLocalAsync(this);
+            using (var request = await local.MakeRequestAsync(this)) { Android.Util.Log.Info("sample", request.Qr + request.ExpiresAt); _ = (await request.AwaitPaidAsync()).Until; }
+            _ = local.PaidUntil()?.Store;
+            _ = await local.AnswerAsync(this, "lbq4:AAAA", () => Task.FromResult(true)) == LocalAnswered.Taken;
+            _ = (await local.OwnPurchasesAsync()).Count;
+            var lp = await local.ProductDetailsAsync(["monthly"], subscription: true);
+            _ = await local.PurchaseAsync(this, lp[0].ProductId, lp[0].Offers.FirstOrDefault()?.OfferToken);
+            local.SignOutLocal();
         }
         catch (LoginBillingException e)
         {

@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 1.36: the local form talks over the local network only; ACCESS_LOCAL_NETWORK is the runtime permission of Android 17 (API 37) for apps that target it. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- Android 11+ package visibility: without it CustomTabsClient finds no browser, and the web sign-in cannot tell whether the Auth Tab is there. -->
     <queries>
         <intent>

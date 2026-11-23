@@ -16,12 +16,14 @@ object GoogleSignIn {
      * Asks Credential Manager for a Google id token and returns that string only.
      * The credential object also holds e-mail and name; it is never kept or passed on.
      * Failures carry a code only: signin_cancelled or signin_failed.
+     * [silent] (1.36, the phone's token in a reply): only an account this app already used, picked at once when there is one.
      */
-    suspend fun idToken(activity: Activity, serverClientId: String, nonce: String): String {
+    suspend fun idToken(activity: Activity, serverClientId: String, nonce: String, silent: Boolean = false): String {
         val option = GetGoogleIdOption.Builder()
             .setServerClientId(serverClientId)
             .setNonce(nonce)
-            .setFilterByAuthorizedAccounts(false)
+            .setFilterByAuthorizedAccounts(silent)
+            .setAutoSelectEnabled(silent)
             .build()
         val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
         val credential = try {
