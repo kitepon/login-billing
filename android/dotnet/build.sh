@@ -14,6 +14,8 @@ props=(-c Release "-p:AndroidSdkDirectory=$ANDROID_HOME" "-p:JavaSdkDirectory=$J
 rm -rf "$here/out" "$here/csharp/bin" "$here/csharp/obj" "$here/sample/bin" "$here/sample/obj" "$here/tests/bin" "$here/tests/obj"
 # The HTTP handler's rules (redirects, origins) in plain .NET, against two local servers.
 dotnet run --project "$here/tests" -warnaserror
+# 1.34 (N13): our package ids come from our own feed only (offline, two stand-in feeds).
+bash "$here/source-mapping-test.sh"
 dotnet pack "$here/csharp" "${props[@]}" -o "$here/out" -warnaserror
 # The same version may be packed again: drop the cached copy so the sample restores this one.
 rm -rf "${NUGET_PACKAGES:-$HOME/.nuget/packages}/kitepon.loginbilling.android/$version"

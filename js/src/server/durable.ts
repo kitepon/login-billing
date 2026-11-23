@@ -98,11 +98,14 @@ export class LoginBillingStorageObject {
   }
 
   /** The per-caller limit, counted inside the object (1.21). A full "hit" kind answers true: the limit is lost, never the service. */
-  async hit(key: string, limit: number, windowMs: number) {
+  async hit(key: string, limit: number, windowMs: number) { return this.hitMany(key, limit, windowMs, 1); }
+
+  /** 1.34: [count] requests counted in one request of this object (the receipts of one call). */
+  async hitMany(key: string, limit: number, windowMs: number, count: number) {
     const item = await this.state.storage.get<Item>(RECORD + key);
     const t = this.now();
     const live = item && item.u > t;
-    const n = live ? Number(item.v) + 1 : 1;
+    const n = (live ? Number(item.v) : 0) + count;
     try {
       await this.put(key, String(n), live ? item.u - t : windowMs);
     } catch (e) {
@@ -139,9 +142,11 @@ export class LoginBillingStorageObject {
       switch (op.op) {
         case "get": return Response.json({ value: (await this.get(op.key)) ?? null });
         case "take": return Response.json({ value: (await this.take(op.key)) ?? null });
-        case "hit":
-          if (typeof op.value !== "number" || typeof op.ttlMs !== "number") return new Response(null, { status: 400 });
-          return Response.json({ value: (await this.hit(op.key, op.value, op.ttlMs)) ? "ok" : null });
+        case "hit": {
+          const count = (op as { count?: unknown }).count ?? 1;
+          if (typeof op.value !== "number" || typeof op.ttlMs !== "number" || !Number.isInteger(count) || (count as number) < 1 || (count as number) > 1000) return new Response(null, { status: 400 });
+          return Response.json({ value: (await this.hitMany(op.key, op.value, op.ttlMs, count as number)) ? "ok" : null });
+        }
         case "delete": await this.delete(op.key); return Response.json({});
         case "put":
           if (typeof op.value !== "string" || typeof op.ttlMs !== "number") return new Response(null, { status: 400 });
@@ -174,5 +179,6 @@ export function durableObjectStorage(namespace: Namespace, name = "login-billing
     delete: async (key) => { await call({ op: "delete", key }); },
     take: (key) => call({ op: "take", key }),
     hit: async (key, limit, windowMs) => (await call({ op: "hit", key, value: limit, ttlMs: windowMs })) === "ok",
+    hitMany: async (key, limit, windowMs, count) => (await call({ op: "hit", key, value: limit, ttlMs: windowMs, count })) === "ok",
   };
 }

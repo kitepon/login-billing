@@ -16,6 +16,11 @@ export interface Storage {
    * is counted where every isolate sees it). A storage that cannot hold one more counter answers true: the limit is lost, never the service.
    */
   hit(key: string, limit: number, windowMs: number): Promise<boolean>;
+  /**
+   * Optional (1.34): counts [count] requests in one call, as [count] hits would. The library's own storages have it, so the receipts of one
+   * call cost one storage call; a product's storage need not: then hit is called once per request.
+   */
+  hitMany?(key: string, limit: number, windowMs: number, count: number): Promise<boolean>;
 }
 
 const REFUSAL = /^(refused|notbefore):/;
@@ -62,10 +67,12 @@ export class MemoryStorage implements Storage {
 
   async delete(key: string) { this.drop(key); }
 
-  async hit(key: string, limit: number, windowMs: number) {
+  hit(key: string, limit: number, windowMs: number) { return this.hitMany(key, limit, windowMs, 1); }
+
+  async hitMany(key: string, limit: number, windowMs: number, count: number) {
     const t = this.now();
     const item = this.items.get(key);
-    const n = item && item.until > t ? Number(item.value) + 1 : 1;
+    const n = (item && item.until > t ? Number(item.value) : 0) + count;
     try {
       await this.put(key, String(n), item && item.until > t ? item.until - t : windowMs);
     } catch (e) {

@@ -355,3 +355,23 @@ test("1.34 note: the guard answers cannot judge, never none, while the part has 
   assert.deepEqual(await guard(home.publishedSet(), { authorization: "Bearer " + r.token }), { cannotJudge: true }, "after a failed save");
   assert.deepEqual(await guard({ v: 1, hashes: null } as never, { authorization: "Bearer x" }), { cannotJudge: true }, "a set with no hashes");
 });
+
+test("1.34 N04 (SEC-100): a console session's binding proof in flight while resetOwner saves binds nothing; the server stays open only to a new setup code", async () => {
+  const { code: c } = await home.consoleIssue();
+  await home.consoleLogin(c, "host");
+  await home.addAddress(HOME);
+  const p = await phone(OWNER);
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  const save = store.save.bind(store);
+  let holdNext = true;
+  store.save = async (s: HomeState) => { if (holdNext) { holdNext = false; await held; } return save(s); };
+  const reset = home.resetOwner();
+  const late = home.prove(await proofInput(p.pass), "host", true).then(() => "bound", (e: unknown) => e instanceof HomeError ? e.code : String(e));
+  await new Promise((r) => setTimeout(r, 50)); // the proof has read the console-owned state and passed its checks
+  release();
+  await reset;
+  assert.equal(await late, "NOT_OWNER_ACCOUNT");
+  assert.deepEqual(await home.status(), { capability: "login-billing-home/1", bound: false, enforced: true });
+  assert.equal((await home.sessions()).length, 0);
+});
