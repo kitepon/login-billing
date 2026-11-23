@@ -353,6 +353,19 @@ enum LF {
         #expect(await LF.device(store: store, clock: clock).paidUntil() == paid)
     }
 
+    // 1.40: no sign-in kept, no pay, whatever paid record remains (1.31: a sign-out that failed to delete the paid record still leaves the device unpaid).
+    @Test func aPaidRecordWithoutItsSignInPaysNothing() async throws {
+        let store = InMemoryPassStore()
+        let wanting = LF.device(store: store)
+        let request = try await wanting.makeRequest(provider: "google")
+        let paid = try await wanting.accept(LF.reply(try LocalQR.parse(request.qr, allow: LF.allow)))
+        let before = await wanting.paidUntil()
+        #expect(paid != nil && before == paid)
+        try store.delete("local.signin")
+        #expect(try store.read("local.paid") != nil)
+        #expect(await wanting.paidUntil() == nil)
+    }
+
     @Test func aNewSignInOfAnotherAccountDropsTheKeptReply() async throws {
         let sub = Locked("acct-1")
         let wanting = LF.device(sub: sub)

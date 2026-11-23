@@ -217,11 +217,13 @@ public sealed class DesktopLocal
         catch (Exception e) { request.Settle(null, e); throw; }
     }
 
-    /// <summary>What the kept reply proves now (the proof checked again against this device's clock), or null: nothing kept, or the period ended. Call it at every app opening; when null, make a new request.</summary>
+    /// <summary>What the kept reply proves now (the proof checked again against this device's clock), or null: nothing kept, no sign-in kept (1.40), or the period ended. Call it at every app opening; when null, make a new request.</summary>
     public LocalPaid? PaidUntil()
     {
         // 1.38: a malformed record (a field missing or of another type) pays nothing; it never throws.
         if (Kept() is not { } k || k["reply"] is not JsonObject r) return null;
+        // 1.40: a paid record never pays without its sign-in (1.31: a sign-out always leaves the device signed out).
+        if (new[] { "provider", "sub" }.Any(f => k[f] is not JsonValue v || !v.TryGetValue<string>(out var x) || x.Length == 0)) return null;
         string? S(string key) => r[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
         var now = Clock();
         try

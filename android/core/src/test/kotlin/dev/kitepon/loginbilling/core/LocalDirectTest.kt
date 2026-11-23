@@ -313,6 +313,21 @@ class LocalDirectTest {
         req.close()
     }
 
+    // 1.40: no sign-in kept, no pay, whatever paid record remains (1.31: a sign-out always leaves the device signed out).
+    @Test fun aPaidRecordWithoutItsSignInPaysNothing() = blocking {
+        val store = MemoryPassStore()
+        val f = form(store = store)
+        val (id, req) = open(f)
+        f.accept(reply(id, "google", "data" to playOk.p("data"), "sig" to playOk.p("sig"), "pt" to google("subject-A", localNonce("lbp2", id))))
+        val whole = Json.parseToJsonElement(store.get()!!).jsonObject
+        assertNotNull(f.paidUntil())
+        store.set(JsonObject(whole - "p" - "sub").toString())
+        assertNull(f.paidUntil())
+        store.set(JsonObject(whole + ("sub" to kotlinx.serialization.json.JsonPrimitive(""))).toString())
+        assertNull(f.paidUntil())
+        req.close()
+    }
+
     @Test fun signOutRemovesWhatTheDeviceKeptAndClosesTheRequest() = blocking {
         val store = MemoryPassStore()
         val f = form(store = store)

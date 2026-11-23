@@ -232,8 +232,10 @@ public actor LocalForm {
         return paid
     }
 
-    /// The kept reply checked again against now; nil when none is kept or its period has ended.
+    /// The kept reply checked again against now; nil when none is kept, no sign-in is kept (1.40), or its period has ended.
     public func paidUntil() -> LocalPaid? {
+        // 1.40: a paid record never pays without its sign-in (1.31: a sign-out whose paid-record delete failed still leaves the device unpaid).
+        guard keptSignin() != nil else { return nil }
         guard let data = try? store.read(Self.paidAccount), let kept = try? JSONDecoder().decode(Kept.self, from: data) else { return nil }
         return try? evaluate(kept, now: seams.now())
     }
