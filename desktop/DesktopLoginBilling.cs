@@ -28,7 +28,7 @@ public sealed record PassCheck(string K, PassKind Kind, string PassId, IReadOnly
 public sealed class DesktopLoginBilling
 {
     private static readonly HashSet<string> Dead = ["pass_invalid", "pass_expired", "pass_refused"];
-    private static readonly Regex WebReason = new("^(provider_denied|internal|exchange_failed:[a-z_]{1,40}|token_invalid:(signature|issuer|audience|expiry|nonce))$");
+    private static readonly Regex WebReason = new("^(provider_denied|internal|exchange_failed:[a-z_]{1,40}|token_invalid:(signature|issuer|audience|expiry|nonce))\\z");
     private static readonly TimeSpan WebLogin = TimeSpan.FromMinutes(10);
 
     private readonly Wire wire;
@@ -42,6 +42,7 @@ public sealed class DesktopLoginBilling
 
     /// <param name="baseUrl">Where the operator mounts the wire (https; http only for localhost).</param>
     /// <param name="store">Usually <see cref="FilePassStore.ForApp"/>.</param>
+    /// <param name="transport">The product's own HTTP handler, or null for the default (no redirects followed). An answer whose final address is not the base origin is refused (bad_response, 1.34), so a handler that follows redirects cannot plant a pass.</param>
     public DesktopLoginBilling(string baseUrl, IPassStore store, HttpMessageHandler? transport = null)
     {
         wire = new Wire(baseUrl, transport);
