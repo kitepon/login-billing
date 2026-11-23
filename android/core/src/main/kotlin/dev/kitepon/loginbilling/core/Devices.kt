@@ -40,6 +40,10 @@ abstract class PassSession internal constructor(protected val wire: WireClient, 
     /** Counts this device's sign-ins in memory; raised under the lock by sign-in, sign-out, handoff take and pass_* removal. */
     protected var signIn = 0L
 
+    /** 1.22: the pass a sign-in sends as replaces. A record that cannot be read is sent nowhere, and the sign-in removes it; only a stop-all-others sign-in refuses it. */
+    protected fun replaces(stopOthers: Boolean): String? =
+        try { passStore.get() } catch (e: LoginBillingException) { if (e.code != "pass_store_unavailable" || stopOthers) throw e; null }
+
     private fun dropDead(sent: String) = ifCurrent(sent) { passStore.delete(); signIn++ }
 
     /** Runs [write] only while [sent] is still the current pass; false when another sign-in, sign-out or renewal came in between. */
@@ -122,7 +126,7 @@ abstract class PassSession internal constructor(protected val wire: WireClient, 
                     put("loginId", started.loginId)
                     put("secret", secretText)
                     put("resultCode", result)
-                    passStore.get()?.let { put("replaces", it) }
+                    replaces(stopOthers)?.let { put("replaces", it) }
                 }, WebTake.serializer()).value
                 synchronized(passStore) {
                     // SEC-061 order: the kept pass first, then the account, then the new pass.
@@ -160,7 +164,7 @@ abstract class PassSession internal constructor(protected val wire: WireClient, 
     /** Contract 1.31: the operator is asked once and the pass leaves the device whatever the answer; only a record that cannot be removed throws (pass_store_unavailable). */
     open suspend fun signOut(): SignOutResult = signOutThen {}
 
-    /** [forget] removes the rest of the account with the pass; a sign-in that came in meanwhile is left as it is (1.15). */
+    /** [forget] removes the rest of the account with the pass and runs only when the sign-out applied: a sign-in that came in meanwhile is left as it is (1.15). */
     protected suspend fun signOutThen(forget: () -> Unit): SignOutResult {
         // 1.22: an unreadable record is not sent anywhere, only removed.
         val (sent, at) = synchronized(passStore) {
@@ -179,9 +183,10 @@ abstract class PassSession internal constructor(protected val wire: WireClient, 
             // Also when the caller is cancelled mid-call: the person asked to be signed out.
             synchronized(passStore) {
                 if (signIn == at) {
+                    // 1.31: raised first, so a late answer of this sign-in is pass_changed even when the removal below throws.
+                    signIn++
                     passStore.delete()
                     forget()
-                    signIn++
                 }
             }
         }
@@ -387,7 +392,7 @@ class StoreDevice(
             // The account record outlives an expired or unreadable pass, so it is read from there, not from the pass.
             account.get()?.k?.let { put("heldK", it) }
         }
-        passStore.get()?.let { put("replaces", it) }
+        replaces(stopOthers)?.let { put("replaces", it) }
     }
 
     /** [onApplied] runs under the same lock, so what the caller records belongs to this sign-in. */
@@ -494,7 +499,10 @@ class StoreDevice(
     }
 
     /** Everything of this account leaves the device: pass, k, purchase mark, linked-device list, also when the call did not reach the server (1.31). */
-    override suspend fun signOut() = signOutThen(::forgetAccount)
+    override suspend fun signOut() = signOut {}
+
+    /** [alsoForget] (the caller's own memory of this account) runs with the account's removal, and not at all when a sign-in that came in meanwhile is left in place (1.15). */
+    suspend fun signOut(alsoForget: () -> Unit): SignOutResult = signOutThen { forgetAccount(); alsoForget() }
 
     /** Stops one device this phone logged in. */
     suspend fun stop(passId: String) {
@@ -514,7 +522,7 @@ class OtherDevice(
     passStore: PassStore,
     private val pollMs: Long = 2_000,
     private val clock: Clock = Clock.systemUTC(),
-    private val beforeKeep: () -> Unit = {},
+    private val beforeKeep: (() -> Unit)? = null,
     private val nanoTime: () -> Long = System::nanoTime,
     private val storedKind: (() -> PassKind)? = null,
     private val storedEntitlements: (() -> List<Entitlement>)? = null,
@@ -566,6 +574,8 @@ class OtherDevice(
         if (payload != null && payload.size > Binding.MAX_PAYLOAD) throw LoginBillingException("bad_request")
         // 1.20: a signed device receives the contract into its own pass; already entitled (an exempt account), there is nothing to receive.
         val signed = passStore.get() != null && passKind() == PassKind.SIGNED
+        // 1.11 (as StoreDevice): one pass per device; a kept store or handoff pass is signed out first.
+        if (!signed && passStore.get() != null) throw LoginBillingException("signed_in")
         if (signed) {
             val ent = storedEntitlements?.invoke() ?: memoryEntitlements ?: check().entitlements
             if (ent.isNotEmpty()) return null
@@ -634,7 +644,8 @@ class OtherDevice(
                             passStore.set(pass)
                             memoryEntitlements = null
                         } else {
-                            beforeKeep()
+                            // 1.11: a pass is never replaced by a taken one; a plain device (no hook) refuses as the store device does.
+                            if (beforeKeep != null) beforeKeep.invoke() else if (passStore.get() != null) throw LoginBillingException("signed_in")
                             passStore.set(pass)
                             signIn++
                             memoryKind = PassKind.HANDOFF

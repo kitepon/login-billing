@@ -248,5 +248,5 @@ class AndroidLoginBilling(
         device.authorizedRequest(url, method, body, contentType)
 
     /** Removes pass, k, purchase mark and the linked-device list, also when the call did not reach the server (contract 1.31); the result says whether it did. */
-    suspend fun signOut(): SignOutResult = device.signOut().also { billing.forget() }
+    suspend fun signOut(): SignOutResult = device.signOut(billing::forget)
 }

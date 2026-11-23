@@ -5,9 +5,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.IOException
-import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URLDecoder
 import java.security.SecureRandom
@@ -50,9 +50,8 @@ class LoopbackReturn : WebReturn {
                 socket.soTimeout = left.coerceAtMost(1000).toInt().coerceAtLeast(1)
                 val conn = try { socket.accept() } catch (_: SocketTimeoutException) { ensureActive(); continue }
                 val params = conn.use { c ->
-                    c.soTimeout = 5000
-                    // A connection that sends no request in time or goes away (a browser's spare socket) is not the return: drop it and wait on.
-                    val target = try { requestTarget(c.getInputStream()) } catch (_: IOException) { return@use null }
+                    // A connection that sends no request in time (5 s in all, 1.34) or goes away (a browser's spare socket) is not the return: drop it and wait on.
+                    val target = try { requestTarget(c) } catch (_: IOException) { return@use null }
                     val query = target?.takeIf { it.substringBefore('?') == path }?.substringAfter('?', "")
                     val params = query?.let(::parseQuery)
                     val text = when { params == null -> "Not found."; params.containsKey("result") -> "You are signed in. You can close this window and return to the app."; else -> "The sign-in ended. Return to the app." }
@@ -75,11 +74,15 @@ class LoopbackReturn : WebReturn {
          * The target of a "GET <target> HTTP/1.x" request line. The whole head is read, to its empty line (at most 8 KB): a close with unread
          * bytes resets the connection, and a browser that has not read the page yet then shows an error instead of it.
          */
-        fun requestTarget(input: InputStream): String? {
+        fun requestTarget(c: Socket): String? {
+            val input = c.getInputStream()
+            val deadline = System.nanoTime() + HEAD_NS
             val buf = StringBuilder()
             var lines = 0
             var length = 0
             for (n in 0 until 8192) {
+                // The head has 5 s in all, not 5 s per read: a peer that drips a byte at a time cannot hold the listener.
+                c.soTimeout = ((deadline - System.nanoTime()) / 1_000_000).toInt().also { if (it <= 0) throw SocketTimeoutException() }
                 val b = input.read()
                 if (b < 0) break
                 if (b == '\r'.code) continue
@@ -92,10 +95,14 @@ class LoopbackReturn : WebReturn {
             return if (parts.size == 3 && parts[0] == "GET" && parts[2].startsWith("HTTP/")) parts[1] else null
         }
 
-        fun parseQuery(q: String): Map<String, String> = q.split('&').filter { it.isNotEmpty() }.associate {
-            val k = it.substringBefore('=')
-            URLDecoder.decode(k, Charsets.UTF_8) to URLDecoder.decode(it.substringAfter('=', ""), Charsets.UTF_8)
-        }
+        const val HEAD_NS = 5_000_000_000L
+
+        // A bad percent sequence is no return (1.34): null answers as for a wrong path.
+        fun parseQuery(q: String): Map<String, String>? = try {
+            q.split('&').filter { it.isNotEmpty() }.associate {
+                URLDecoder.decode(it.substringBefore('='), Charsets.UTF_8) to URLDecoder.decode(it.substringAfter('=', ""), Charsets.UTF_8)
+            }
+        } catch (_: IllegalArgumentException) { null }
 
         fun response(status: Int, text: String): String {
             val body = "<!doctype html><meta charset=\"utf-8\"><link rel=\"icon\" href=\"data:,\"><title>Sign-in</title><p>$text</p>"
