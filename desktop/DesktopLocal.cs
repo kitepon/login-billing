@@ -83,6 +83,7 @@ public sealed class DesktopLocal
     internal Func<IReadOnlyList<IPAddress>> Addresses { get; set; } = LocalWire.PrivateAddresses;
     internal TimeSpan Lifetime { get; set; } = TimeSpan.FromMinutes(10);
     internal TimeSpan ReturnTimeout { get; set; } = TimeSpan.FromMinutes(10);
+    internal TimeSpan OpenTimeout { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <param name="config">What the product configures.</param>
     /// <param name="store">Usually <see cref="LocalStore.ForApp"/>.</param>
@@ -130,7 +131,7 @@ public sealed class DesktopLocal
             sub = claims.Sub;
         }
         var request = new LocalRequest(id, RandomNumberGenerator.GetBytes(16), token, token is null ? null : Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(token))), sub,
-            addresses, Clock() + Lifetime, Lifetime, async (r, c) => { await WarmKeysAsync(r, c).ConfigureAwait(false); return Accept(r); }, Release);
+            addresses, Clock() + Lifetime, Lifetime, OpenTimeout, async (r, c) => { await WarmKeysAsync(r, c).ConfigureAwait(false); return Accept(r); }, Release);
         lock (gate) open[id] = request;
         request.Begin();
         return request;

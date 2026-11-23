@@ -640,19 +640,27 @@ foreach (var provider in new[] { "google", "apple" })
             var o = JsonNode.Parse(Base64Url.DecodeFromChars(qr.AsSpan(5)))!;
             return (o["id"]!.GetValue<string>(), Base64Url.DecodeFromChars(o["k"]!.GetValue<string>()), o["p"]!.GetValue<int>(), o["h"]?.GetValue<string>());
         }
-        // Connects like the phone: reads the hello, sends `reply` sealed under `key` (default: the QR's), reads what comes back (null: the desktop dropped it).
-        async Task<(string Hello, string? Back)> Phone(string qr, string? reply, byte[]? key = null)
+        // Connects like the phone: sends the sealed open at once, reads the hello, sends `reply` sealed (the key given, default the QR's, seals open and reply), reads what comes back (null: the desktop dropped it).
+        async Task<(string? Hello, string? Back)> Phone(string qr, string? reply, byte[]? key = null)
         {
             var (id, k, port, _) = QrOf(qr);
             using var c = new TcpClient();
             await c.ConnectAsync(IPAddress.Loopback, port);
             var s = c.GetStream();
             using var limit = new CancellationTokenSource(5000);
-            var hello = await LocalWire.ReadFrameAsync(s, k, id, "hello", limit.Token);
+            string hello;
+            try
+            {
+                await s.WriteAsync(LocalWire.Seal(key ?? k, id, "open", "{\"v\":1}"), limit.Token);
+                hello = await LocalWire.ReadFrameAsync(s, k, id, "hello", limit.Token);
+            }
+            catch (Exception e) when (e is EndOfStreamException or IOException) { return (null, null); }
             if (reply is not null) await s.WriteAsync(LocalWire.Seal(key ?? k, id, "reply", reply), limit.Token);
             try { return (hello, await LocalWire.ReadFrameAsync(s, k, id, "taken", limit.Token)); }
             catch (Exception e) when (e is EndOfStreamException or IOException) { return (hello, null); }
         }
+        // A reply that never comes must fail the run, not hold it for the 10 minutes.
+        Task<LocalPaid> Wait(LocalRequest r) => r.AwaitPaidAsync(new CancellationTokenSource(15000).Token);
         async Task<bool> Refuses(int port)
         {
             try { using var c = new TcpClient(); await c.ConnectAsync(IPAddress.Loopback, port); return false; }
@@ -674,11 +682,11 @@ foreach (var provider in new[] { "google", "apple" })
                 && authQuery["code_challenge"] == B64(SHA256.HashData(Encoding.ASCII.GetBytes(forms[0]["code_verifier"]))) && forms[0]["redirect_uri"] == authQuery["redirect_uri"],
                 "1.36 local form: Google's flow for desktop apps: loopback, PKCE S256, scope openid");
             Check(authNonce == LocalProofs.Nonce("lbl2", id), "1.36 local form: the Google token is made for nonce lbl2|id");
-            var waiting = req.AwaitPaidAsync();
+            var waiting = Wait(req);
             var phone = Phone(req.Qr, ReplyJson(id, "google", data: play0["data"]!.GetValue<string>(), sig: play0["sig"]!.GetValue<string>(), pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", id), "subject-A")));
             var paid = await waiting;
             var (hello, back) = await phone;
-            var tok = JsonNode.Parse(hello)!["t"]!.GetValue<string>();
+            var tok = JsonNode.Parse(hello!)!["t"]!.GetValue<string>();
             Check(hash == B64(SHA256.HashData(Encoding.UTF8.GetBytes(tok))) && LocalProofs.VerifyIdentityToken(tok, "google", JsonNode.Parse(jwksText)!, [desktopClient], LocalProofs.Nonce("lbl2", id), now).Sub == "subject-A", "1.36 local form: the hello carries the device's own token, whose hash is the QR's");
             Check(back == Taken, "1.36 local form: the phone is answered with a sealed taken");
             Check(paid == new LocalPaid("monthly", DateTimeOffset.FromUnixTimeSeconds(nowSec - 60).AddDays(31), "google"), "1.36 local form: a Play proof counts 31 days from pt's iat");
@@ -699,11 +707,11 @@ foreach (var provider in new[] { "google", "apple" })
             using var req = await local.MakeRequestAsync("apple");
             var (id, _, _, hash) = QrOf(req.Qr);
             Check(hash is null, "1.36 local form: an Apple QR has no token hash");
-            var waiting = req.AwaitPaidAsync();
+            var waiting = Wait(req);
             var phone = Phone(req.Qr, ReplyJson(id, "apple", jws: AppleJws(), at: Jwt("dev.example.app", LocalProofs.Nonce("lbp2", id), "iphone-sub", apple: true)));
             var paid = await waiting;
             var (hello, back) = await phone;
-            Check(JsonNode.Parse(hello)!["t"] is null && back == Taken, "1.36 local form: no t in an Apple hello; taken");
+            Check(JsonNode.Parse(hello!)!["t"] is null && back == Taken, "1.36 local form: no t in an Apple hello; taken");
             Check(paid == new LocalPaid("monthly", DateTimeOffset.FromUnixTimeMilliseconds(1797552000000), "apple") && local.SignedInProvider == "apple", "1.36 local form: Apple's proof ends at its own date; at's provider is kept");
             local.Clock = () => DateTimeOffset.FromUnixTimeMilliseconds(1797552000000).AddSeconds(1);
             Check(local.PaidUntil() is null, "1.36 local form: an Apple proof ends with its own date");
@@ -714,7 +722,7 @@ foreach (var provider in new[] { "google", "apple" })
             var local = NewLocal();
             using var req = await local.MakeRequestAsync("google", OpenBrowser);
             var id = QrOf(req.Qr).Id;
-            var waiting = req.AwaitPaidAsync();
+            var waiting = Wait(req);
             var phone = Phone(req.Qr, ReplyJson(id, "apple", jws: AppleJws(), pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", id), "subject-A")));
             var paid = await waiting;
             await phone;
@@ -726,7 +734,7 @@ foreach (var provider in new[] { "google", "apple" })
             var local = NewLocal();
             using var req = await local.MakeRequestAsync("google", OpenBrowser);
             var id = QrOf(req.Qr).Id;
-            var waiting = req.AwaitPaidAsync();
+            var waiting = Wait(req);
             var phone = Phone(req.Qr, ReplyJson(id, "apple", jws: AppleJws(), pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", id), "someone-else")));
             var e = await Fails(() => waiting);
             Check(e.Code == "other_account" && e.Message == "other_account" && (await phone).Back is null && local.PaidUntil() is null, "1.36 local form: another Google account is other_account; nothing kept, no taken");
@@ -737,12 +745,13 @@ foreach (var provider in new[] { "google", "apple" })
             var local = NewLocal();
             using var req = await local.MakeRequestAsync("apple");
             var (id, k, port, _) = QrOf(req.Qr);
-            var waiting = req.AwaitPaidAsync();
-            Check((await Phone(req.Qr, ReplyJson(id, "none"), RandomNumberGenerator.GetBytes(16))).Back is null, "1.36 local form: a first frame sealed under another key is dropped");
+            var waiting = Wait(req);
+            Check((await Phone(req.Qr, ReplyJson(id, "none"), RandomNumberGenerator.GetBytes(16))).Back is null, "1.36 local form: an open sealed under another key is dropped, and no hello is sent");
             using (var c = new TcpClient())
             {
                 await c.ConnectAsync(IPAddress.Loopback, port);
                 var s = c.GetStream();
+                await s.WriteAsync(LocalWire.Seal(k, id, "open", "{\"v\":1}"));
                 await LocalWire.ReadFrameAsync(s, k, id, "hello", default);
                 await s.WriteAsync(new byte[] { 0, 0, 0x40, 1 });
                 var eof = false;
@@ -750,10 +759,41 @@ foreach (var provider in new[] { "google", "apple" })
                 Check(eof, "1.36 local form: a frame over 16 KiB is dropped before its body");
             }
             using (var c = new TcpClient()) { await c.ConnectAsync(IPAddress.Loopback, port); } // a connection that only goes away
+            // The open frame comes first: a reply sent with no open is dropped, and no hello was sent to it.
+            using (var c = new TcpClient())
+            {
+                await c.ConnectAsync(IPAddress.Loopback, port);
+                var s = c.GetStream();
+                await s.WriteAsync(LocalWire.Seal(k, id, "reply", ReplyJson(id, "none")));
+                var got = -1;
+                try { got = await s.ReadAsync(new byte[1]); } catch (IOException) { got = 0; }
+                Check(got == 0, "1.36 local form: a connection that sends a reply and no open is dropped without a hello");
+            }
             Check(!waiting.IsCompleted, "1.36 local form: the listener waits on after dropped connections");
             var phone = Phone(req.Qr, ReplyJson(id, "apple", jws: AppleJws(), at: Jwt("dev.example.app", LocalProofs.Nonce("lbp2", id), "iphone-sub", apple: true)));
             Check((await waiting).ProductId == "monthly" && (await phone).Back == Taken, "1.36 local form: a good reply after dropped ones is taken");
             Check(await Refuses(port), "1.36 local form: a second reply finds the listener closed");
+        }
+
+        // 8 connections that say nothing hold every slot until their open is due (here 300 ms, 5 s in use); then they are dropped and the good phone gets in.
+        {
+            var local = NewLocal();
+            local.OpenTimeout = TimeSpan.FromMilliseconds(300);
+            using var req = await local.MakeRequestAsync("apple");
+            var (id, _, port, _) = QrOf(req.Qr);
+            var silent = new List<TcpClient>();
+            for (var i = 0; i < 8; i++) { var c = new TcpClient(); await c.ConnectAsync(IPAddress.Loopback, port); silent.Add(c); }
+            var dropped = 0;
+            foreach (var c in silent)
+            {
+                using var limit = new CancellationTokenSource(3000);
+                try { if (await c.GetStream().ReadAsync(new byte[1], limit.Token) == 0) dropped++; } catch (Exception e) when (e is IOException or OperationCanceledException) { if (!limit.IsCancellationRequested) dropped++; }
+            }
+            foreach (var c in silent) c.Dispose();
+            Check(dropped == 8, "1.36 local form: 8 connections with no open are all dropped when the open is due");
+            var waiting = Wait(req);
+            var phone = Phone(req.Qr, ReplyJson(id, "apple", jws: AppleJws(), at: Jwt("dev.example.app", LocalProofs.Nonce("lbp2", id), "iphone-sub", apple: true)));
+            Check((await waiting).ProductId == "monthly" && (await phone).Back == Taken, "1.36 local form: after the silent connections the good phone is taken");
         }
 
         // The 10 minutes (here 300 ms) close the listener; no address is unreachable_same_wifi at once, before any browser.
@@ -762,7 +802,7 @@ foreach (var provider in new[] { "google", "apple" })
             local.Lifetime = TimeSpan.FromMilliseconds(300);
             using var req = await local.MakeRequestAsync("apple");
             var port = QrOf(req.Qr).Port;
-            Check((await Fails(() => req.AwaitPaidAsync())).Code == "request_expired" && await Refuses(port), "1.36 local form: the request closes when its time ends");
+            Check((await Fails(() => Wait(req))).Code == "request_expired" && await Refuses(port), "1.36 local form: the request closes when its time ends");
             var none = NewLocal(addresses: () => []);
             Check((await Fails(() => none.MakeRequestAsync("apple"))).Code == "unreachable_same_wifi", "1.36 local form: no private address is unreachable_same_wifi");
             var opened = false;

@@ -6,7 +6,7 @@ namespace Kitepon.LoginBilling.Desktop;
 
 /// <summary>
 /// An open request of the local form (contract 1.36): the QR to show and the wait for the phone's reply. It listens on this device's private
-/// addresses only, takes the first reply that opens under its key, answers it with a sealed "taken" and closes; a connection whose first frame does not
+/// addresses only, takes the first reply that opens under its key, answers it with a sealed "taken" and closes; a connection whose open frame (the phone's first, sealed) does not arrive within 5 seconds or does not
 /// open is dropped and the wait goes on; at most 8 connections at once; it closes after 10 minutes anyway (<see cref="AwaitPaidAsync"/> then fails with request_expired).
 /// </summary>
 public sealed class LocalRequest : IDisposable
@@ -18,7 +18,7 @@ public sealed class LocalRequest : IDisposable
     private readonly List<TcpListener> listeners = [];
     private readonly CancellationTokenSource life = new();
     private readonly CancellationToken stop; // taken once: the source is disposed with the request
-    private readonly TimeSpan lifetime;
+    private readonly TimeSpan lifetime, openTimeout;
     private readonly Func<LocalReply, CancellationToken, Task<LocalPaid>> take;
     private readonly Action<string> release;
     private readonly TaskCompletionSource<LocalPaid> result = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -35,11 +35,11 @@ public sealed class LocalRequest : IDisposable
 
     internal string Id => id;
 
-    internal LocalRequest(string id, byte[] key, string? token, string? hash, string? ownSub, IReadOnlyList<IPAddress> addresses, DateTimeOffset expiresAt, TimeSpan lifetime,
+    internal LocalRequest(string id, byte[] key, string? token, string? hash, string? ownSub, IReadOnlyList<IPAddress> addresses, DateTimeOffset expiresAt, TimeSpan lifetime, TimeSpan openTimeout,
         Func<LocalReply, CancellationToken, Task<LocalPaid>> take, Action<string> release)
     {
         stop = life.Token;
-        this.id = id; this.key = key; this.token = token; this.lifetime = lifetime; this.take = take; this.release = release;
+        this.id = id; this.key = key; this.token = token; this.lifetime = lifetime; this.openTimeout = openTimeout; this.take = take; this.release = release;
         OwnSub = ownSub;
         ExpiresAt = expiresAt;
         // One port for every address: the first address that binds picks it. An address that cannot bind is left out of the QR.
@@ -113,13 +113,19 @@ public sealed class LocalRequest : IDisposable
             LocalReply reply;
             try
             {
+                // 1.36 step 3b: the phone's sealed open comes first, within the time; a device without the key cannot hold a slot, and gets no hello.
+                using (var due = CancellationTokenSource.CreateLinkedTokenSource(stop))
+                {
+                    due.CancelAfter(openTimeout);
+                    if (JsonNode.Parse(await LocalWire.ReadFrameAsync(stream, key, id, "open", due.Token).ConfigureAwait(false))!["v"]!.GetValue<int>() != 1) return;
+                }
                 var hello = new JsonObject { ["v"] = 1 };
                 if (token is not null) hello["t"] = token;
                 await stream.WriteAsync(LocalWire.Seal(key, id, "hello", hello.ToJsonString()), stop).ConfigureAwait(false);
                 reply = LocalReply.Parse(await LocalWire.ReadFrameAsync(stream, key, id, "reply", stop).ConfigureAwait(false));
                 if (reply.Id != id) return;
             }
-            catch (Exception) { return; } // not a reply under this key (or the phone left): drop it and wait on
+            catch (Exception) { return; } // no open or no reply under this key in time (or the phone left): drop it and wait on
             if (Interlocked.Exchange(ref claimed, 1) == 1) return; // one reply only
             LocalPaid paid;
             try { paid = await take(reply, stop).ConfigureAwait(false); }
