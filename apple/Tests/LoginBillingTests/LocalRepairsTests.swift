@@ -93,7 +93,7 @@ func within(_ seconds: Double, _ body: @escaping @Sendable () async throws -> Vo
         #expect(await LF.code { _ = try await request.awaitPaid() } == "request_gone")
     }
 
-    /// Nothing kept before: makeRequest signs in as A itself; a sign-in as B (not the kept same-provider account) ends the request.
+    /// Nothing kept: a sign-in as B (not the kept same-provider account, here none) ends a request made as A.
     @Test func aReplyAfterASignInOfAnotherSubjectIsDiscarded() async throws {
         let sub = Locked("acct-1")
         let wanting = LF.device(sub: sub)
@@ -106,14 +106,70 @@ func within(_ seconds: Double, _ body: @escaping @Sendable () async throws -> Vo
         #expect(await wanting.signedIn?.subject == "acct-2")
     }
 
-    /// Only a changed account drops the open requests: a second request of the same account leaves the first one standing.
+    /// Only a changed account drops the open requests: with A kept, more requests of A and A signing in again leave the first one standing.
     @Test func aSignInOfTheSameSubjectKeepsOpenRequests() async throws {
         let wanting = LF.device()
+        try await wanting.signInLocal("google")
         let first = try await wanting.makeRequest(provider: "google")
         let q = try LocalQR.parse(first.qr, allow: LF.allow)
         _ = try await wanting.makeRequest(provider: "google")
         try await wanting.signInLocal("google")
         #expect(try await wanting.accept(LF.reply(q))?.productId == "monthly")
+    }
+
+    // MARK: 1.37: a request's token replaces the kept sign-in at accept, not at makeRequest
+
+    /// A kept with a paid record; a request made as B and closed without a reply leaves A and its record alone.
+    @Test func aRequestMadeAsAnotherSubjectChangesNothingUntilItsReplyIsAccepted() async throws {
+        let sub = Locked("acct-1")
+        let wanting = LF.device(sub: sub)
+        let first = try await wanting.makeRequest(provider: "google")
+        let paid = try await wanting.accept(LF.reply(try LocalQR.parse(first.qr, allow: LF.allow)))
+        sub.value = "acct-2"
+        let request = try await wanting.makeRequest(provider: "google")
+        request.close()
+        #expect(await wanting.signedIn?.subject == "acct-1")
+        #expect(await wanting.paidUntil() == paid)
+    }
+
+    /// A kept; a request made as B and its reply accepted: B is kept and the period is B's reply's.
+    @Test func aReplyForAnotherSubjectReplacesTheSignInAtAccept() async throws {
+        let sub = Locked("acct-1")
+        let wanting = LF.device(sub: sub)
+        let first = try await wanting.makeRequest(provider: "google")
+        _ = try await wanting.accept(LF.reply(try LocalQR.parse(first.qr, allow: LF.allow)))
+        sub.value = "acct-2"
+        let request = try await wanting.makeRequest(provider: "google")
+        let q = try LocalQR.parse(request.qr, allow: LF.allow)
+        let play = LocalVectors.playCases.first { $0.name == "a subscription purchase" }!
+        var reply = LF.reply(q, s: "google", jws: nil, sub: "acct-2")
+        reply.data = play.a; reply.sig = play.b
+        #expect(try await wanting.accept(reply)?.store == "google")
+        #expect(await wanting.signedIn?.subject == "acct-2")
+        #expect(await wanting.paidUntil()?.store == "google")
+    }
+
+    /// A kept; a request made as A and its reply accepted: the sign-in is unchanged and another open request of A still stands.
+    @Test func aReplyForTheKeptSubjectLeavesTheSignInAndOtherRequests() async throws {
+        let wanting = LF.device()
+        try await wanting.signInLocal("google")
+        let request = try await wanting.makeRequest(provider: "google"), other = try await wanting.makeRequest(provider: "google")
+        #expect(try await wanting.accept(LF.reply(try LocalQR.parse(request.qr, allow: LF.allow)))?.productId == "monthly")
+        #expect(await wanting.signedIn?.subject == "acct-1")
+        #expect(try await wanting.accept(LF.reply(try LocalQR.parse(other.qr, allow: LF.allow)))?.productId == "monthly")
+    }
+
+    /// A sign-out while makeRequest is on its way to the published keys: no request comes out of it.
+    @Test func aSignOutWhileARequestIsBeingMadeEndsIt() async throws {
+        let hold = KeysHold()
+        let wanting = LF.device(jwks: { _ in await hold.pass(); return LF.idp.jwks })
+        hold.arm()
+        let making = Task { try await wanting.makeRequest(provider: "google") }
+        await hold.arrival()
+        try await wanting.signOutLocal()
+        hold.release()
+        #expect(await LF.code { _ = try await making.value } == "request_gone")
+        #expect(await wanting.signedIn == nil)
     }
 
     /// The reply is already being checked (on its way to the published keys) when the sign-out or the other account's sign-in comes in.

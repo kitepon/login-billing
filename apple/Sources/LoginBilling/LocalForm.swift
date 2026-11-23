@@ -144,18 +144,27 @@ public actor LocalForm {
         _ = try await signIn(provider, nonce: localNonce(prefix: "lbl2", id: Binding.b64u(seams.ids().id)))
     }
 
-    private func signIn(_ provider: String, nonce: String) async throws -> (token: String, subject: String) {
+    /// The sheet and the check of its token; writes nothing.
+    private func identify(_ provider: String, nonce: String) async throws -> (token: String, subject: String) {
         guard provider == "apple" || provider == "google" else { throw LoginBillingError(code: "bad_request") }
         let token = try await seams.identity(provider, nonce)
-        let subject = try await verify(token, provider: provider, nonce: nonce).sub
-        // From the check to the write nothing awaits, so signIn, signOutLocal and accept's write never interleave (1.38, L3).
+        return (token, try await verify(token, provider: provider, nonce: nonce).sub)
+    }
+
+    private func signIn(_ provider: String, nonce: String) async throws -> (token: String, subject: String) {
+        let own = try await identify(provider, nonce: nonce)
+        try keep(provider, own.subject)
+        return own
+    }
+
+    /// Keeps this sign-in. From the kept one's read to the write nothing awaits, so signIn, signOutLocal and accept's write never interleave (1.38, L3).
+    /// Another account's sign-in drops the old paid record first (a failed delete leaves the old sign-in) and every open request (1.38).
+    private func keep(_ provider: String, _ subject: String) throws {
         let had = keptSignin()
         let changed = had?.provider != provider || had?.subject != subject
-        // Another account's reply must not outlive its sign-in: the old record goes first, so a failed delete leaves the old sign-in (1.38).
         if changed { try store.delete(Self.paidAccount) }
         try store.write(Self.signinAccount, JSONEncoder().encode(Signin(provider: provider, subject: subject)))
         if changed { dropRequests() }
-        return (token, subject)
     }
 
     private func keptSignin() -> Signin? {
@@ -190,12 +199,14 @@ public actor LocalForm {
         guard !addresses.isEmpty else { throw LoginBillingError(code: "unreachable_same_wifi") }
         let (idBytes, key) = seams.ids()
         let id = Binding.b64u(idBytes)
-        let own = try await signIn(provider, nonce: localNonce(prefix: "lbl2", id: id))
+        // 1.37: this request's token is made and checked, nothing is kept: the kept sign-in changes at accept.
+        let started = epoch
+        let own = try await identify(provider, nonce: localNonce(prefix: "lbl2", id: id))
         let server = LocalServer(id: id, key: key, hello: LocalHello(t: own.token), openWait: seams.openWait)
         server.onClose = { [book] in book.remove(id) }
         let (port, bound) = try await server.start(addresses: addresses, lifetime: seams.lifetime)
-        // Signed out, or in as another account, while the listener started: no request (1.38, L3).
-        guard signedIn?.provider == provider, signedIn?.subject == own.subject else { server.finish(LoginBillingError(code: "request_gone"), notify: false); throw LoginBillingError(code: "request_gone") }
+        // Signed out, or the account changed, while the sheet and the listener ran: no request (1.38, L3).
+        guard epoch == started else { server.finish(LoginBillingError(code: "request_gone"), notify: false); throw LoginBillingError(code: "request_gone") }
         book.add(id, .init(provider: provider, subject: own.subject, server: server))
         let hash = Binding.b64u(Data(SHA256.hash(data: Data(own.token.utf8))))
         let qr = LocalQR(id: id, key: key, addresses: Array(bound.prefix(4)), port: port, hash: hash).encoded()
@@ -213,8 +224,10 @@ public actor LocalForm {
         guard token.sub == open.subject else { throw LoginBillingError(code: "other_account") }
         let kept = Kept(s: reply.s, jws: reply.jws, data: reply.data, sig: reply.sig, since: token.iat.timeIntervalSince1970)
         let paid = try evaluate(kept, now: seams.now())
-        // 1.38, L3: a sign-out or another account's sign-in while this reply was checked discards it; nothing awaits from here to the write.
-        guard epoch == started, signedIn?.provider == open.provider, signedIn?.subject == open.subject else { throw LoginBillingError(code: "request_gone") }
+        // 1.38, L3: a sign-out or an account change while this reply was checked discards it; nothing awaits from here to the writes.
+        // The kept sign-in may be another account's: this request's token replaces it (1.37), the other open requests end.
+        guard epoch == started else { throw LoginBillingError(code: "request_gone") }
+        try keep(open.provider, open.subject)
         try store.write(Self.paidAccount, JSONEncoder().encode(kept))
         return paid
     }
