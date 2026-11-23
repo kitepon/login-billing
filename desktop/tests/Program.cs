@@ -935,6 +935,17 @@ foreach (var provider in new[] { "google", "apple" })
                 Check(Late(local, PtReply(id)) == "error:request_gone" && KeptSub(kept) == "subject-B" && local.PaidUntil() is null, "1.38 local form (L3): a reply after a sign-in of another subject is discarded; the new sign-in stands");
                 Check(await Got(waiting) == "request_gone" && await Refuses(port), "1.38 local form (L3): a sign-in of another subject settles and closes every open request");
             }
+            // L3 with nothing kept: the request's own token is subject-A; a sign-in of subject-B ends it and stands.
+            {
+                var kept = new MemoryPassStore();
+                var local = NewLocal(kept);
+                using var req = await local.MakeRequestAsync("google", OpenBrowser);
+                var (id, _, _, _) = QrOf(req.Qr);
+                signSub = "subject-B";
+                await local.SignInLocalAsync("google", OpenBrowser);
+                signSub = "subject-A";
+                Check(Late(local, PtReply(id)) == "error:request_gone" && KeptSub(kept) == "subject-B", "1.38 local form (L3): with nothing kept, a sign-in of another subject than the request's ends it; the new sign-in stands");
+            }
             // L3: a reply that is accepted after the 10 minutes have ended the request writes nothing.
             {
                 var kept = new MemoryPassStore();

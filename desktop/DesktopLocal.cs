@@ -121,7 +121,7 @@ public sealed class DesktopLocal
         {
             var kept = Kept();
             var same = kept?["provider"]?.GetValue<string>() == "google" && kept["sub"]?.GetValue<string>() == claims.Sub;
-            if (kept is not null && !same) SettleOpen(); // a reply to a request made for the earlier subject must not write over this sign-in
+            if (!same) SettleOpen(); // a reply to a request made for another subject must not write over this sign-in (also with nothing kept: the request's own token may be another account)
             // The same account signing in again keeps its accepted reply; another account starts empty.
             Keep("google", claims.Sub, same ? kept!["reply"] : null, kept?["iat"]?.GetValue<long>());
         }
