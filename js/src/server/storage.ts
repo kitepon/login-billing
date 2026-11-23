@@ -18,38 +18,49 @@ export interface Storage {
   hit(key: string, limit: number, windowMs: number): Promise<boolean>;
 }
 
+const REFUSAL = /^(refused|notbefore):/;
+
 /** Thrown by a Storage that cannot take more entries; the handler answers rate_limited. */
 export class StorageFull extends Error {
   constructor() { super("storage_full"); }
 }
 
-/** For single-process servers and tests. Runtimes without shared memory (workerd) must supply a real Storage (a Durable Object). */
+/**
+ * For tests and single-process tools; a product names its production storage. Runtimes without shared memory (workerd) must supply a real
+ * Storage (a Durable Object). 1.34 (N12): refusal records (refused:, notbefore:) are kept outside the cap, so other records never refuse one.
+ */
 export class MemoryStorage implements Storage {
   private readonly items = new Map<string, { value: string; until: number }>();
   private nextSweep = 0;
+  private refusalCount = 0;
   constructor(private readonly now: () => number = Date.now, private readonly maxEntries = 100_000) {}
 
   async get(key: string) {
     const item = this.items.get(key);
     if (!item) return undefined;
-    if (item.until <= this.now()) { this.items.delete(key); return undefined; }
+    if (item.until <= this.now()) { this.drop(key); return undefined; }
     return item.value;
   }
 
   async put(key: string, value: string, ttlMs: number) {
-    if (!this.items.has(key) && this.items.size >= this.maxEntries) {
+    if (!this.items.has(key) && !REFUSAL.test(key) && this.items.size - this.refusalCount >= this.maxEntries) {
       // Sweep at most once a second, so a full store does not cost a scan per write.
       if (this.now() >= this.nextSweep) {
         this.nextSweep = this.now() + 1000;
         const t = this.now();
-        for (const [k, item] of this.items) if (item.until <= t) this.items.delete(k);
+        for (const [k, item] of this.items) if (item.until <= t) this.drop(k);
       }
-      if (this.items.size >= this.maxEntries) throw new StorageFull();
+      if (this.items.size - this.refusalCount >= this.maxEntries) throw new StorageFull();
     }
+    if (REFUSAL.test(key) && !this.items.has(key)) this.refusalCount++;
     this.items.set(key, { value, until: this.now() + ttlMs });
   }
 
-  async delete(key: string) { this.items.delete(key); }
+  private drop(key: string) {
+    if (this.items.delete(key) && REFUSAL.test(key)) this.refusalCount--;
+  }
+
+  async delete(key: string) { this.drop(key); }
 
   async hit(key: string, limit: number, windowMs: number) {
     const t = this.now();
@@ -67,7 +78,7 @@ export class MemoryStorage implements Storage {
   // No await between the read and the delete: that is what makes it one call.
   async take(key: string) {
     const item = this.items.get(key);
-    this.items.delete(key);
+    this.drop(key);
     return item && item.until > this.now() ? item.value : undefined;
   }
 }

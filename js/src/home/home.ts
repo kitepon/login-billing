@@ -223,6 +223,9 @@ export function createHomePart(config: HomeConfig) {
           const still = st.owner === null || (viaConsole && "console" in st.owner);
           if (!still) fail("NOT_OWNER_ACCOUNT");
           st.owner = { k: p.k }; st.enforced = true;
+        } else if (!(st.owner && "k" in st.owner && st.owner.k === p.k)) {
+          // 1.34 (N04): written only while the owner it was proved for is still the owner, in this same write (a reset may have run).
+          fail("NOT_OWNER_ACCOUNT");
         }
         st.sessions.push(made.s);
       });
@@ -337,6 +340,9 @@ export function createHomePart(config: HomeConfig) {
   /** Every session ends; the server stays enforced and unbound: open only to a proof with a new setup code. */
   async function resetOwner(): Promise<HomeEvent[]> {
     const ended = await mutate((s) => { const ids = s.sessions.map((x) => x.id); s.sessions = []; s.owner = null; s.enforced = true; return ids; });
+    // 1.34: every way in ends, also a setup code shown or a console code issued before the reset.
+    setup = undefined;
+    consoleCodes.clear();
     return ended.map((sessionId) => ({ type: "session.ended", sessionId }));
   }
 
@@ -386,7 +392,9 @@ export function createHomePart(config: HomeConfig) {
 
   /** The set the stateless guard reads: { v, hashes: token hash -> session id }. */
   function publishedSet() {
-    return { v: 1 as const, hashes: Object.fromEntries((state?.sessions ?? []).map((s) => [s.th, s.id])) };
+    // 1.34: no state loaded (before the first call, after a failed save) is no answer; a version the guard does not know reads cannot judge.
+    if (!state) return { v: 0, hashes: {} };
+    return { v: 1, hashes: Object.fromEntries(state.sessions.map((s) => [s.th, s.id])) };
   }
 
   /** The session a bearer header names, or undefined. */

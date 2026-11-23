@@ -18,3 +18,5 @@ desktop/out/
 desktop/bin/
 desktop/obj/
 js/bundle/
+.env*
+*.pem

@@ -38,9 +38,25 @@ export class LoginBillingStorageObject {
   constructor(private readonly state: ObjectState, _env?: unknown) {}
 
   private kind(key: string) { return key.slice(0, Math.max(0, key.indexOf(":"))); }
+  private budgeted(kind: string) { return Object.hasOwn(this.budgets, kind); }
+  private swept = new Map<string, number>();
+
+  /** 1.34 (N09): a kind at its budget first drops its expired records (at most once a second), so they never count. */
+  private async sweepKind(kind: string) {
+    const t = this.now();
+    if ((this.swept.get(kind) ?? 0) > t) return;
+    this.swept.set(kind, t + 1000);
+    let start: string | undefined;
+    for (;;) {
+      const batch = await this.state.storage.list<Item>({ prefix: RECORD + kind + ":", limit: 1000, ...(start ? { start } : {}) });
+      for (const [k, item] of batch) if (k !== start && item.u <= t) await this.remove(k.slice(RECORD.length));
+      if (batch.size < 1000) break;
+      start = [...batch.keys()].pop();
+    }
+  }
 
   private async count(kind: string, delta: number) {
-    if (!(kind in this.budgets)) return;
+    if (!this.budgeted(kind)) return;
     const n = Math.max(0, ((await this.state.storage.get<number>(COUNT + kind)) ?? 0) + delta);
     await this.state.storage.put(COUNT + kind, n);
   }
@@ -63,9 +79,9 @@ export class LoginBillingStorageObject {
   async put(key: string, value: string, ttlMs: number) {
     const kind = this.kind(key);
     const existed = (await this.read(key)) !== undefined;
-    if (!existed && kind in this.budgets) {
-      const n = (await this.state.storage.get<number>(COUNT + kind)) ?? 0;
-      if (n >= this.budgets[kind]!) throw new StorageFull();
+    if (!existed && this.budgeted(kind)) {
+      const full = async () => ((await this.state.storage.get<number>(COUNT + kind)) ?? 0) >= this.budgets[kind]!;
+      if ((await full()) && (await this.sweepKind(kind), await full())) throw new StorageFull();
     }
     await this.state.storage.put<Item>(RECORD + key, { v: value, u: this.now() + Math.max(1, ttlMs) });
     if (!existed) await this.count(kind, 1);

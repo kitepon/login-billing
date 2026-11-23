@@ -39,7 +39,8 @@ async function demoIdentity() {
   };
 }
 
-const lbHttp = createHandler(lb, { prefix: "/auth/v1", origins: [origin], cookie: { secure: origin.startsWith("https:") } });
+// 1.34: the cookie is __Host- and always Secure; browsers accept a Secure cookie on http://localhost, so the demo still works there.
+const lbHttp = createHandler(lb, { prefix: "/auth/v1", origins: [origin] });
 
 async function toRequest(req) {
   const chunks = [];

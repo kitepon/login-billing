@@ -19,7 +19,7 @@ export type Entitlement = { productId: string; kind: "subscription" | "one_time"
 export type Credited = { purchaseId: string; productId: string; quantity: number };
 
 /** The paths the server part limits per caller (1.21): anonymous, and either writing to storage or answering about an account. */
-export type LimitedPath = "signin/nonce" | "handoff/start" | "handoff/start:signed" | "websignin/start" | "prove/take" | "ticket/check";
+export type LimitedPath = "signin/nonce" | "handoff/start" | "handoff/start:signed" | "websignin/start" | "prove/take" | "ticket/check" | "receipt" | "prove/start" | "signin:authcode" | "handoff/approve:code";
 const LIMITS: Record<LimitedPath, { limit: number; windowSeconds: number }> = {
   "signin/nonce": { limit: 30, windowSeconds: 60 },
   "handoff/start": { limit: 10, windowSeconds: 60 },
@@ -28,6 +28,14 @@ const LIMITS: Record<LimitedPath, { limit: number; windowSeconds: number }> = {
   "websignin/start": { limit: 10, windowSeconds: 60 },
   "prove/take": { limit: 30, windowSeconds: 60 },
   "ticket/check": { limit: 60, windowSeconds: 60 },
+  // 1.34 (N07): per pass id, counted per receipt (a receipt is what costs store calls); a call with no receipt counts nothing.
+  "receipt": { limit: 60, windowSeconds: 60 },
+  // 1.34 (N02): per pass id; every proof start writes one record into a budget all accounts share.
+  "prove/start": { limit: 10, windowSeconds: 60 },
+  // 1.34 (N08): per caller, as websignin/start; each try is one call to Google's token endpoint.
+  "signin:authcode": { limit: 10, windowSeconds: 60 },
+  // 1.34 (h05): short-code tries per approving pass id, counted in storage so the bound holds across isolates; right tries count too.
+  "handoff/approve:code": { limit: 5, windowSeconds: 300 },
 };
 
 export type LoginBillingConfig = {
@@ -92,13 +100,28 @@ function bound(input: { payload?: unknown; tag?: unknown } | undefined): Bound |
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const MAX_TAKE_TRIES = 5;
-const MAX_CODE_MISSES = 5;
 const MAX_RECEIPTS = 20;
 const NONCE_MS = 5 * 60_000;
 /** 1.33: a pass and a ticket end this long before the refusal records they may have missed. */
 const HOUR_MS = 3_600_000;
 
 const cleanLabel = (v: unknown) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 64) : "");
+/**
+ * 1.34 (N09): the key of a caller's limit. An IPv6 address counts by its /64 (one site or one phone holds a whole /64), an IPv4-mapped
+ * address as its IPv4 address; anything else (IPv4, or a product's own caller value) as given.
+ */
+export function callerKey(caller: string): string {
+  const v4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(caller);
+  if (v4) return v4[1]!;
+  if (!caller.includes(":") || !/^[0-9a-f:.%a-z]+$/i.test(caller)) return caller;
+  const [head = "", tail = ""] = caller.split("%")[0]!.toLowerCase().split("::");
+  const left = head ? head.split(":") : [];
+  const right = caller.includes("::") ? (tail ? tail.split(":") : []) : [];
+  const groups = caller.includes("::") ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right] : left;
+  if (groups.length < 4 || groups.slice(0, 4).some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return caller;
+  return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":") + "::/64";
+}
+
 export const normalizeShortCode = (v: string) => v.toUpperCase().replace(/[\s-]/g, "").replace(/[IL]/g, "1").replace(/O/g, "0");
 
 function randomBelow(n: number): number {
@@ -120,7 +143,8 @@ function shortCode(): string {
 }
 
 // One contract per store and id: an Apple change of product inside a subscription group keeps the id (SEC-060).
-const sameRef = (a: Ref, b: Ref) => a.store === b.store && a.id === b.id;
+// A Google one-time purchase can state several products under one token (1.34, productsv2): there the product tells refs apart too.
+const sameRef = (a: Ref, b: Ref) => a.store === b.store && a.id === b.id && (a.store !== "google" || a.kind === "subscription" || a.productId === b.productId);
 
 const GOOGLE_ID_SUFFIX = ".apps.googleusercontent.com";
 const fullGoogleId = (id: string) => (id.endsWith(GOOGLE_ID_SUFFIX) ? id : id + GOOGLE_ID_SUFFIX);
@@ -182,10 +206,10 @@ export function createLoginBilling(config: LoginBillingConfig) {
   /** After the refusal is written. A listener that throws never fails the call; nothing is retried. */
   function passEnded(event: PassEnded) {
     for (const listener of endedListeners) {
-      try { listener(event); } catch { /* the product's own failure */ }
+      // 1.34: an async listener that rejects later must not stop a Node process either.
+      try { Promise.resolve(listener(event)).catch(() => undefined); } catch { /* the product's own failure */ }
     }
   }
-  const codeMisses = new Map<string, { n: number; until: number }>();
 
   const product = (store: Store, productId: unknown) => config.products.find((p) => p.store === store && p.productId === productId);
   const deriveK = (provider: Provider, subject: string) => deriveKWith(kKey, provider, subject);
@@ -243,7 +267,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
     answers.setK(k, entitlements.length ? "active" : "none");
     if (entitlements.length) return;
     for (const listener of noneListeners) {
-      try { listener(k); } catch { /* a listener's failure is the product's; it never breaks the request */ }
+      try { Promise.resolve(listener(k)).catch(() => undefined); } catch { /* a listener's failure is the product's; it never breaks the request */ }
     }
   }
 
@@ -260,7 +284,10 @@ export function createLoginBilling(config: LoginBillingConfig) {
   const verdict = (result: ReceiptResult["result"]) => ({ result });
 
   /** One receipt: learns which contract it names, asks the store, checks the mark; acknowledges / consumes at Google. Never throws for a receipt. */
-  async function readReceipt(k: string, receipt: Receipt): Promise<{ result: ReceiptResult["result"]; ref?: Ref; credited?: Credited }> {
+  /** One receipt's verdict; a Google one-time purchase may state several lines (refs, credits). */
+  type Judged = { result: ReceiptResult["result"]; ref?: Ref; credited?: Credited; refs?: Ref[]; credits?: Credited[] };
+
+  async function readReceipt(k: string, receipt: Receipt): Promise<Judged> {
     try {
       return await judge(k, receipt);
     } catch (error) {
@@ -271,7 +298,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
     }
   }
 
-  async function judge(k: string, receipt: Receipt): Promise<{ result: ReceiptResult["result"]; ref?: Ref; credited?: Credited }> {
+  async function judge(k: string, receipt: Receipt): Promise<Judged> {
     if (!receipt || typeof receipt !== "object") return verdict("invalid");
     if (receipt.store === "apple") {
       const apple = stores.apple as AppleStore | undefined;
@@ -313,23 +340,35 @@ export function createLoginBilling(config: LoginBillingConfig) {
         answers.remember(ref, a);
         return { result: "attached", ref };
       }
-      const purchase = await google.product(p.productId, token);
-      if (!purchase) return verdict("invalid");
-      const a = GoogleStore.productAnswer(p.productId, purchase);
+      // 1.34 (N03): the products are the lines the store states (productsv2); the one the device named only chose this path.
+      const purchase = await google.product(token);
+      const lines = (purchase?.productLineItem ?? []).flatMap((l) => {
+        const q = product("google", l.productId);
+        return q && q.kind !== "subscription" ? [{ q, l }] : [];
+      });
+      if (!purchase || !lines.length) return verdict("invalid");
+      const a = GoogleStore.productAnswer(lines[0]!.q.productId, purchase);
       if (a.ended) return verdict("ended");
       if (a.mark && a.mark !== k) return verdict("other_account");
       if (!a.alive) return verdict("invalid");
-      if (p.kind === "consumable") {
-        if (!config.credit) return verdict("invalid");
-        const item = { purchaseId: "google:" + (purchase.orderId ?? hex(await sha256(utf8(token))).slice(0, 32)), productId: p.productId, quantity: purchase.quantity ?? 1 };
-        await config.credit(k, item);
-        if (purchase.consumptionState !== 1) await google.consume(p.productId, token);
-        return { result: "attached", credited: item };
+      if (lines.some(({ q }) => q.kind === "consumable") && !config.credit) return verdict("invalid");
+      const refs: Ref[] = [];
+      const credited: Credited[] = [];
+      const order = purchase.orderId ?? hex(await sha256(utf8(token))).slice(0, 32);
+      for (const [i, { q, l }] of lines.entries()) {
+        if (q.kind === "consumable") {
+          const item = { purchaseId: "google:" + order + (i ? ":" + i : ""), productId: q.productId, quantity: l.productOfferDetails?.quantity ?? 1 };
+          await config.credit!(k, item);
+          if (l.productOfferDetails?.consumptionState !== "CONSUMPTION_STATE_CONSUMED") await google.consume(q.productId, token);
+          credited.push(item);
+        } else {
+          const ref: Ref = { store: "google", kind: "one_time", id: token, productId: q.productId };
+          answers.remember(ref, GoogleStore.productAnswer(q.productId, purchase));
+          refs.push(ref);
+        }
       }
-      if (purchase.acknowledgementState === 0) await google.acknowledge("one_time", p.productId, token);
-      const ref: Ref = { store: "google", kind: "one_time", id: token, productId: p.productId };
-      answers.remember(ref, a);
-      return { result: "attached", ref };
+      if (refs.length && purchase.acknowledgementState === "ACKNOWLEDGEMENT_STATE_PENDING") await google.acknowledge("one_time", refs[0]!.productId, token);
+      return { result: "attached", refs, credits: credited };
     }
     return verdict("invalid");
   }
@@ -345,11 +384,11 @@ export function createLoginBilling(config: LoginBillingConfig) {
       if (billingOff) { receiptResults.push(verdict("invalid")); continue; }
       const got = await readReceipt(k, r);
       receiptResults.push(verdict(got.result));
-      if (got.credited) credited.push(got.credited);
-      if (got.ref) {
-        const at = merged.findIndex((x) => sameRef(x, got.ref!));
+      credited.push(...(got.credited ? [got.credited] : []), ...(got.credits ?? []));
+      for (const ref of [...(got.ref ? [got.ref] : []), ...(got.refs ?? [])]) {
+        const at = merged.findIndex((x) => sameRef(x, ref));
         if (at >= 0) merged.splice(at, 1);
-        merged.push(got.ref); // newest last: the pass keeps the newest when it must drop refs
+        merged.push(ref); // newest last: the pass keeps the newest when it must drop refs
       }
     }
     return { refs: merged, credited, receiptResults };
@@ -489,10 +528,12 @@ export function createLoginBilling(config: LoginBillingConfig) {
    * 1.21 per-caller limit: true when [caller] may make one more request on [path]. The caller (an address, from the handler) is never stored
    * as it is: the key is an HMAC under kKey, so no IP address is ever written.
    */
-  async function allow(path: LimitedPath, caller: string): Promise<boolean> {
+  async function allow(path: LimitedPath, caller: string, count = 1): Promise<boolean> {
     const l = { ...LIMITS[path], ...config.limits?.[path] };
-    const tag = b64u((await hmacSha256(kKey, utf8("hit:" + path + ":" + caller))).slice(0, 16));
-    return config.storage.hit("hit:" + tag, l.limit, l.windowSeconds * 1000);
+    const tag = b64u((await hmacSha256(kKey, utf8("hit:" + path + ":" + callerKey(caller)))).slice(0, 16));
+    // shortcut: a weight is counted by repeated hits (no new call asked of a product's storage); at most 20 per call (one receipt chunk).
+    for (let i = 0; i < count; i++) if (!(await config.storage.hit("hit:" + tag, l.limit, l.windowSeconds * 1000))) return false;
+    return true;
   }
 
   /** An exact origin: scheme://host[:port], lowercase host, default port dropped, no path (1.20). */
@@ -515,6 +556,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
     const t0 = now();
     const body = await openValid(token);
     if (body.kind === "handoff") return fail("not_store_device");
+    if (!(await allow("prove/start", body.pid))) fail("rate_limited");
     if (!exactOrigin(input?.audience)) return fail("bad_request");
     if (typeof input.nonce !== "string" || input.nonce.length < 8 || input.nonce.length > 256) return fail("bad_request");
     if (input.ticketFor !== undefined && (typeof input.ticketFor !== "string" || utf8(input.ticketFor).length > 64)) return fail("bad_request");
@@ -564,6 +606,7 @@ export function createLoginBilling(config: LoginBillingConfig) {
   async function attachReceipt(token: string, receipts: Receipt[]) {
     const t0 = now();
     const body = await openStore(token);
+    if (Array.isArray(receipts) && receipts.length && receipts.length <= MAX_RECEIPTS && !(await allow("receipt", body.pid, receipts.length))) fail("rate_limited");
     const { refs, credited, receiptResults } = await readReceipts(body.k, receipts, body.refs);
     const { entitlements, kept } = await evaluate(body.k, refs);
     const pass = await issue({ k: body.k, kind: body.kind, refs: kept, pid: body.pid, label: body.label, iat: body.iat }, t0);
@@ -633,16 +676,9 @@ export function createLoginBilling(config: LoginBillingConfig) {
     const c = await check(token);
     let slotId = input?.slotId;
     if (slotId === undefined && typeof input?.shortCode === "string") {
-      const misses = codeMisses.get(c.pid);
-      if (misses && misses.until > now() && misses.n >= MAX_CODE_MISSES) fail("rate_limited");
+      if (!(await allow("handoff/approve:code", c.pid))) fail("rate_limited");
       slotId = await codeSlot(normalizeShortCode(input.shortCode));
-      if (!slotId) {
-        const m = misses && misses.until > now() ? misses : { n: 0, until: now() + handoffMs };
-        m.n++;
-        codeMisses.set(c.pid, m);
-        if (codeMisses.size > 100_000) codeMisses.delete(codeMisses.keys().next().value!);
-        fail("slot_gone");
-      }
+      if (!slotId) fail("slot_gone");
     }
     const slot = await readSlot(slotId);
     if (!slot || slot.state === "ready" || (!slot.sk && !oldHandoff)) return fail("slot_gone");

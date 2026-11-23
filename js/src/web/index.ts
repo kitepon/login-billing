@@ -75,30 +75,40 @@ export function createWebClient(options: WebClientOptions) {
   let signIns = 0;
   let slot: { slotId: string; takeSecret: string; expiresAt: number; bind?: { secret: Uint8Array; payload: Uint8Array; until: number } } | undefined;
 
-  async function auth(headers: Headers) {
-    if (carrier !== "bearer") return;
+  /** Sets the kept pass on [headers] (bearer) and answers it, so the answer can be matched to it (1.15). */
+  async function auth(headers: Headers): Promise<string | undefined> {
+    if (carrier !== "bearer") return undefined;
     const pass = await store!.get();
     if (pass) headers.set("authorization", "Bearer " + pass);
+    return pass;
   }
 
-  async function keepRenewed(response: Response) {
+  /** 1.34 (N05): an answer whose final address is not the base origin is not this server's (a followed or opaque redirect). */
+  const fromBase = (response: Response) => response.type !== "opaqueredirect" && (!response.url || new URL(response.url).origin === baseOrigin);
+
+  /** 1.34 (N06, 1.15): a renewal is kept only from the base origin and only while the pass it was sent with is still the current one. */
+  async function keepRenewed(response: Response, sent: string | undefined) {
     const renewed = response.headers.get(RENEWED_PASS_HEADER);
-    if (renewed && carrier === "bearer") await store!.set(renewed);
+    if (!renewed || carrier !== "bearer" || !sent || !fromBase(response)) return;
+    if ((await store!.get()) === sent) await store!.set(renewed);
   }
 
   /** withPass: true sends the kept pass (bearer); a string sends that pass. */
   async function post(path: string, body: unknown, withPass: boolean | string, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const headers = new Headers({ "content-type": "application/json" });
-    if (typeof withPass === "string") headers.set("authorization", "Bearer " + withPass);
-    else if (withPass) await auth(headers);
+    let sent: string | undefined;
+    if (typeof withPass === "string") { headers.set("authorization", "Bearer " + withPass); sent = withPass; }
+    else if (withPass) sent = await auth(headers);
     let response: Response;
     try {
-      response = await f(base + "/" + path, { method: "POST", headers, body: JSON.stringify(body), credentials: carrier === "cookie" ? "include" : "omit", ...(signal ? { signal } : {}) });
+      // 1.34 (N05): the web part follows no redirect (1.22's F5 rule on the library's own call).
+      response = await f(base + "/" + path, { method: "POST", headers, body: JSON.stringify(body), credentials: carrier === "cookie" ? "include" : "omit", redirect: "manual", ...(signal ? { signal } : {}) });
     } catch (e) {
       if (signal?.aborted) throw e;
       throw new LoginBillingClientError("unreachable", 0);
     }
-    await keepRenewed(response);
+    if (!fromBase(response) || (response.status >= 300 && response.status < 400)) throw new LoginBillingClientError("bad_response", response.status);
+    await keepRenewed(response, sent);
     const json = (await response.json().catch(() => ({}))) as Record<string, unknown>;
     if (!response.ok) throw new LoginBillingClientError(typeof json.error === "string" ? json.error : "internal", response.status);
     return json;
@@ -108,7 +118,7 @@ export function createWebClient(options: WebClientOptions) {
   async function signOutTaken(taken: string | undefined) {
     if (!taken) return;
     const headers = new Headers({ "content-type": "application/json", authorization: "Bearer " + taken });
-    try { await f(base + "/signout", { method: "POST", headers, body: "{}", credentials: "omit" }); } catch { /* it ends with its approver's login at the latest */ }
+    try { await f(base + "/signout", { method: "POST", headers, body: "{}", credentials: "omit", redirect: "manual" }); } catch { /* it ends with its approver's login at the latest */ }
   }
 
   return {
@@ -193,14 +203,15 @@ export function createWebClient(options: WebClientOptions) {
       return carrier === "bearer" ? store!.get() : undefined;
     },
 
-    /** fetch with the pass attached (base origin only); picks up a renewed pass. Other origins: bad_request, nothing sent. */
+    /** fetch with the pass attached (base origin only), following no redirect; picks up a renewed pass of the pass it sent. Other origins: bad_request, nothing sent. */
     async authorizedRequest(input: string | URL, init: RequestInit = {}): Promise<Response> {
       const target = new URL(input, base + "/");
       if (target.origin !== baseOrigin) throw new LoginBillingClientError("bad_request", 0);
       const headers = new Headers(init.headers);
-      await auth(headers);
-      const response = await f(target, { ...init, headers, credentials: carrier === "cookie" ? "include" : "omit" });
-      await keepRenewed(response);
+      const sent = await auth(headers);
+      // 1.34 (N05): no redirect is followed; a 3xx goes back to the product as it is, and keeps nothing.
+      const response = await f(target, { ...init, headers, credentials: carrier === "cookie" ? "include" : "omit", redirect: "manual" });
+      await keepRenewed(response, sent);
       return response;
     },
 

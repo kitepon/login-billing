@@ -47,7 +47,7 @@ test("browser: QR login, cookie pass, authorized request, sign-out", async () =>
   await lb.handoffConfirm(phone.pass, { slotId });
   assert.equal(await waiting, true);
   assert.equal(await web.pass(), undefined, "HttpOnly: not readable");
-  assert.ok(jar.get("lb_pass")?.startsWith("v1."));
+  assert.ok(jar.get("__Host-lb_pass")?.startsWith("v1."));
   const me = await web.authorizedRequest("https://api.example/api/me");
   assert.equal(((await me.json()) as { k: string }).k, phone.k);
   await web.signOut();
@@ -185,7 +185,7 @@ test("1.31: a bearer sign-out always signs out and says whether the server was t
   await cw;
   const offline = createWebClient({ baseUrl: "https://api.example/auth/v1", fetch: (async () => { throw new TypeError("network down"); }) as typeof fetch });
   await assert.rejects(offline.signOut(), (e: unknown) => e instanceof LoginBillingClientError && e.code === "unreachable");
-  assert.ok(jar.get("lb_pass"), "the cookie is still there");
+  assert.ok(jar.get("__Host-lb_pass"), "the cookie is still there");
   assert.equal(await web.signOut(), "delivered");
   assert.equal(jar.size, 0);
 });

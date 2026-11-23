@@ -79,8 +79,8 @@ beforeEach(() => {
     } as never;
   kit.google.subscriptions = { "gtok-sub": { subscriptionState: "SUBSCRIPTION_STATE_ACTIVE", acknowledgementState: "ACKNOWLEDGEMENT_STATE_PENDING", lineItems: [{ productId: "monthly", expiryTime: new Date(clock + 30 * 86400_000).toISOString() }], externalAccountIdentifiers: { obfuscatedExternalAccountId: GK } } };
   kit.google.products = {
-      "gtok-unlock": { purchaseState: 0, acknowledgementState: 0, obfuscatedExternalAccountId: GK },
-      "gtok-coins": { purchaseState: 0, consumptionState: 0, acknowledgementState: 0, orderId: "GPA.1", quantity: 2, obfuscatedExternalAccountId: GK },
+      "gtok-unlock": { productId: "unlock", purchaseState: 0, acknowledgementState: 0, obfuscatedExternalAccountId: GK },
+      "gtok-coins": { productId: "coins", purchaseState: 0, consumptionState: 0, acknowledgementState: 0, orderId: "GPA.1", quantity: 2, obfuscatedExternalAccountId: GK },
     };
 });
 
@@ -477,6 +477,7 @@ test("SEC-058 N1 (contract 1.15): a confirm opened before a stopOthers sign-in a
     put: (key: string, value: string, ttlMs: number) => inner.put(key, value, ttlMs),
     delete: (key: string) => inner.delete(key),
     take: (key: string) => inner.take(key),
+    hit: (key: string, limit: number, windowMs: number) => inner.hit(key, limit, windowMs),
   } as unknown as MemoryStorage;
   const lb = make();
   const copied = await signApple(lb, { receipts: [{ store: "apple", transactionId: "1001" }] });
@@ -715,7 +716,7 @@ test("handler: wire paths, cookie carrier with Origin check, renewal header, sig
   const take = await post("handoff/take", { slotId: st.slotId, takeSecret: st.takeSecret, carrier: "cookie" }, { origin: "https://app.example" });
   assert.deepEqual(await take!.json(), { status: "ready" });
   const setCookie = take!.headers.get("set-cookie")!;
-  assert.match(setCookie, /^lb_pass=v1\.k1\.[^;]+; Path=\/; Max-Age=1209600; HttpOnly; Secure; SameSite=Strict$/);
+  assert.match(setCookie, /^__Host-lb_pass=v1\.k1\.[^;]+; Path=\/; Max-Age=1209600; HttpOnly; Secure; SameSite=Strict$/);
   const cookie = setCookie.split(";")[0]!;
   const own = new Request("https://api.example/app/items", { headers: { cookie, origin: "https://app.example" } });
   assert.equal((await h.authenticate(own)).k, K);
@@ -744,7 +745,7 @@ test("handler: wire paths, cookie carrier with Origin check, renewal header, sig
   assert.equal(await post("stop-all-others", {}, bearer), undefined, "the pass-authenticated route is gone (SEC-058)");
   const dead = await post("refuse", { passId: "x" }, { cookie, origin: "https://app.example" });
   assert.deepEqual([dead!.status, await dead!.json()], [401, { error: "pass_refused" }]);
-  assert.match(dead!.headers.get("set-cookie")!, /^lb_pass=; .*Max-Age=0/, "a dead cookie pass is cleared");
+  assert.match(dead!.headers.get("set-cookie")!, /^__Host-lb_pass=; .*Max-Age=0/, "a dead cookie pass is cleared");
   assert.match(h.errorResponse("pass_expired", own).headers.get("set-cookie") ?? "", /Max-Age=0/, "products clear it through errorResponse too");
   const lowered = await post("handoff/approve", { slotId: st.slotId }, { authorization: "bearer " + phone.pass });
   assert.equal(lowered!.status, 410, "Bearer scheme is case-insensitive");

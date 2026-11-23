@@ -36,7 +36,11 @@ export type TestKit = {
   google: {
     /** subscriptionsv2 answers by purchase token (acknowledge updates acknowledgementState). */
     subscriptions: Record<string, Record<string, unknown>>;
-    /** products answers by purchase token (acknowledge / consume update the record). */
+    /**
+     * One-time purchases by purchase token: { productId (the product Google states; 1.34 productsv2), purchaseState 0 purchased, 1 cancelled,
+     * 2 pending, consumptionState 1 consumed, acknowledgementState 1 acknowledged, quantity, orderId, obfuscatedExternalAccountId }.
+     * Answered in the productsv2 shape; acknowledge / consume update the record.
+     */
     products: Record<string, Record<string, unknown>>;
   };
   /** true: both store APIs answer 503 (store unreachable). */
@@ -182,8 +186,21 @@ export async function createTestKit(options: { now?: () => number } = {}): Promi
       else rec.consumptionState = 1;
       return json({});
     }
-    m = p.match(/purchases\/products\/([^/]+)\/tokens\/(.+)$/);
-    if (m) return kit.google.products[m[2]!] ? json(kit.google.products[m[2]!]) : json({}, 404);
+    m = p.match(/purchases\/productsv2\/tokens\/(.+)$/);
+    if (m) {
+      // 1.34: the productsv2 answer, built from the record; a record without productId states no product.
+      const r = kit.google.products[m[1]!] as Record<string, unknown> | undefined;
+      if (!r) return json({}, 404);
+      const line = { productId: r.productId, productOfferDetails: { quantity: r.quantity ?? 1, consumptionState: r.consumptionState === 1 ? "CONSUMPTION_STATE_CONSUMED" : "CONSUMPTION_STATE_YET_TO_BE_CONSUMED" } };
+      return json({
+        kind: "androidpublisher#productPurchaseV2",
+        productLineItem: r.productId === undefined ? [] : [line],
+        purchaseStateContext: { purchaseState: ["PURCHASED", "CANCELLED", "PENDING"][Number(r.purchaseState ?? 0)] },
+        acknowledgementState: r.acknowledgementState === 1 ? "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" : "ACKNOWLEDGEMENT_STATE_PENDING",
+        ...(r.obfuscatedExternalAccountId ? { obfuscatedExternalAccountId: r.obfuscatedExternalAccountId } : {}),
+        ...(r.orderId ? { orderId: r.orderId } : {}),
+      });
+    }
     return json({}, 404);
   }
 
