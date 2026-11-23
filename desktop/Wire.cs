@@ -6,7 +6,7 @@ namespace Kitepon.LoginBilling.Desktop;
 
 /// <summary>
 /// The wire to the operator (docs/wire-v1.md): JSON POST under the base, Bearer when a pass goes along. https only (http for localhost,
-/// 127.0.0.1, [::1]); redirects are never followed; answers are read up to 64 KB. Errors carry the code and status only.
+/// 127.0.0.1, [::1]); redirects are never followed (an answer whose final address is not the base origin is refused, also on a product's transport); answers are read up to 64 KB. Errors carry the code and status only.
 /// </summary>
 internal sealed class Wire
 {
@@ -26,7 +26,7 @@ internal sealed class Wire
         http = new HttpClient(transport ?? new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(15) };
     }
 
-    public bool IsBase(Uri url) => PassHandler.SameOrigin(baseUri, url);
+    public bool IsBase(Uri? url) => PassHandler.SameOrigin(baseUri, url);
 
     /// <summary>The base origin (scheme://host:port); contract 1.29 keeps it beside the pass.</summary>
     public string Origin => baseUri.Scheme + "://" + baseUri.Host + ":" + baseUri.Port;
@@ -53,7 +53,7 @@ internal sealed class Wire
         using (response)
         {
             var status = (int)response.StatusCode;
-            if (status is >= 300 and < 400) throw new LoginBillingException("bad_response", status);
+            if (status is >= 300 and < 400 || !IsBase(response.RequestMessage?.RequestUri)) throw new LoginBillingException("bad_response", status); // 1.34: a followed redirect's foreign answer plants nothing
             var renewed = response.Headers.TryGetValues(RenewedHeader, out var v) ? v.FirstOrDefault() : null;
             await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             var buffer = new MemoryStream();

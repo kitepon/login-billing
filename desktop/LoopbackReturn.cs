@@ -8,18 +8,21 @@ namespace Kitepon.LoginBilling.Desktop;
 /// <summary>
 /// The desktop return of a web sign-in (contract 1.20): a raw socket on the literal 127.0.0.1, a free port and a random path made for this
 /// login. One matching GET is answered with a page that loads nothing from outside (no referrer, no cache, its icon inline), then the socket closes;
-/// other requests get 404, and a connection that sends nothing within 5 s is dropped while the wait goes on. Nothing can be typed in.
+/// other requests get 404, and a connection that has not sent its whole request head within 5 s (in all, not per byte) is dropped while the wait goes on. Nothing can be typed in.
 /// </summary>
 internal sealed class LoopbackReturn : IDisposable
 {
     private readonly TcpListener listener = new(IPAddress.Loopback, 0);
     private readonly string path;
+    private readonly byte[] pathBytes;
     public string Address { get; }
 
     public LoopbackReturn()
     {
+        if (OperatingSystem.IsWindows()) listener.ExclusiveAddressUse = true; // no other local process can bind this port with SO_REUSEADDR
         listener.Start(1);
         path = "/" + Convert.ToBase64String(RandomNumberGenerator.GetBytes(16)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        pathBytes = Encoding.ASCII.GetBytes(path);
         Address = "http://127.0.0.1:" + ((IPEndPoint)listener.LocalEndpoint).Port + path;
     }
 
@@ -40,7 +43,7 @@ internal sealed class LoopbackReturn : IDisposable
                 try { target = await RequestTarget(stream, deadline.Token).ConfigureAwait(false); }
                 catch (Exception e) when ((e is OperationCanceledException or IOException) && !deadline.IsCancellationRequested) { continue; }
                 var q = target?.Split('?', 2);
-                if (q is null || q[0] != path)
+                if (q is null || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(q[0]), pathBytes))
                 {
                     await Respond(stream, 404, "Not found.").ConfigureAwait(false);
                     continue;
@@ -63,10 +66,11 @@ internal sealed class LoopbackReturn : IDisposable
         var line = new List<byte>();
         var one = new byte[1];
         int lines = 0, length = 0;
+        // 1.34: one deadline for the whole head, not per read, so a peer that sends a byte now and then cannot hold the wait.
+        using var t = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        t.CancelAfter(5000);
         for (var n = 0; n < 8192; n++)
         {
-            using var t = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            t.CancelAfter(5000);
             if (await stream.ReadAsync(one, t.Token).ConfigureAwait(false) == 0) break;
             if (one[0] == '\r') continue;
             if (one[0] != '\n') { if (lines == 0) line.Add(one[0]); length++; continue; }
