@@ -9,11 +9,17 @@ namespace Kitepon.LoginBilling.Desktop;
 
 /// <summary>
 /// What a product configures for the local form (contract 1.36). <paramref name="Audiences"/>: the product's client ids (Google's and Apple's) that a
-/// phone's token may be made for. <paramref name="GoogleClientId"/>: the product's Google client of type "Desktop app" (no client secret is used).
+/// phone's token may be made for. <paramref name="GoogleClientId"/>: the product's Google client of type "Desktop app".
 /// <paramref name="Apple"/>, <paramref name="Play"/>: what a store proof must match (a store the product does not configure is not accepted).
 /// <paramref name="GoogleDays"/>: how long a Play proof counts from the time Google signed the phone's token (31 when none).
+/// <paramref name="GoogleClientSecret"/> (1.37): that Desktop client's secret, sent in the token request when given, PKCE kept; Google answers a Desktop client
+/// without it "client_secret is missing." Product configuration like the ids (Google treats an installed app's secret as non-confidential); never logged.
 /// </summary>
-public sealed record LocalConfig(IReadOnlyList<string> Audiences, string GoogleClientId, AppleRules? Apple = null, PlayRules? Play = null, int GoogleDays = 31);
+public sealed record LocalConfig(IReadOnlyList<string> Audiences, string GoogleClientId, AppleRules? Apple = null, PlayRules? Play = null, int GoogleDays = 31, string? GoogleClientSecret = null)
+{
+    // The secret is product configuration, not a person's, but it still never goes into a log or a ToString.
+    public override string ToString() => "LocalConfig(" + GoogleClientId + ")";
+}
 
 /// <summary>What a reply proved: the product, when it ends (null: no end, a one-time purchase) and the store ("apple" or "google").</summary>
 public sealed record LocalPaid(string ProductId, DateTimeOffset? Until, string Store);
@@ -263,7 +269,7 @@ public sealed class DesktopLocal
             Content = new FormUrlEncodedContent(new Dictionary<string, string>
             {
                 ["code"] = code, ["code_verifier"] = verifier, ["client_id"] = config.GoogleClientId, ["redirect_uri"] = ret.Address, ["grant_type"] = "authorization_code",
-            }),
+            }.Concat(config.GoogleClientSecret is { } secret ? [new KeyValuePair<string, string>("client_secret", secret)] : Array.Empty<KeyValuePair<string, string>>())),
         };
         var (status, text) = await Send(request, ct).ConfigureAwait(false);
         JsonNode? answer = null;
