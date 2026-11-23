@@ -1036,6 +1036,13 @@ foreach (var provider in new[] { "google", "apple" })
                 Check(results.All(r => r == "null"), "1.38 local form: a malformed kept record pays nothing and does not throw (" + string.Join(",", results) + ")");
                 kept.Write(new StoredPass(Record(proof.DeepClone().AsObject(), nowSec - 60), "local", null));
                 Check(Paid(local.PaidUntil) == "paid", "1.38 local form: a whole kept record still pays (control)");
+                // 1.40: no sign-in kept, no pay (1.31): the same whole proof without provider or subject pays nothing.
+                var signedOut = new[] { "provider", "sub" }.Select(gone =>
+                {
+                    var o = JsonNode.Parse(Record(proof.DeepClone().AsObject(), nowSec - 60))!.AsObject(); o.Remove(gone);
+                    kept.Write(new StoredPass(o.ToJsonString(), "local", null)); return Paid(local.PaidUntil);
+                }).ToList();
+                Check(signedOut.All(r => r == "null"), "1.40 local form: a paid record without its sign-in pays nothing (" + string.Join(",", signedOut) + ")");
             }
             // Notes: the return's state is checked before its error: an error with another state is not the return, and the wait goes on.
             {

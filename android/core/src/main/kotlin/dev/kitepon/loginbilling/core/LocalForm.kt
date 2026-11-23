@@ -221,9 +221,11 @@ class LocalForm(
         return LocalPaid(p.productId, until, "google")
     }
 
-    /** The kept reply checked again against now (call at every app opening); null when none or ended: then make a new request. */
+    /** The kept reply checked again against now (call at every app opening); null when none or ended, or no sign-in is kept (1.40): then make a new request. */
     fun paidUntil(): LocalPaid? {
         val k = kept() ?: return null
+        // 1.40: a paid record never pays without its sign-in (1.31: a sign-out always leaves the device signed out).
+        if (k.str("p").isNullOrEmpty() || k.str("sub").isNullOrEmpty()) return null
         val now = clock.instant()
         return try {
             when (k.str("s")) {
