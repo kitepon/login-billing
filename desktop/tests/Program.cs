@@ -1,6 +1,8 @@
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.RegularExpressions;
 using Kitepon.LoginBilling.Desktop;
 
@@ -471,6 +473,77 @@ foreach (var provider in new[] { "google", "apple" })
         await plain.GetAsync(Regex.Replace(r.Headers.Location!.ToString(), "reason=[^&]+", m => m.Value + "%0A"));
     }));
     Check(e.Code == "signin_failed" && e.Detail is null, "1.34: a reason with a trailing line feed is not exposed as Detail: " + e.Detail);
+}
+
+// 1.35 local form: every case of vectors/local/cases.json (the shared proof of docs/local-form.md), at the case file's `now`, with the file's test root standing in for Apple's.
+{
+    var dir = AppContext.BaseDirectory;
+    while (!File.Exists(Path.Combine(dir, "vectors", "local", "cases.json"))) dir = Path.GetDirectoryName(dir) ?? throw new FileNotFoundException("vectors/local/cases.json");
+    var cases = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "vectors", "local", "cases.json")))!;
+    // The code a verifier answers: "ok", the error code, or "ok:" + the answer's values; it must equal the case's expectation.
+    string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBillingException e) { return "error:" + e.Code; } }
+    string Expect(JsonNode x) => x["error"] is { } er ? "error:" + er.GetValue<string>() : "ok:" + string.Join("|", ((JsonObject)x).Where(p => p.Key != "ok").Select(p => p.Key + "=" + p.Value));
+    void Group(string name, IEnumerable<(string Name, string Got, string Want)> results)
+    {
+        var all = results.ToList();
+        var bad = all.Where(r => r.Got != r.Want).ToList();
+        Console.WriteLine($"local form {name}: {all.Count - bad.Count}/{all.Count} cases pass, {bad.Count(r => r.Want.StartsWith("error:"))} of {all.Count(r => r.Want.StartsWith("error:"))} refusals failed");
+        foreach (var r in bad) Console.Error.WriteLine("  case differs: " + r.Name + " (" + r.Got.Split('|')[0] + " for " + r.Want.Split('|')[0] + ")");
+        Check(bad.Count == 0, "1.35 local form: every " + name + " case gives its expected answer");
+    }
+
+    var a = cases["apple"]!;
+    var now = DateTimeOffset.FromUnixTimeMilliseconds(a["now"]!.GetValue<long>());
+    string[] Strings(JsonNode? n) => n!.AsArray().Select(x => x!.GetValue<string>()).ToArray();
+    AppleRules Apple(bool sandbox) => new(Strings(a["config"]!["bundleIds"]), Strings(a["config"]!["products"]), sandbox, [X509Certificate2.CreateFromPem(a["testRoot"]!.GetValue<string>())]);
+    string Tx(string jws, AppleRules r) { var t = LocalProofs.VerifyAppleTransaction(jws, r, now); return "ok:productId=" + t.ProductId + "|until=" + (t.Until?.ToUnixTimeMilliseconds().ToString() ?? "null") + "|original=" + t.Original; }
+    string AppleWant(JsonNode x) => x["error"] is null ? "ok:productId=" + x["productId"] + "|until=" + (x["until"]?.ToString() ?? "null") + "|original=" + x["original"] : Expect(x);
+    Group("apple", a["cases"]!.AsArray().Select(c => (c!["name"]!.GetValue<string>(), Outcome(() => Tx(c["jws"]!.GetValue<string>(), Apple(false))), AppleWant(c["expect"]!)))
+        .Append(("sandbox on", Outcome(() => Tx(a["sandboxOn"]!["jws"]!.GetValue<string>(), Apple(true))), AppleWant(a["sandboxOn"]!["expect"]!))));
+    Check(Convert.ToHexString(X509Certificate2.CreateFromPem(LocalProofs.AppleRootG3Pem).GetCertHash(HashAlgorithmName.SHA256)) == "63343ABFB89A6A03EBB57E9B3F5FA7BE7C4F5C756F3017B3A8C488C3653E9179", "1.35 local form: the embedded root is Apple Root CA - G3");
+    Check(Outcome(() => { LocalProofs.VerifyAppleTransaction(a["cases"]![0]!["jws"]!.GetValue<string>(), new AppleRules(["dev.example.app"], ["monthly"]), now); return "ok"; }) == "error:proof_invalid", "1.35 local form: the test root is not Apple's: the default root refuses the test chain");
+
+    var p = cases["play"]!;
+    var play = new PlayRules(p["config"]!["packageName"]!.GetValue<string>(), Strings(p["config"]!["products"]), p["config"]!["publicKey"]!.GetValue<string>());
+    Group("play", p["cases"]!.AsArray().Select(c => (c!["name"]!.GetValue<string>(),
+        Outcome(() => { var r = LocalProofs.VerifyPlayPurchase(c["data"]!.GetValue<string>(), c["sig"]!.GetValue<string>(), play); return "ok:productId=" + r.ProductId + "|token=" + r.Token; }),
+        c["expect"]!["error"] is null ? "ok:productId=" + c["expect"]!["productId"] + "|token=" + c["expect"]!["token"] : Expect(c["expect"]!))));
+
+    var t = cases["tokens"]!;
+    var tnow = DateTimeOffset.FromUnixTimeMilliseconds(t["now"]!.GetValue<long>());
+    Check(LocalProofs.Nonce("lbl1", t["requestId"]!.GetValue<string>(), t["server"]!.GetValue<string>()) == t["requestNonce"]!.GetValue<string>(), "1.35 local form: the request nonce");
+    Check(LocalProofs.Nonce("lbr1", t["requestId"]!.GetValue<string>(), t["server"]!.GetValue<string>()) == t["replyNonce"]!.GetValue<string>(), "1.35 local form: the reply nonce");
+    Group("token", t["cases"]!.AsArray().Select(c => (c!["name"]!.GetValue<string>(),
+        Outcome(() => { var r = LocalProofs.VerifyIdentityToken(c["token"]!.GetValue<string>(), c["provider"]!.GetValue<string>(), t["jwks"]!, Strings(t["config"]!["audiences"]),
+            LocalProofs.Nonce(c["use"]!.GetValue<string>() == "request" ? "lbl1" : "lbr1", t["requestId"]!.GetValue<string>(), t["server"]!.GetValue<string>()), tnow); return "ok:sub=" + r.Sub + "|iat=" + r.Iat; }),
+        c["expect"]!["error"] is null ? "ok:sub=" + c["expect"]!["sub"] + "|iat=" + c["expect"]!["iat"] : Expect(c["expect"]!))));
+
+    // The platform's chain building must not stand in for a certificate the proof does not carry: a decoy root in x5c[2], or an intermediate that did not sign the leaf.
+    {
+        X509Certificate2 Ca(string cn, X509Certificate2? issuer, string? oid, bool ca)
+        {
+            var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var req = new CertificateRequest("CN=" + cn, key, HashAlgorithmName.SHA256);
+            req.CertificateExtensions.Add(new X509BasicConstraintsExtension(ca, ca && issuer is not null, 0, true));
+            if (oid is not null) req.CertificateExtensions.Add(new X509Extension(new Oid(oid), [5, 0], false));
+            var from = DateTimeOffset.Parse("2020-01-01T00:00:00Z");
+            return issuer is null ? req.CreateSelfSigned(from, from.AddYears(20)) : req.Create(issuer, from, from.AddYears(10), RandomNumberGenerator.GetBytes(8)).CopyWithPrivateKey(key);
+        }
+        var caRoot = Ca("root", null, null, true); var decoy = Ca("decoy", null, null, true);
+        var intA = Ca("intA", caRoot, "1.2.840.113635.100.6.2.1", true); var intB = Ca("intB", caRoot, "1.2.840.113635.100.6.2.1", true);
+        var leaf = Ca("leaf", intA, "1.2.840.113635.100.6.11.1", false);
+        string B64U(string s) => Convert.ToBase64String(Encoding.UTF8.GetBytes(s)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        string Jws(params X509Certificate2[] chain)
+        {
+            var body = B64U("{\"bundleId\":\"dev.example.app\",\"productId\":\"unlock\",\"originalTransactionId\":\"1\",\"environment\":\"Production\",\"signedDate\":" + now.AddDays(-1).ToUnixTimeMilliseconds() + "}");
+            var input = B64U("{\"alg\":\"ES256\",\"x5c\":[" + string.Join(",", chain.Select(c => "\"" + Convert.ToBase64String(c.RawData) + "\"")) + "]}") + "." + body;
+            return input + "." + Convert.ToBase64String(leaf.GetECDsaPrivateKey()!.SignData(Encoding.ASCII.GetBytes(input), HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        }
+        var rules = new AppleRules(["dev.example.app"], ["unlock"], false, [caRoot]);
+        Check(Outcome(() => Tx(Jws(leaf, intA, caRoot), rules)).StartsWith("ok:"), "1.35 local form: a made chain leaf, intermediate, root is accepted");
+        Check(Outcome(() => Tx(Jws(leaf, intA, decoy), rules)) == "error:proof_invalid", "1.35 local form: a root in x5c other than the one the chain ends in is refused");
+        Check(Outcome(() => Tx(Jws(leaf, intB, caRoot), rules)) == "error:proof_invalid", "1.35 local form: an intermediate that did not sign the leaf is refused");
+    }
 }
 
 Console.WriteLine("desktop checks: all passed");
