@@ -1,5 +1,6 @@
 using System.Buffers.Text;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -90,6 +91,7 @@ public sealed class DesktopLocal
     internal TimeSpan Lifetime { get; set; } = TimeSpan.FromMinutes(10);
     internal TimeSpan ReturnTimeout { get; set; } = TimeSpan.FromMinutes(10);
     internal TimeSpan OpenTimeout { get; set; } = TimeSpan.FromSeconds(5);
+    internal Func<TcpListener, CancellationToken, ValueTask<TcpClient>> AcceptConnection { get; set; } = (l, c) => l.AcceptTcpClientAsync(c);
 
     /// <param name="config">What the product configures.</param>
     /// <param name="store">Usually <see cref="LocalStore.ForApp"/>.</param>
@@ -107,7 +109,7 @@ public sealed class DesktopLocal
 
     /// <summary>
     /// Signs this device in with Google (the system browser or <paramref name="openBrowser"/>, a loopback address of this machine, PKCE S256, scope openid, no client secret)
-    /// and keeps provider and subject. "apple" is not offered on a desktop (NotSupportedException): an iPhone's reply carries its Apple token instead.
+    /// and keeps provider and subject; when that is another subject than the kept one, every open request ends (request_gone) and its reply is never written (1.38). "apple" is not offered on a desktop (NotSupportedException): an iPhone's reply carries its Apple token instead.
     /// Failures: signin_cancelled, signin_failed (Detail: Google's error word), return_not_received, unreachable, request_invalid (the token did not check).
     /// </summary>
     public async Task SignInLocalAsync(string provider, Func<Uri, Task>? openBrowser = null, CancellationToken ct = default)
@@ -115,13 +117,19 @@ public sealed class DesktopLocal
         if (provider == "apple") throw new NotSupportedException("Apple sign-in is not offered on a desktop; an iPhone's reply carries its own Apple token.");
         if (provider != "google") throw new ArgumentException("provider", nameof(provider));
         var (_, claims) = await GoogleTokenAsync(Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16)), openBrowser, ct).ConfigureAwait(false);
-        var kept = Kept();
-        // The same account signing in again keeps its accepted reply; another account starts empty.
-        Keep("google", claims.Sub, kept?["provider"]?.GetValue<string>() == "google" && kept["sub"]?.GetValue<string>() == claims.Sub ? kept["reply"] : null, kept?["iat"]?.GetValue<long>());
+        lock (gate) // 1.38 (L3): serialized with Accept and SignOutLocal
+        {
+            var kept = Kept();
+            var same = kept?["provider"]?.GetValue<string>() == "google" && kept["sub"]?.GetValue<string>() == claims.Sub;
+            if (kept is not null && !same) SettleOpen(); // a reply to a request made for the earlier subject must not write over this sign-in
+            // The same account signing in again keeps its accepted reply; another account starts empty.
+            Keep("google", claims.Sub, same ? kept!["reply"] : null, kept?["iat"]?.GetValue<long>());
+        }
     }
 
     /// <summary>
-    /// Makes a request (a new QR): a random id and one-time key; for "google" first a fresh Google sign-in (the browser each try) whose nonce is bound to the id, its hash in the QR.
+    /// Makes a request (a new QR): a random id and one-time key; for "google" it signs in itself first (a fresh Google sign-in, the browser each try, no earlier <see cref="SignInLocalAsync"/> needed) whose nonce is bound to the id, its hash in the QR;
+    /// when that subject is not the kept one, accepting the reply replaces the kept sign-in (1.38).
     /// Listens on this device's private addresses. No private address: unreachable_same_wifi at once ("put both on the same Wi-Fi, marked as a private network").
     /// </summary>
     public async Task<LocalRequest> MakeRequestAsync(string provider, Func<Uri, Task>? openBrowser = null, CancellationToken ct = default)
@@ -137,7 +145,7 @@ public sealed class DesktopLocal
             sub = claims.Sub;
         }
         var request = new LocalRequest(id, RandomNumberGenerator.GetBytes(16), token, token is null ? null : Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(token))), sub,
-            addresses, Clock() + Lifetime, Lifetime, OpenTimeout, async (r, c) => { await WarmKeysAsync(r, c).ConfigureAwait(false); return Accept(r); }, Release);
+            addresses, Clock() + Lifetime, Lifetime, OpenTimeout, async (r, c) => { await WarmKeysAsync(r, c).ConfigureAwait(false); return Accept(r); }, Release, AcceptConnection);
         lock (gate) open[id] = request;
         request.Begin();
         return request;
@@ -146,13 +154,18 @@ public sealed class DesktopLocal
     private void Release(string id) { lock (gate) open.Remove(id); }
 
     /// <summary>
-    /// Checks a reply against its open request and keeps it. request_gone: no open request has the reply's id (also a second reply: the first ends the request, whatever it proved).
+    /// Checks a reply against its open request and keeps it. request_gone: no open request has the reply's id (also a second reply: the first ends the request, whatever it proved; and a request that ended while the reply was checked: nothing is written).
     /// The store proof (Apple jws; Play data and sig) is checked, then the token that follows the hello: with the device's own Google token, pt (Google, nonce lbp2) must be the same
     /// account (other_account); without one, at (Apple) is checked and kept as this device's sign-in. A Play proof ends at pt's iat plus GoogleDays, an Apple proof at its own end.
-    /// "none" is not_paid. A reply that lacks what the hello asked for is request_invalid. The provider's public keys must be fetched already (<see cref="MakeRequestAsync"/> fetches Google's,
+    /// "none" is not_paid. A Google period that is not after now is ended. A reply that lacks what the hello asked for is request_invalid. The provider's public keys must be fetched already (<see cref="MakeRequestAsync"/> fetches Google's,
     /// <see cref="LocalRequest.AwaitPaidAsync"/> fetches Apple's when the reply carries at); with none it is unreachable. Public for tests; <see cref="LocalRequest.AwaitPaidAsync"/> calls it.
     /// </summary>
     public LocalPaid Accept(LocalReply reply)
+    {
+        lock (gate) return AcceptOne(reply); // 1.38 (L3): serialized with SignInLocalAsync's keep and SignOutLocal
+    }
+
+    private LocalPaid AcceptOne(LocalReply reply)
     {
         LocalRequest? request;
         lock (gate) { if (!open.Remove(reply.Id, out request)) throw new LoginBillingException("request_gone"); }
@@ -194,7 +207,9 @@ public sealed class DesktopLocal
                 if (provider != "google") throw new LoginBillingException("request_invalid");
                 iat = who.Iat;
                 paid = paid with { Until = DateTimeOffset.FromUnixTimeSeconds(who.Iat).AddDays(config.GoogleDays) };
+                if (paid.Until <= now) throw new LoginBillingException("ended"); // 1.38: refused here, not only by PaidUntil
             }
+            if (request.IsSettled) throw new LoginBillingException("request_gone"); // 1.38 (L3): ended meanwhile (its 10 minutes, a sign-out ...): nothing is written
             Keep(provider, who.Sub, JsonNode.Parse(StoredReply(reply))!, iat);
             request.Settle(paid, null);
             return paid;
@@ -205,24 +220,36 @@ public sealed class DesktopLocal
     /// <summary>What the kept reply proves now (the proof checked again against this device's clock), or null: nothing kept, or the period ended. Call it at every app opening; when null, make a new request.</summary>
     public LocalPaid? PaidUntil()
     {
-        if (Kept()?["reply"] is not { } r) return null;
+        // 1.38: a malformed record (a field missing or of another type) pays nothing; it never throws.
+        if (Kept() is not { } k || k["reply"] is not JsonObject r) return null;
+        string? S(string key) => r[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
         var now = Clock();
         try
         {
-            if (r["s"]!.GetValue<string>() == "apple")
+            if (S("s") == "apple")
             {
-                var t = LocalProofs.VerifyAppleTransaction(r["jws"]!.GetValue<string>(), config.Apple ?? throw new InvalidOperationException("not_configured"), now);
+                var t = LocalProofs.VerifyAppleTransaction(S("jws") ?? "", config.Apple ?? throw new InvalidOperationException("not_configured"), now);
                 return new LocalPaid(t.ProductId, t.Until, "apple");
             }
-            var p = LocalProofs.VerifyPlayPurchase(r["data"]!.GetValue<string>(), r["sig"]!.GetValue<string>(), config.Play ?? throw new InvalidOperationException("not_configured"));
-            var until = DateTimeOffset.FromUnixTimeSeconds(Kept()!["iat"]!.GetValue<long>()).AddDays(config.GoogleDays);
+            var p = LocalProofs.VerifyPlayPurchase(S("data") ?? "", S("sig") ?? "", config.Play ?? throw new InvalidOperationException("not_configured"));
+            if (k["iat"] is not JsonValue iat || !iat.TryGetValue<long>(out var issued)) return null;
+            var until = DateTimeOffset.FromUnixTimeSeconds(issued).AddDays(config.GoogleDays);
             return until > now ? new LocalPaid(p.ProductId, until, "google") : null;
         }
         catch (LoginBillingException) { return null; } // a proof that no longer holds (ended, revoked ...) pays nothing
     }
 
-    /// <summary>Removes what this device keeps: provider, subject and the accepted reply. Nothing to tell anyone.</summary>
-    public void SignOutLocal() { lock (gate) store.Delete(); }
+    /// <summary>Removes what this device keeps: provider, subject and the accepted reply, and ends every open request (a reply after this is discarded). Nothing to tell anyone.</summary>
+    public void SignOutLocal()
+    {
+        lock (gate) { SettleOpen(); store.Delete(); } // 1.38 (L3): every open request ends first, so no reply can write after the sign-out
+    }
+
+    // Ends every open request (request_gone): stops its listener and forgets its id.
+    private void SettleOpen()
+    {
+        foreach (var r in open.Values.ToArray()) r.Settle(null, new LoginBillingException("request_gone"));
+    }
 
     // The reply as kept: the proof only; the tokens did their work when it was accepted.
     private static string StoredReply(LocalReply r)
@@ -258,7 +285,7 @@ public sealed class DesktopLocal
             ["client_id"] = config.GoogleClientId, ["redirect_uri"] = ret.Address, ["response_type"] = "code", ["scope"] = "openid", ["state"] = state, ["nonce"] = nonce,
             ["code_challenge"] = Base64Url.EncodeToString(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))), ["code_challenge_method"] = "S256",
         }.Select(p => p.Key + "=" + Uri.EscapeDataString(p.Value))));
-        var waiting = ret.AwaitAsync(ReturnTimeout, ct);
+        var waiting = ret.AwaitAsync(ReturnTimeout, ct, state);
         await (openBrowser ?? DesktopLoginBilling.OpenSystemBrowser)(url).ConfigureAwait(false);
         var back = await waiting.ConfigureAwait(false) ?? throw new LoginBillingException("return_not_received");
         if (back.TryGetValue("error", out var error)) throw new LoginBillingException(error == "access_denied" ? "signin_cancelled" : "signin_failed");

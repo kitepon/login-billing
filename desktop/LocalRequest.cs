@@ -6,7 +6,7 @@ namespace Kitepon.LoginBilling.Desktop;
 
 /// <summary>
 /// An open request of the local form (contract 1.36): the QR to show and the wait for the phone's reply. It listens on this device's private
-/// addresses only, takes the first reply that opens under its key, answers it with a sealed "taken" and closes; a connection whose open frame (the phone's first, sealed) does not arrive within 5 seconds or does not
+/// addresses only, takes the first reply that opens under its key (one that does not parse or names another request is dropped and the wait goes on), answers it with a sealed "taken" (a "none" reply too: 1.38) and closes; an error accepting one connection ends that connection only; a connection whose open frame (the phone's first, sealed) does not arrive within 5 seconds or does not
 /// open is dropped and the wait goes on; at most 8 connections at once; it closes after 10 minutes anyway (<see cref="AwaitPaidAsync"/> then fails with request_expired).
 /// </summary>
 public sealed class LocalRequest : IDisposable
@@ -21,6 +21,7 @@ public sealed class LocalRequest : IDisposable
     private readonly TimeSpan lifetime, openTimeout;
     private readonly Func<LocalReply, CancellationToken, Task<LocalPaid>> take;
     private readonly Action<string> release;
+    private readonly Func<TcpListener, CancellationToken, ValueTask<TcpClient>> accept;
     private readonly TaskCompletionSource<LocalPaid> result = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int active, claimed, settled;
 
@@ -35,11 +36,14 @@ public sealed class LocalRequest : IDisposable
 
     internal string Id => id;
 
+    /// <summary>True once the request ended (taken, refused, closed or expired).</summary>
+    internal bool IsSettled => Volatile.Read(ref settled) == 1;
+
     internal LocalRequest(string id, byte[] key, string? token, string? hash, string? ownSub, IReadOnlyList<IPAddress> addresses, DateTimeOffset expiresAt, TimeSpan lifetime, TimeSpan openTimeout,
-        Func<LocalReply, CancellationToken, Task<LocalPaid>> take, Action<string> release)
+        Func<LocalReply, CancellationToken, Task<LocalPaid>> take, Action<string> release, Func<TcpListener, CancellationToken, ValueTask<TcpClient>> accept)
     {
         stop = life.Token;
-        this.id = id; this.key = key; this.token = token; this.lifetime = lifetime; this.openTimeout = openTimeout; this.take = take; this.release = release;
+        this.id = id; this.key = key; this.token = token; this.lifetime = lifetime; this.openTimeout = openTimeout; this.take = take; this.release = release; this.accept = accept;
         OwnSub = ownSub;
         ExpiresAt = expiresAt;
         // One port for every address: the first address that binds picks it. An address that cannot bind is left out of the QR.
@@ -70,7 +74,7 @@ public sealed class LocalRequest : IDisposable
         foreach (var l in listeners) _ = Listen(l);
     }
 
-    /// <summary>Waits for the phone's reply and answers what it proves. Fails with the accept code of the reply (other_account, product_unknown, ended ...), request_expired after the 10 minutes, or an ObjectDisposedException when the request was disposed.</summary>
+    /// <summary>Waits for the phone's reply and answers what it proves. Fails with the accept code of the reply (other_account, product_unknown, ended ..., not_paid for a "none" reply, sent after its taken), request_gone when a sign-out or a sign-in of another subject ended it, request_expired after the 10 minutes, or an ObjectDisposedException when the request was disposed.</summary>
     public Task<LocalPaid> AwaitPaidAsync(CancellationToken ct = default) => result.Task.WaitAsync(ct);
 
     /// <summary>Closes the listeners and the wait (nothing is left listening).</summary>
@@ -92,16 +96,21 @@ public sealed class LocalRequest : IDisposable
 
     private async Task Listen(TcpListener l)
     {
-        try
+        while (true)
         {
-            while (true)
+            TcpClient c;
+            try { c = await accept(l, stop).ConfigureAwait(false); }
+            catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException) { return; } // the request ended
+            catch (Exception)
             {
-                var c = await l.AcceptTcpClientAsync(stop).ConfigureAwait(false);
-                if (Interlocked.Increment(ref active) > MaxConnections) { Interlocked.Decrement(ref active); c.Dispose(); continue; }
-                _ = Serve(c);
+                // 1.38 (L2): an error accepting one connection (a reset, a full table ...) ends that connection only; the request's own end stops the loop. The pause keeps a persistent error from spinning.
+                if (IsSettled) return;
+                try { await Task.Delay(50, stop).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
+                continue;
             }
+            if (Interlocked.Increment(ref active) > MaxConnections) { Interlocked.Decrement(ref active); c.Dispose(); continue; }
+            _ = Serve(c);
         }
-        catch (Exception e) when (e is OperationCanceledException or SocketException or ObjectDisposedException) { } // the request ended
     }
 
     private async Task Serve(TcpClient client)
@@ -127,13 +136,19 @@ public sealed class LocalRequest : IDisposable
             }
             catch (Exception) { return; } // no open or no reply under this key in time (or the phone left): drop it and wait on
             if (Interlocked.Exchange(ref claimed, 1) == 1) return; // one reply only
-            LocalPaid paid;
-            try { paid = await take(reply, stop).ConfigureAwait(false); }
+            var none = reply.Store == "none";
+            if (none) await Taken(stream).ConfigureAwait(false); // 1.38: "none" (no purchase) is taken too: the phone is answered first, then the wait reports not_paid
+            try { await take(reply, stop).ConfigureAwait(false); }
             catch (Exception e) { Settle(null, e); return; }
-            using var t = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            try { await stream.WriteAsync(LocalWire.Seal(key, id, "taken", "{\"v\":1,\"taken\":true}"), t.Token).ConfigureAwait(false); }
-            catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { } // the phone left; the reply stands
+            if (!none) await Taken(stream).ConfigureAwait(false);
         }
         finally { Interlocked.Decrement(ref active); }
+    }
+
+    private async Task Taken(NetworkStream stream)
+    {
+        using var t = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try { await stream.WriteAsync(LocalWire.Seal(key, id, "taken", "{\"v\":1,\"taken\":true}"), t.Token).ConfigureAwait(false); }
+        catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException) { } // the phone left; the reply stands
     }
 }

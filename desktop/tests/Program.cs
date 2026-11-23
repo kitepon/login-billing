@@ -589,10 +589,10 @@ foreach (var provider in new[] { "google", "apple" })
         var nowSec = now.ToUnixTimeSeconds();
         var desktopClient = "desktop-client.apps.googleusercontent.com";
         var androidClient = Strings(t["config"]!["audiences"])[1];
-        string Jwt(string aud, string nonce, string sub, bool apple = false, string? kid = null)
+        string Jwt(string aud, string nonce, string sub, bool apple = false, string? kid = null, long? iat = null)
         {
             var head = B64(Encoding.UTF8.GetBytes("{\"alg\":\"RS256\",\"kid\":\"" + (kid ?? "k1") + "\"}"));
-            var body = B64(Encoding.UTF8.GetBytes(new JsonObject { ["iss"] = apple ? "https://appleid.apple.com" : "https://accounts.google.com", ["aud"] = aud, ["sub"] = sub, ["iat"] = nowSec - 60, ["exp"] = nowSec + 3600, ["nonce"] = nonce }.ToJsonString()));
+            var body = B64(Encoding.UTF8.GetBytes(new JsonObject { ["iss"] = apple ? "https://appleid.apple.com" : "https://accounts.google.com", ["aud"] = aud, ["sub"] = sub, ["iat"] = iat ?? nowSec - 60, ["exp"] = nowSec + 3600, ["nonce"] = nonce }.ToJsonString()));
             return head + "." + body + "." + B64(rsa.SignData(Encoding.ASCII.GetBytes(head + "." + body), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
         }
         string ReplyJson(string id, string s, string? jws = null, string? data = null, string? sig = null, string? pt = null, string? at = null)
@@ -861,10 +861,188 @@ foreach (var provider in new[] { "google", "apple" })
             var e = await Fails(() => other.SignInLocalAsync("google", OpenBrowser));
             Check(e.Code == "other_request" && other.SignedInProvider is null, "1.36 local form: a token whose nonce is not the one sent is refused (other_request)");
             nonceOverride = null;
-            Check((await Fails(() => NewLocal().SignInLocalAsync("google", async u => { var q = u.Query; await plain.GetAsync(Uri.UnescapeDataString(q.Split("redirect_uri=")[1].Split('&')[0]) + "?error=access_denied"); }))).Code == "signin_cancelled", "1.36 local form: the person's cancel is signin_cancelled");
+            Check((await Fails(() => NewLocal().SignInLocalAsync("google", async u => { var q = u.Query; await plain.GetAsync(Uri.UnescapeDataString(q.Split("redirect_uri=")[1].Split('&')[0]) + "?error=access_denied&state=" + q.Split("state=")[1].Split('&')[0]); }))).Code == "signin_cancelled", "1.36 local form: the person's cancel is signin_cancelled (Google's error carries the state, 1.38)");
             Check((await Fails(() => NewLocal().SignInLocalAsync("google", async u => { var q = u.Query; await plain.GetAsync(Uri.UnescapeDataString(q.Split("redirect_uri=")[1].Split('&')[0]) + "?code=x&state=wrong"); }))).Code == "signin_failed", "1.36 local form: a return with another state is signin_failed");
             Check((await Fails2<NotSupportedException>(() => NewLocal().SignInLocalAsync("apple"))).Message.Contains("not offered on a desktop"), "1.36 local form: Apple is not offered on a desktop (a clear exception)");
             nonceOverride = null;
+            signSub = "subject-A";
+        }
+
+        // 1.38: the repairs after the audit of 0.20.0. Each outcome is read as text so that a hang or a crash fails one check instead of ending the run.
+        {
+            async Task<string> Got(Task t) { try { await t; return "ok"; } catch (LoginBillingException e) { return e.Code; } catch (Exception e) { return e.GetType().Name; } }
+            async Task<string?> Said(Task<(string? Hello, string? Back)> t) { try { return (await t).Back; } catch (Exception e) { return e.GetType().Name; } }
+            string Paid(Func<LocalPaid?> f) { try { return f() is null ? "null" : "paid"; } catch (Exception e) { return e.GetType().Name; } }
+            Task<LocalPaid> Soon(LocalRequest r) => r.AwaitPaidAsync(new CancellationTokenSource(4000).Token);
+            string AppleAt(string id) => Jwt("dev.example.app", LocalProofs.Nonce("lbp2", id), "iphone-sub", apple: true);
+            string AppleReplyJson(string id) => ReplyJson(id, "apple", jws: AppleJws(), at: AppleAt(id));
+            LocalReply AppleReply(string id) => new(id, "apple", Jws: AppleJws(), At: AppleAt(id));
+            LocalReply PtReply(string id, string sub = "subject-A", long? iat = null) => new(id, "apple", Jws: AppleJws(), Pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", id), sub, iat: iat));
+            string Late(DesktopLocal l, LocalReply r) => Outcome(() => { l.Accept(r); return "ok"; });
+            string KeptSub(MemoryPassStore s) => JsonNode.Parse(s.Read()!.Pass)!["sub"]!.GetValue<string>();
+            signSub = "subject-A";
+
+            // L2: an error accepting one connection (a reset, or anything else) ends that connection only; the listener ends when the request does.
+            foreach (var boom in new Exception[] { new SocketException((int)SocketError.ConnectionReset), new InvalidOperationException("injected") })
+            {
+                var local = NewLocal();
+                var accepts = 0;
+                local.AcceptConnection = (l, c) => { if (Interlocked.Increment(ref accepts) <= 2) throw boom; return l.AcceptTcpClientAsync(c); };
+                using var req = await local.MakeRequestAsync("apple");
+                var id = QrOf(req.Qr).Id;
+                var waiting = Soon(req);
+                var phone = Said(Phone(req.Qr, AppleReplyJson(id)));
+                Check(await Got(waiting) == "ok" && await phone == Taken, "1.38 local form (L2): an error accepting one connection (" + boom.GetType().Name + ") ends that connection only; the next phone is taken");
+            }
+            {
+                var local = NewLocal();
+                var calls = 0;
+                local.AcceptConnection = (l, c) => { Interlocked.Increment(ref calls); return l.AcceptTcpClientAsync(c); };
+                var req = await local.MakeRequestAsync("apple");
+                req.Dispose();
+                await Task.Delay(200);
+                var seen = calls;
+                await Task.Delay(300);
+                Check(calls == seen && await Refuses(QrOf(req.Qr).Port), "1.38 local form (L2): a closed request stops accepting (no loop left running)");
+            }
+
+            // L3: a sign-out settles every open request; a reply after it is discarded and never written.
+            {
+                var kept = new MemoryPassStore();
+                var local = NewLocal(kept);
+                await local.SignInLocalAsync("google", OpenBrowser);
+                await local.KeysAsync("apple", default);
+                using var req = await local.MakeRequestAsync("apple");
+                var (id, _, port, _) = QrOf(req.Qr);
+                var waiting = Soon(req);
+                local.SignOutLocal();
+                Check(Late(local, AppleReply(id)) == "error:request_gone" && kept.Read() is null && local.PaidUntil() is null && local.SignedInProvider is null, "1.38 local form (L3): a reply after a sign-out is discarded: nothing kept, not paid");
+                Check(await Got(waiting) == "request_gone" && await Refuses(port), "1.38 local form (L3): a sign-out settles and closes every open request");
+            }
+            // L3: a sign-in of another subject does the same; the same subject signing in again does not touch an open request.
+            {
+                var kept = new MemoryPassStore();
+                var local = NewLocal(kept);
+                await local.SignInLocalAsync("google", OpenBrowser);
+                using var req = await local.MakeRequestAsync("google", OpenBrowser);
+                var (id, _, port, _) = QrOf(req.Qr);
+                var waiting = Soon(req);
+                await local.SignInLocalAsync("google", OpenBrowser);
+                Check(!req.IsSettled && await Refuses(port) == false, "1.38 local form (L3): the same subject signing in again leaves an open request open");
+                signSub = "subject-B";
+                await local.SignInLocalAsync("google", OpenBrowser);
+                signSub = "subject-A";
+                Check(Late(local, PtReply(id)) == "error:request_gone" && KeptSub(kept) == "subject-B" && local.PaidUntil() is null, "1.38 local form (L3): a reply after a sign-in of another subject is discarded; the new sign-in stands");
+                Check(await Got(waiting) == "request_gone" && await Refuses(port), "1.38 local form (L3): a sign-in of another subject settles and closes every open request");
+            }
+            // L3: a reply that is accepted after the 10 minutes have ended the request writes nothing.
+            {
+                var kept = new MemoryPassStore();
+                var local = NewLocal(kept);
+                local.Lifetime = TimeSpan.FromMilliseconds(300);
+                await local.KeysAsync("apple", default);
+                using var req = await local.MakeRequestAsync("apple");
+                var id = QrOf(req.Qr).Id;
+                local.Clock = () => { SpinWait.SpinUntil(() => req.IsSettled, 5000); return now; }; // the reply is being checked when the time ends
+                Check(Late(local, AppleReply(id)) != "ok" && kept.Read() is null && await Got(Soon(req)) == "request_expired", "1.38 local form (L3): a reply accepted after the request expired writes nothing");
+            }
+
+            // The Apple chain alone, with Apple's real chain (vectors apple.realChain) and the shipped root: no roots given.
+            {
+                var rc = a["realChain"]!;
+                var der = rc["x5c"]!.AsArray().Select(x => Convert.FromBase64String(x!.GetValue<string>())).ToList();
+                var at = DateTimeOffset.FromUnixTimeMilliseconds(rc["at"]!.GetValue<long>());
+                string Chain(X509Certificate2Collection? roots, DateTimeOffset when) => Outcome(() => { LocalProofs.VerifyAppleChain(der, roots, when); return "ok"; });
+                Check(Chain(null, at) == "ok", "1.38 local form: Apple's real chain passes with no roots given (the shipped Apple Root CA - G3)");
+                Check(Chain(null, DateTimeOffset.FromUnixTimeMilliseconds(rc["expect"]!["beforeTheLeaf"]!["at"]!.GetValue<long>())) == "error:" + rc["expect"]!["beforeTheLeaf"]!["error"] && Chain(null, at.AddYears(10)) == "error:proof_invalid", "1.38 local form: the real chain fails before its leaf's validity and after it");
+                Check(Chain([X509Certificate2.CreateFromPem(a["testRoot"]!.GetValue<string>())], at) == "error:" + rc["expect"]!["testRootOnly"], "1.38 local form: the real chain fails with the test root only");
+                Check(Chain(null, at) == "ok" && Outcome(() => { LocalProofs.VerifyAppleChain([der[0], der[1]], null, at); return "ok"; }) == "error:proof_invalid" && Outcome(() => { LocalProofs.VerifyAppleChain([der[1], der[0], der[2]], null, at); return "ok"; }) == "error:proof_invalid", "1.38 local form: a chain of two, or out of order, is refused");
+            }
+
+            // Uniform rules: a reply that opens under the key but does not parse or names another id is dropped and the wait goes on; none is taken, then not_paid.
+            {
+                var local = NewLocal();
+                using var req = await local.MakeRequestAsync("apple");
+                var id = QrOf(req.Qr).Id;
+                var waiting = Soon(req);
+                Check(await Said(Phone(req.Qr, "not json")) is null && await Said(Phone(req.Qr, ReplyJson("another-id", "none"))) is null && !waiting.IsCompleted, "1.38 local form: a reply that does not parse, or names another id, is dropped and the listener waits on");
+                Check(await Said(Phone(req.Qr, AppleReplyJson(id))) == Taken && await Got(waiting) == "ok", "1.38 local form: a good reply after dropped ones is taken");
+            }
+            foreach (var provider in new[] { "apple", "google" })
+            {
+                var kept = new MemoryPassStore();
+                var local = NewLocal(kept);
+                using var req = await local.MakeRequestAsync(provider, OpenBrowser);
+                var (id, _, port, _) = QrOf(req.Qr);
+                var waiting = Soon(req);
+                Check(await Said(Phone(req.Qr, ReplyJson(id, "none"))) == Taken, "1.38 local form: a none reply to a " + provider + " request is answered with a sealed taken");
+                Check(await Got(waiting) == "not_paid" && await Refuses(port) && kept.Read() is null, "1.38 local form: after the taken the wait reports not_paid, the listener is closed, nothing is kept");
+            }
+
+            // Notes: a Google period that is not after now is refused at acceptance.
+            {
+                var kept = new MemoryPassStore();
+                var local = new DesktopLocal(config with { GoogleDays = 1 }, kept, google) { Clock = () => now, Addresses = () => [IPAddress.Loopback], ReturnTimeout = TimeSpan.FromSeconds(10) };
+                using var req = await local.MakeRequestAsync("google", OpenBrowser);
+                var id = QrOf(req.Qr).Id;
+                var old = new LocalReply(id, "google", Data: play0["data"]!.GetValue<string>(), Sig: play0["sig"]!.GetValue<string>(), Pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", id), "subject-A", iat: nowSec - 86400 - 10));
+                Check(Late(local, old) == "error:ended" && kept.Read() is null && local.PaidUntil() is null, "1.38 local form: a Google period that ended already is refused at acceptance (ended), nothing kept");
+            }
+            // Notes: a token missing a claim, or with a literal null part, is request_invalid (never a NullReferenceException).
+            {
+                var jwks = JsonNode.Parse(jwksText)!;
+                var nonce = LocalProofs.Nonce("lbp2", "some-id");
+                string Signed(string head, string body)
+                {
+                    var h = B64(Encoding.UTF8.GetBytes(head)); var b = B64(Encoding.UTF8.GetBytes(body));
+                    return h + "." + b + "." + B64(rsa.SignData(Encoding.ASCII.GetBytes(h + "." + b), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+                }
+                const string Head = "{\"alg\":\"RS256\",\"kid\":\"k1\"}";
+                JsonObject Claims() => new() { ["iss"] = "https://accounts.google.com", ["aud"] = androidClient, ["sub"] = "s", ["iat"] = nowSec - 60, ["exp"] = nowSec + 3600, ["nonce"] = nonce };
+                string Verdict(string token) { try { LocalProofs.VerifyIdentityToken(token, "google", jwks, [androidClient], nonce, now); return "ok"; } catch (LoginBillingException e) { return e.Code; } catch (Exception e) { return e.GetType().Name; } }
+                Check(Verdict(Signed(Head, Claims().ToJsonString())) == "ok", "1.38 local form: the made token is accepted (control)");
+                foreach (var claim in new[] { "iss", "aud", "sub", "iat", "exp" })
+                {
+                    var gone = Claims(); gone.Remove(claim);
+                    var nulled = Claims(); nulled[claim] = null;
+                    Check(Verdict(Signed(Head, gone.ToJsonString())) == "request_invalid" && Verdict(Signed(Head, nulled.ToJsonString())) == "request_invalid", "1.38 local form: a token without " + claim + " (or with it null) is request_invalid");
+                }
+                Check(Verdict(Signed("null", Claims().ToJsonString())) == "request_invalid" && Verdict(Signed(Head, "null")) == "request_invalid", "1.38 local form: a token with a literal null header or payload is request_invalid");
+            }
+            // Notes: a malformed kept record pays nothing; it does not crash the opening check.
+            {
+                var kept = new MemoryPassStore();
+                var local = NewLocal(kept);
+                string Record(JsonObject reply, long? iat) { var o = new JsonObject { ["provider"] = "google", ["sub"] = "s", ["reply"] = reply }; if (iat is not null) o["iat"] = iat; return o.ToJsonString(); }
+                var proof = new JsonObject { ["s"] = "google", ["data"] = play0["data"]!.GetValue<string>(), ["sig"] = play0["sig"]!.GetValue<string>() };
+                var results = new[]
+                {
+                    Record(proof.DeepClone().AsObject(), null),                                                              // a valid proof, no iat
+                    Record(new JsonObject { ["s"] = "google" }, nowSec - 60),                                               // no proof
+                    Record(new JsonObject { ["s"] = "apple" }, null),                                                       // an apple reply without its jws
+                    Record(new JsonObject(), null),                                                                          // no store at all
+                }.Select(pass => { kept.Write(new StoredPass(pass, "local", null)); return Paid(local.PaidUntil); }).ToList();
+                Check(results.All(r => r == "null"), "1.38 local form: a malformed kept record pays nothing and does not throw (" + string.Join(",", results) + ")");
+                kept.Write(new StoredPass(Record(proof.DeepClone().AsObject(), nowSec - 60), "local", null));
+                Check(Paid(local.PaidUntil) == "paid", "1.38 local form: a whole kept record still pays (control)");
+            }
+            // Notes: the return's state is checked before its error: an error with another state is not the return, and the wait goes on.
+            {
+                var local = NewLocal();
+                async Task Browser2(Uri u)
+                {
+                    var q = u.Query.TrimStart('?').Split('&').Select(x => x.Split('=', 2)).ToDictionary(x => Uri.UnescapeDataString(x[0]), x => Uri.UnescapeDataString(x[1]));
+                    authNonce = q["nonce"];
+                    await plain.GetAsync(q["redirect_uri"] + "?error=access_denied&state=another");
+                    await plain.GetAsync(q["redirect_uri"] + "?code=authcode&state=" + Uri.EscapeDataString(q["state"]));
+                }
+                Check(await Got(local.SignInLocalAsync("google", Browser2)) == "ok" && local.SignedInProvider == "google", "1.38 local form: an error with another state is ignored and the real return that follows is taken");
+                Check((await Fails(() => NewLocal().SignInLocalAsync("google", async u =>
+                {
+                    var q = u.Query.TrimStart('?').Split('&').Select(x => x.Split('=', 2)).ToDictionary(x => Uri.UnescapeDataString(x[0]), x => Uri.UnescapeDataString(x[1]));
+                    await plain.GetAsync(q["redirect_uri"] + "?error=access_denied&state=" + Uri.EscapeDataString(q["state"]));
+                }))).Code == "signin_cancelled", "1.38 local form: the person's cancel (the right state) is still signin_cancelled");
+            }
             signSub = "subject-A";
         }
     }
