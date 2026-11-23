@@ -78,9 +78,8 @@ class AuditNotesTest : ServerTest() {
         assertEquals("pass_store_unavailable", failure { device.signIn(idToken = "T", nonce = "N", stopOthers = true) }.code)
         assertEquals("pass_store_unavailable", failure { device.signInWithAuthCode("CODE", stopOthers = true) }.code)
         assertEquals("before any request", 0, server.requestCount)
-        server.enqueue(reply(200, started))
         assertEquals("pass_store_unavailable", failure { device.signInWeb("apple", FakeReturn(), {}, stopOthers = true) }.code)
-        assertEquals("only the start of the web sign-in went out, never a take", 1, server.requestCount)
+        assertEquals("the web way too, before any request (1.22)", 0, server.requestCount)
     }
 
     // ---- 1.31 / 1.15: the counter is raised before the account is forgotten (h15) ----

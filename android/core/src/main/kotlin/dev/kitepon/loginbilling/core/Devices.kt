@@ -99,6 +99,8 @@ abstract class PassSession internal constructor(protected val wire: WireClient, 
      * login's end return_not_received. [stopOthers] stops every other login of the account in the same step (heldK: the account this device holds).
      */
     protected suspend fun webSignIn(provider: String, ret: WebReturn, openBrowser: (String) -> Unit, stopOthers: Boolean, heldK: String?, apply: (WebTake) -> Unit): WebTake {
+        // 1.22: a stop-all-others sign-in over an unreadable record is refused before any request (the held account is unknown).
+        if (stopOthers) replaces(true)
         val secret = ByteArray(32).also(java.security.SecureRandom()::nextBytes)
         try {
             ret.use { r ->
