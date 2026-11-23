@@ -51,6 +51,10 @@ public actor LoginBillingClient {
     public private(set) var credited: [Credited] = []
     /// Transaction ids the server called other_account or invalid: kept unfinished and not sent again in this run.
     private var skipped = Set<String>()
+    /// 1.34: transaction ids the server answered attached or ended in this run (finished); an update of one of them sends nothing.
+    private var answered = Set<String>()
+    /// 1.34: receipts of updates that wait for the next receipt call; one call takes them all.
+    private var arrived: [PendingReceipt] = []
     /// Transaction id -> product id of those the server called other_account (contract 1.13).
     private var otherAccount: [String: String] = [:]
     /// Product ids of purchases on this device the server answered other_account; empty when none. Never an error.
@@ -65,7 +69,7 @@ public actor LoginBillingClient {
     /// Counts this device's sign-ins in memory (contract 1.15: the unit is the sign-in); raised by sign-in, sign-out and handoff take.
     private var signInCount = 0
     /// Receipt calls go one at a time, each after the one before has been applied.
-    private var receiptLine: Task<Void, Never>?
+    private(set) var receiptLine: Task<Void, Never>?
 
     /// Throws bad_base_url unless baseURL is https (http only for localhost, 127.0.0.1, [::1]): the pass goes only to this base.
     /// webReturn (contract 1.20): where the operator sends the browser back after signInWeb; nil when the app does not sign in by the web way.
@@ -146,6 +150,7 @@ public actor LoginBillingClient {
         try slot.set(a.pass)
         signInCount += 1
         skipped = []
+        answered = []
         otherAccount = [:]
         entitlements = a.entitlements
         credited = []
@@ -160,7 +165,10 @@ public actor LoginBillingClient {
 
     /// Contract 1.20 (POST check): the kept pass as the server sees it now; entitlements are kept.
     public func check() async throws -> PassCheck {
+        let at = signInCount
         let c = try await wire.check()
+        // 1.15: the answer of an earlier sign-in (or of a pass removed meanwhile) changes nothing here.
+        guard signInCount == at, slot.current() != nil else { throw LoginBillingError(code: "pass_changed") }
         entitlements = c.entitlements
         return PassCheck(k: c.k, kind: PassKind(rawValue: c.kind) ?? .handoff, passId: c.passId, entitlements: c.entitlements)
     }
@@ -201,6 +209,7 @@ public actor LoginBillingClient {
         while true {
             guard Date() <= h.expiresAt, h.check.map({ monotonicNow() <= $0.until }) ?? true else { throw LoginBillingError(code: "slot_gone") }
             var answer: TakeAnswer?
+            let at = signInCount
             do {
                 answer = try await wire.handoffTake(slotId: h.slotId, takeSecret: h.takeSecret, withPass: h.signed)
             } catch let error as LoginBillingError where error.code == "network" || error.status >= 500 || error.status == 429 {
@@ -221,13 +230,20 @@ public actor LoginBillingClient {
                 }
                 if h.signed {
                     // The same login re-issued with the phone's contracts (1.20): it replaces the kept pass while that login is still here.
-                    guard slot.current() != nil, passKind == .signed else { throw LoginBillingError(code: "pass_changed") }
+                    // 1.15: the sign-in whose pass started this wait must still be the device's; else the taken pass is signed out best effort.
+                    guard signInCount == at, slot.current() != nil, passKind == .signed else {
+                        await wire.signout(taken: pass)
+                        throw LoginBillingError(code: "pass_changed")
+                    }
                     try slot.set(pass)
                     entitlements = []
                     return theirs
                 }
                 // A sign-in while the QR was open keeps its pass and account; the taken pass is dropped (contract 1.11).
-                guard slot.current() == nil else { throw LoginBillingError(code: "signed_in") }
+                guard slot.current() == nil else {
+                    await wire.signout(taken: pass)
+                    throw LoginBillingError(code: "signed_in")
+                }
                 // What an earlier sign-in left goes first, so the pass is read as a handoff pass.
                 try linkedDeviceList()?.clear()
                 try store.delete(Account.purchaseMark)
@@ -252,10 +268,13 @@ public actor LoginBillingClient {
         if passKind == .store { try await refresh() }
     }
 
-    private func deliver(_ pending: PendingReceipt) async {
+    /// 1.34: the update waits in `arrived` and gets a place in the line at once (the listener is not held up), so the updates that come in
+    /// while a call is in flight go out together in the next call.
+    func deliver(_ pending: PendingReceipt) {
         // Signed out or failed: it stays unfinished and the next refresh or signIn sends it.
         guard passKind == .store else { return }
-        try? await send([pending])
+        arrived.append(pending)
+        _ = line([], delivery: true)
     }
 
     /// Sign in with Apple (with the nonce the server issued), then sign in to the server with the receipts StoreKit already holds.
@@ -309,6 +328,7 @@ public actor LoginBillingClient {
         signInCount += 1
         // An answer of the previous pass that landed during this call is not this sign-in's (O1).
         skipped = []
+        answered = []
         otherAccount = [:]
         entitlements = a.entitlements
         credited = a.credited
@@ -371,19 +391,31 @@ public actor LoginBillingClient {
     /// One call at a time (contract 1.15): each carries the pass the answer before gave, so no attached contract is lost.
     @discardableResult
     func send(_ pending: [PendingReceipt]) async throws -> [String: String] {
+        try await line(pending, delivery: false).value
+    }
+
+    /// Puts one call behind the ones before it. A delivery (an update of the listener) makes a call only when something is left to send.
+    private func line(_ pending: [PendingReceipt], delivery: Bool) -> Task<[String: String], Error> {
         let before = receiptLine
         let call = Task { () async throws -> [String: String] in
             await before?.value
-            return try await self.sendNow(pending)
+            return try await self.sendNow(pending, delivery: delivery)
         }
         receiptLine = Task { _ = try? await call.value }
-        return try await call.value
+        return call
     }
 
-    private func sendNow(_ pending: [PendingReceipt]) async throws -> [String: String] {
-        if passKind == .handoff { return [:] }
+    private func sendNow(_ pending: [PendingReceipt], delivery: Bool) async throws -> [String: String] {
+        let late = arrived
+        arrived = []
+        // 1.24: a signed instance never sends a receipt, whatever the pass was when this call was queued.
+        if passKind == .handoff || passKind == .signed { return [:] }
         var words: [String: String] = [:]
-        let todo = unsent(pending)
+        var todo = unsent(pending)
+        // 1.34: updates that waited behind earlier calls ride along, once each; one already answered in this run does not.
+        var ids = Set(todo.map(\.receipt.transactionId))
+        for p in late where !skipped.contains(p.receipt.transactionId) && !answered.contains(p.receipt.transactionId) && ids.insert(p.receipt.transactionId).inserted { todo.append(p) }
+        if delivery && todo.isEmpty { return [:] }
         let chunks = todo.isEmpty ? [[]] : stride(from: 0, to: todo.count, by: Self.chunkSize).map { Array(todo[$0..<min($0 + Self.chunkSize, todo.count)]) }
         for (i, chunk) in chunks.enumerated() {
             let at = signInCount
@@ -412,7 +444,7 @@ public actor LoginBillingClient {
             let id = p.receipt.transactionId
             otherAccount[id] = r.result == "other_account" ? p.productId : nil
             switch r.result {
-            case "attached", "ended": done.append(p)
+            case "attached", "ended": done.append(p); answered.insert(id)
             case "other_account", "invalid": skipped.insert(id)
             default: break
             }
@@ -513,6 +545,7 @@ public actor LoginBillingClient {
         entitlements = []
         credited = []
         skipped = []
+        answered = []
         otherAccount = [:]
         signInCount += 1
         return result

@@ -133,7 +133,9 @@ import Testing
         #expect(try await client.linkedDevices().map(\.passId) == ["p1"])
         #expect(await client.passKind == .store)
         await #expect(throws: LoginBillingError(code: "slot_gone")) { try await client.waitForPass() }
-        #expect(stub.seen.map(\.path) == ["handoff/start", "handoff/take"])
+        // h16: the dropped pass is signed out best effort.
+        #expect(stub.seen.map(\.path) == ["handoff/start", "handoff/take", "signout"])
+        #expect(stub.seen.last?.authorization == "Bearer handoff-pass")
     }
 
     @Test func signInOverAHandoffPassMakesItAStorePass() async throws {
