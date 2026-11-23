@@ -60,6 +60,7 @@ class OtherDeviceTest : ServerTest() {
         assertEquals("PASS-NEW", passes.kept())
         assertEquals(5, server.requestCount)
 
+        passes.delete() // 1.11: a kept pass refuses a new handoff start
         server.enqueue(reply(200, started))
         server.enqueue(reply(403, """{"error":"origin_refused"}"""))
         device.startLogin("Linux PC")!!

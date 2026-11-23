@@ -36,9 +36,12 @@ internal fun returnParams(url: String, address: String): Map<String, String>? {
     val base = url.substringBefore('#').substringBefore('?')
     if (base != address.substringBefore('?')) return null
     val q = url.substringBefore('#').substringAfter('?', "")
-    return q.split('&').filter { it.isNotEmpty() }.associate {
-        URLDecoder.decode(it.substringBefore('='), Charsets.UTF_8) to URLDecoder.decode(it.substringAfter('=', ""), Charsets.UTF_8)
-    }
+    // 1.34: a bad percent sequence is not a return of ours (and never a crash on the caller's thread).
+    return try {
+        q.split('&').filter { it.isNotEmpty() }.associate {
+            URLDecoder.decode(it.substringBefore('='), Charsets.UTF_8) to URLDecoder.decode(it.substringAfter('=', ""), Charsets.UTF_8)
+        }
+    } catch (_: IllegalArgumentException) { null }
 }
 
 internal enum class WebLaunch { AUTH_TAB, CUSTOM_TAB, NONE }

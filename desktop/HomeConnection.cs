@@ -25,7 +25,8 @@ public sealed record HomeSession(string SessionId, string State, IReadOnlyList<E
 /// <summary>
 /// The home calls of a client part (contract 1.21 section 9; docs/function-diagram.md "Home calls of the client parts"): this app's one session at one
 /// user's own home server. One file shared by the desktop part and the .NET Android part; <paramref name="proveStart"/> is the facade's ProveStartAsync
-/// (audience, nonce, ticketFor). Only a definite 401 on a call that carried the token deletes the record. The token never goes into an error, a log or a description.
+/// (audience, nonce, ticketFor). <paramref name="transport"/> is the product's own HTTP handler (default: no redirects followed); an answer whose final address is not the
+/// home server's own origin is refused (bad_response), so a handler that follows redirects cannot plant a token. Only a definite 401 on a call that carried the token deletes the record. The token never goes into an error, a log or a description.
 /// </summary>
 public sealed class HomeConnection(
     IHomeStore store,
@@ -157,7 +158,8 @@ public sealed class HomeConnection(
         using (response)
         {
             var status = (int)response.StatusCode;
-            if (status is >= 300 and < 400) throw new LoginBillingException("bad_response", status);
+            // 1.34: a product's transport that followed a redirect must not plant another origin's token.
+            if (status is >= 300 and < 400 || !PassHandler.SameOrigin(request.RequestUri!, response.RequestMessage?.RequestUri)) throw new LoginBillingException("bad_response", status);
             string text;
             try
             {

@@ -1,4 +1,4 @@
-// Smoke worker: the server part bundled for workerd, on the library's Durable Object storage (1.20), as a product would run it.
+// Smoke only, never deploy: constant keys and an unauthenticated /demo-token route (h08). Smoke worker: the server part bundled for workerd, on the library's Durable Object storage (1.20), as a product would run it.
 import { createLoginBilling, createHandler, durableObjectStorage, LoginBillingStorageObject, DEFAULT_BUDGETS } from "../dist/server/index.js";
 
 /** A small nonce budget, so the smoke can fill that kind and see the others still work. */

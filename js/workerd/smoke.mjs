@@ -45,7 +45,7 @@ try {
   const take = await post("handoff/take", { slotId: s.slotId, takeSecret: s.takeSecret, carrier: "cookie" }, { origin: "https://app.example" });
   assert.deepEqual(await take.json(), { status: "ready" });
   const cookie = take.headers.get("set-cookie").split(";")[0];
-  assert.match(cookie, /^lb_pass=v1\./);
+  assert.match(cookie, /^__Host-lb_pass=v1\./);
   assert.equal((await post("handoff/approve", { slotId: s.slotId }, { cookie, origin: "https://app.example" })).status, 403, "a handoff pass is not a store device");
   const n2 = (await (await post("signin/nonce", {})).json()).nonce;
   const t2 = (await (await mf.dispatchFetch("https://x/demo-token?nonce=" + n2)).json()).idToken;
@@ -97,8 +97,8 @@ try {
     kit.apple.status[id] = status;
   }
   kit.google.subscriptions["g-sub-live"] = { subscriptionState: "SUBSCRIPTION_STATE_ACTIVE", lineItems: [{ productId: "monthly", expiryTime: new Date(Date.now() + 30 * day).toISOString() }], externalAccountIdentifiers: { obfuscatedExternalAccountId: K }, acknowledgementState: "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" };
-  kit.google.products["g-unlock-live"] = { purchaseState: 0, acknowledgementState: 1, obfuscatedExternalAccountId: K };
-  kit.google.products["g-unlock-ended"] = { purchaseState: 1, acknowledgementState: 1, obfuscatedExternalAccountId: K };
+  kit.google.products["g-unlock-live"] = { productId: "unlock", purchaseState: 0, acknowledgementState: 1, obfuscatedExternalAccountId: K };
+  kit.google.products["g-unlock-ended"] = { productId: "unlock", purchaseState: 1, acknowledgementState: 1, obfuscatedExternalAccountId: K };
   const store = (path, body, headers = {}) => mf.dispatchFetch("https://x/store/v1/" + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
   const sn = (await (await store("signin/nonce", {})).json()).nonce;
   const sTok = await kit.appleIdToken({ aud: "dev.example.app", sub: "store-subject", nonce: sn });

@@ -6,7 +6,7 @@ export type PublishedSet = { v: number; hashes: Record<string, string> };
 export type GuardAnswer = { sessionId: string } | { none: true } | { cannotJudge: true };
 
 export async function guard(set: PublishedSet, headers: Record<string, string | undefined>): Promise<GuardAnswer> {
-  if (!set || set.v !== 1 || typeof set.hashes !== "object") return { cannotJudge: true };
+  if (!set || set.v !== 1 || typeof set.hashes !== "object" || set.hashes === null) return { cannotJudge: true };
   const auth = headers["authorization"] ?? headers["Authorization"];
   if (!auth || !/^bearer /i.test(auth)) return { none: true };
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(auth.slice(7).trim())));

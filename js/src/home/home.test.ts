@@ -17,7 +17,7 @@ const lb = createLoginBilling({
   signIn: { apple: [BUNDLE] }, stores: { apple: kit.appleStore(BUNDLE) },
   products: [{ productId: "monthly", store: "apple", kind: "subscription" }],
   kKey: new Uint8Array(32).fill(7), passKeys: { current: { id: "k1", key: new Uint8Array(32).fill(9) } },
-  storage: new MemoryStorage(now), fetch: kit.fetch, now, limits: { "prove/take": { limit: 1000, windowSeconds: 60 }, "ticket/check": { limit: 1000, windowSeconds: 60 } },
+  storage: new MemoryStorage(now), fetch: kit.fetch, now, limits: { "prove/take": { limit: 1000, windowSeconds: 60 }, "prove/start": { limit: 1000, windowSeconds: 60 }, "ticket/check": { limit: 1000, windowSeconds: 60 } },
 });
 const operator = createHandler(lb, { prefix: "/auth/v1" });
 const opFetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -314,4 +314,44 @@ test("home 1.0.3: a state saved before 0.18.5 whose account session has no pid l
   const list = await home.sessions();
   assert.equal(list.length, 1);
   assert.equal(list[0]!.passId, undefined);
+});
+
+// ---- 1.34 (Airi's audit of 0.19.1): N04 and the home part's notes ----
+test("1.34 N04: a proof in flight while resetOwner saves writes no session for the former owner", async () => {
+  const { p } = await bound();
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  const save = store.save.bind(store);
+  let holdNext = true;
+  store.save = async (s: HomeState) => { if (holdNext) { holdNext = false; await held; } return save(s); };
+  const reset = home.resetOwner();
+  const late = home.prove(await proofInput(p.pass), "peer-a").then(() => "session", (e: unknown) => e instanceof HomeError ? e.code : String(e));
+  await new Promise((r) => setTimeout(r, 50)); // the proof has passed its owner check against the cached state
+  release();
+  await reset;
+  assert.equal(await late, "NOT_OWNER_ACCOUNT");
+  assert.deepEqual((await home.sessions()).length, 0, "no session on the unbound server");
+  assert.equal((await home.status()).bound, false);
+});
+
+test("1.34 note: resetOwner also ends the setup code and the console codes that are out", async () => {
+  const { p } = await bound();
+  const { code: setup } = await home.setupCode();
+  const { code: consoleCode } = await home.consoleIssue();
+  await home.resetOwner();
+  await assert.rejects(home.prove(await proofInput(p.pass, { setupCode: setup }), "peer-a"), code("LOGIN_CODE_INVALID"), "the setup code shown before the reset");
+  await assert.rejects(home.consoleLogin(consoleCode, "peer-a"), code("LOGIN_CODE_INVALID"), "a console code issued before the reset");
+  const { code: fresh } = await home.setupCode();
+  assert.ok((await home.prove(await proofInput(p.pass, { setupCode: fresh }), "peer-a")).token, "a new setup code binds again");
+});
+
+test("1.34 note: the guard answers cannot judge, never none, while the part has no state loaded (before the first call, after a failed save)", async () => {
+  const fresh = createHomePart({ operator: "https://op.example/auth/v1", store: new MemStore(), fetch: opFetch, now });
+  assert.deepEqual(await guard(fresh.publishedSet(), { authorization: "Bearer anything" }), { cannotJudge: true }, "before the first call");
+  const { r } = await bound();
+  assert.ok("sessionId" in (await guard(home.publishedSet(), { authorization: "Bearer " + r.token })));
+  store.failing = true;
+  await assert.rejects(home.addAddress("https://other.example:8443"));
+  assert.deepEqual(await guard(home.publishedSet(), { authorization: "Bearer " + r.token }), { cannotJudge: true }, "after a failed save");
+  assert.deepEqual(await guard({ v: 1, hashes: null } as never, { authorization: "Bearer x" }), { cannotJudge: true }, "a set with no hashes");
 });

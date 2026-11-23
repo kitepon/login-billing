@@ -178,7 +178,7 @@ test("cookie carrier (contract 1.17 N1): no cookie before the check; a failed ch
   const waiting = web.waitForPass();
   await approve(lb, phone.pass, s.qrPayload, enc("approver key"));
   assert.deepEqual(await waiting, enc("approver key"));
-  assert.ok(ok.jar.get("lb_pass")?.startsWith("v1."), "the cookie, after the check");
+  assert.ok(ok.jar.get("__Host-lb_pass")?.startsWith("v1."), "the cookie, after the check");
   const takes = ok.state.sent.filter((l) => l.includes("handoff/take"));
   assert.ok(takes.at(-1)!.includes('"accept":true') && !takes.at(-2)!.includes("accept"), "held answer first, then accept");
 

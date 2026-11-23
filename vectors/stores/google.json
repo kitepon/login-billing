@@ -189,9 +189,19 @@
   "products": [
     {
       "answer": {
-        "purchaseState": 0,
-        "consumptionState": 0,
-        "acknowledgementState": 1,
+        "productLineItem": [
+          {
+            "productId": "unlock",
+            "productOfferDetails": {
+              "quantity": 1,
+              "consumptionState": "CONSUMPTION_STATE_YET_TO_BE_CONSUMED"
+            }
+          }
+        ],
+        "purchaseStateContext": {
+          "purchaseState": "PURCHASED"
+        },
+        "acknowledgementState": "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED",
         "obfuscatedExternalAccountId": "6446561c-79f7-4c65-9ff3-b5ea2dd69a6c"
       },
       "expect": {
@@ -201,9 +211,19 @@
     },
     {
       "answer": {
-        "purchaseState": 1,
-        "consumptionState": 0,
-        "acknowledgementState": 1
+        "productLineItem": [
+          {
+            "productId": "unlock",
+            "productOfferDetails": {
+              "quantity": 1,
+              "consumptionState": "CONSUMPTION_STATE_YET_TO_BE_CONSUMED"
+            }
+          }
+        ],
+        "purchaseStateContext": {
+          "purchaseState": "CANCELLED"
+        },
+        "acknowledgementState": "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED"
       },
       "expect": {
         "alive": false
@@ -211,9 +231,51 @@
     },
     {
       "answer": {
-        "purchaseState": 2,
-        "consumptionState": 0,
-        "acknowledgementState": 0
+        "productLineItem": [
+          {
+            "productId": "unlock",
+            "productOfferDetails": {
+              "quantity": 1,
+              "consumptionState": "CONSUMPTION_STATE_YET_TO_BE_CONSUMED"
+            }
+          }
+        ],
+        "purchaseStateContext": {
+          "purchaseState": "PENDING"
+        },
+        "acknowledgementState": "ACKNOWLEDGEMENT_STATE_PENDING"
+      },
+      "expect": {
+        "alive": false
+      }
+    },
+    {
+      "answer": {
+        "productLineItem": [],
+        "purchaseStateContext": {
+          "purchaseState": "PURCHASED"
+        },
+        "acknowledgementState": "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED"
+      },
+      "expect": {
+        "alive": false
+      }
+    },
+    {
+      "answer": {
+        "productLineItem": [
+          {
+            "productId": "another",
+            "productOfferDetails": {
+              "quantity": 1,
+              "consumptionState": "CONSUMPTION_STATE_YET_TO_BE_CONSUMED"
+            }
+          }
+        ],
+        "purchaseStateContext": {
+          "purchaseState": "PURCHASED"
+        },
+        "acknowledgementState": "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED"
       },
       "expect": {
         "alive": false

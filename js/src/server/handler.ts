@@ -10,7 +10,8 @@ export type HandlerOptions = {
    * Behind your own proxy, give the address it vouches for. No address: no per-caller limit for that request. Never stored as it is.
    */
   caller?: (request: Request) => string | undefined;
-  cookie?: { name?: string; path?: string; secure?: boolean };
+  /** 1.34 (N10): the cookie is always "__Host-" + name (default lb_pass), Path=/, Secure, no Domain; its path is not configurable. */
+  cookie?: { name?: string };
   /** Origins allowed to use the browser cookie (exact match, e.g. "https://app.example"). */
   origins?: string[];
 };
@@ -22,17 +23,15 @@ type Carried = { token: string; carrier: "bearer" | "cookie" };
 
 export function createHandler(lb: LoginBilling, options: HandlerOptions) {
   const prefix = options.prefix.replace(/\/+$/, "");
-  const cookieName = options.cookie?.name ?? "lb_pass";
-  const cookiePath = options.cookie?.path ?? "/";
-  const secure = options.cookie?.secure ?? true;
+  // 1.34 (N10): a sibling host cannot set a __Host- cookie, so a planted same-name cookie is never this one.
+  const cookieName = "__Host-" + (options.cookie?.name ?? "lb_pass");
   const origins = new Set(options.origins ?? []);
   // 1.21: who is calling, for the per-caller limit. Cloudflare sets CF-Connecting-IP itself; elsewhere the product says where the address is.
   const callerOf = options.caller ?? ((request: Request) => request.headers.get("cf-connecting-ip") ?? undefined);
   // handoff/start is limited inside handoffStart (1.22, F1): only the route knows whether it opened a valid pass from the request.
   const LIMITED = new Set(["signin/nonce", "websignin/start", "prove/take", "ticket/check"]);
 
-  const cookie = (value: string, maxAge: number) =>
-    cookieName + "=" + value + "; Path=" + cookiePath + "; Max-Age=" + maxAge + "; HttpOnly" + (secure ? "; Secure" : "") + "; SameSite=Strict";
+  const cookie = (value: string, maxAge: number) => cookieName + "=" + value + "; Path=/; Max-Age=" + maxAge + "; HttpOnly; Secure; SameSite=Strict";
 
   /** Contract 1.9 section 4. Never reads request.url: behind a TLS-terminating proxy it is http://, not the public origin. */
   function originAllowed(request: Request) {
@@ -90,9 +89,23 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
     return json(STATUS[code], { error: code }, headers);
   }
 
+  /** 1.34 (N11): the cap is applied while the body is read, in bytes: a longer body is never held in memory. */
   async function readBody(request: Request): Promise<Record<string, unknown>> {
-    const text = await request.text();
-    if (text.length > MAX_BODY) throw new LoginBillingError("bad_request");
+    if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY) throw new LoginBillingError("bad_request");
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    const reader = request.body?.getReader();
+    for (;;) {
+      const r = await reader?.read();
+      if (!r || r.done) break;
+      size += r.value.length;
+      if (size > MAX_BODY) { await reader!.cancel().catch(() => undefined); throw new LoginBillingError("bad_request"); }
+      chunks.push(r.value);
+    }
+    const bytes = new Uint8Array(size);
+    let at = 0;
+    for (const c of chunks) { bytes.set(c, at); at += c.length; }
+    const text = new TextDecoder().decode(bytes);
     if (!text) return {};
     let value: unknown;
     try { value = JSON.parse(text); } catch { throw new LoginBillingError("bad_request"); }
@@ -129,6 +142,11 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
         return json(200, await lb.signInNonce());
       case "signin": {
         const b = await readBody(request);
+        // 1.34 (N08): the auth-code route calls Google's token endpoint once per request; limited per caller like websignin/start.
+        if (b.authCode !== undefined) {
+          const caller = callerOf(request);
+          if (caller && !(await lb.allow("signin:authcode", caller))) return errorResponse("rate_limited");
+        }
         return json(200, await lb.signIn(b as never));
       }
       case "receipt": {
@@ -193,8 +211,11 @@ export function createHandler(lb: LoginBilling, options: HandlerOptions) {
       r = { page: true };
     }
     if ("location" in r) {
-      headers.set("location", r.location);
-      return new Response(null, { status: 302, headers });
+      // A return that is no valid header value (it was accepted at start) ends in the plain page, never a thrown handler (h04).
+      try {
+        headers.set("location", r.location);
+        return new Response(null, { status: 302, headers });
+      } catch { /* the plain page below */ }
     }
     headers.set("content-type", "text/plain; charset=utf-8");
     return new Response("This sign-in has ended or was already used. Start the sign-in again in the app.", { status: 400, headers });

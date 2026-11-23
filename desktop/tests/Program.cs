@@ -401,6 +401,78 @@ foreach (var provider in new[] { "google", "apple" })
     Check((await Fails(() => new DesktopLoginBilling(offApi, stuck, new FakeTransport(null)).SignOutAsync())).Code == "pass_store_unavailable" && stuck.Read() is not null, "1.31: a record that cannot be removed: pass_store_unavailable, not signed out");
 }
 
+// 12. Contract 1.34: an answer whose final address is not the base origin is refused on a product's transport too (a handler that follows redirects), and nothing is kept.
+{
+    const string baseApi = "https://op.example/auth/v1";
+    HttpResponseMessage Foreign(string json, string pass, string host = "https://evil.example")
+    {
+        var r = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json), RequestMessage = new HttpRequestMessage(HttpMethod.Post, host + "/auth/v1/x") };
+        r.Headers.TryAddWithoutValidation("Login-Billing-Pass", pass);
+        return r;
+    }
+    async Task<string> CodeOf(Func<Task> f) { try { await f(); return "none"; } catch (LoginBillingException e) { return e.Code; } }
+
+    var kept = new MemoryPassStore();
+    kept.Write(new StoredPass("PASS-OLD", "signed", "K-F", "https://op.example:443"));
+    var viaHeader = new DesktopLoginBilling(baseApi, kept, new ByPath(_ => Foreign("{\"kind\":\"signed\",\"k\":\"K-F\",\"passId\":\"P\",\"entitlements\":[]}", "PASS-PLANTED")));
+    Check(await CodeOf(() => viaHeader.CheckAsync()) == "bad_response" && kept.Read()!.Pass == "PASS-OLD", "1.34: a foreign final address with a renewed-pass header: bad_response, the kept pass is not replaced");
+
+    var bare = new MemoryPassStore();
+    var takes = new ByPath(path => path switch
+    {
+        "handoff/start" => Own("{\"slotId\":\"s\",\"takeSecret\":\"t\",\"qrPayload\":\"q\",\"shortCode\":\"c\",\"checkNumber\":\"1\",\"expiresAt\":\"" + DateTimeOffset.UtcNow.AddMinutes(5).ToString("O") + "\"}"),
+        _ => Foreign("{\"status\":\"ready\",\"pass\":\"PASS-PLANTED\"}", ""),
+    });
+    HttpResponseMessage Own(string json) => new(HttpStatusCode.OK) { Content = new StringContent(json) };
+    var viaBody = new DesktopLoginBilling(baseApi, bare, takes);
+    await viaBody.StartLoginAsync("laptop");
+    Check(await CodeOf(() => viaBody.WaitForPassAsync()) == "bad_response" && bare.Read() is null, "1.34: a foreign final address with a pass in the body: bad_response, nothing is written to the store");
+
+    var ownKept = new MemoryPassStore();
+    ownKept.Write(new StoredPass("PASS-OLD", "signed", "K-F", "https://op.example:443"));
+    var own = Own("{\"kind\":\"signed\",\"k\":\"K-F\",\"passId\":\"P\",\"entitlements\":[]}");
+    own.Headers.TryAddWithoutValidation("Login-Billing-Pass", "PASS-RENEWED");
+    await new DesktopLoginBilling(baseApi, ownKept, new FakeTransport(own)).CheckAsync();
+    Check(ownKept.Read()!.Pass == "PASS-RENEWED", "1.34: an answer from the base origin still renews the pass");
+
+    var homeStore = new MemoryHomeStore();
+    var home = new HomeConnection(homeStore, (_, _, _, _) => Task.FromResult("code"), transport: new ByPath(path => path == "login/nonce" ? Own("{\"nonce\":\"n\"}")
+        : Foreign("{\"token\":\"TOKEN-PLANTED\",\"sessionId\":\"sid\",\"state\":\"none\",\"entitlements\":[]}", "", "http://evil.example")));
+    Check(await CodeOf(() => home.ConnectHomeAsync("http://192.0.2.1:4180/home/v1", "desktop")) == "bad_response" && homeStore.Record is null, "1.34: the home connection refuses a foreign final address too and keeps no record");
+}
+
+// 13. Contract 1.34: the loopback listener gives one connection 5 s in all; a peer that sends a byte now and then cannot hold the wait.
+{
+    using var ret = new LoopbackReturn();
+    var u = new Uri(ret.Address);
+    var waiting = ret.AwaitAsync(TimeSpan.FromSeconds(9), CancellationToken.None);
+    using var drip = new System.Net.Sockets.TcpClient();
+    await drip.ConnectAsync(IPAddress.Loopback, u.Port);
+    var dripping = Task.Run(async () =>
+    {
+        try { for (var i = 0; i < 7; i++) { await drip.GetStream().WriteAsync(new byte[] { (byte)'G' }); await Task.Delay(1000); } } catch (Exception) { }
+    });
+    await Task.Delay(500);
+    using var hit = new System.Net.Sockets.TcpClient();
+    await hit.ConnectAsync(IPAddress.Loopback, u.Port);
+    await hit.GetStream().WriteAsync(Encoding.ASCII.GetBytes("GET " + u.AbsolutePath + "?result=R-13 HTTP/1.1\r\nHost: " + u.Authority + "\r\n\r\n"));
+    var clock = System.Diagnostics.Stopwatch.StartNew();
+    Check((await waiting)?.GetValueOrDefault("result") == "R-13" && clock.Elapsed < TimeSpan.FromSeconds(8), "1.34: a connection that drips a byte a second is dropped after 5 s in all; the real return after it is taken");
+    await dripping;
+}
+
+// 14. Contract 1.34: a reason with a trailing line feed is not exposed (the pattern ends at the end of the text).
+{
+    var d = new DesktopLoginBilling(api, new MemoryPassStore());
+    var e = await Fails(() => d.SignInWebAsync("google", async url =>
+    {
+        var callback = await plain.GetStringAsync(root + "/test/provider?url=" + Uri.EscapeDataString(url.AbsoluteUri) + "&sub=person-a");
+        var r = await plain.GetAsync(Regex.Replace(callback, "code=[^&]+", "code=not-a-code"));
+        await plain.GetAsync(Regex.Replace(r.Headers.Location!.ToString(), "reason=[^&]+", m => m.Value + "%0A"));
+    }));
+    Check(e.Code == "signin_failed" && e.Detail is null, "1.34: a reason with a trailing line feed is not exposed as Detail: " + e.Detail);
+}
+
 Console.WriteLine("desktop checks: all passed");
 return 0;
 
@@ -452,7 +524,22 @@ sealed class MemoryHomeStore : IHomeStore
 sealed class FakeTransport(HttpResponseMessage? answer) : HttpMessageHandler
 {
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-        answer is null ? throw new HttpRequestException("connection refused") : Task.FromResult(answer);
+        answer is null ? throw new HttpRequestException("connection refused") : Task.FromResult(Final(answer, request));
+
+    // A real handler sets the final request on its answer, and 1.34 refuses an answer without it.
+    private static HttpResponseMessage Final(HttpResponseMessage answer, HttpRequestMessage request) { answer.RequestMessage = request; return answer; }
+}
+
+// Answers by the wire path (the part after the base); an answer with no RequestMessage is taken as the request's own.
+sealed class ByPath(Func<string, HttpResponseMessage> answer) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var path = request.RequestUri!.AbsolutePath;
+        var r = answer(path[(path.IndexOf("/v1/", StringComparison.Ordinal) + 4)..]);
+        r.RequestMessage ??= request;
+        return Task.FromResult(r);
+    }
 }
 
 // Passes every request on to the real server and remembers the paths.
@@ -474,7 +561,7 @@ sealed class SignOutAnswer(int status) : DelegatingHandler(new SocketsHttpHandle
         if (!request.RequestUri!.AbsolutePath.EndsWith("/signout")) return await base.SendAsync(request, cancellationToken);
         if (Meanwhile is { } m) { Meanwhile = null; await m(); }
         if (status == 0) throw new HttpRequestException("connection refused");
-        return new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent("{\"error\":\"internal\"}") };
+        return new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent("{\"error\":\"internal\"}"), RequestMessage = request };
     }
 }
 

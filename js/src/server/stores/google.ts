@@ -17,13 +17,17 @@ export type PlaySubscription = {
   lineItems?: { productId?: string; expiryTime?: string }[];
   externalAccountIdentifiers?: { obfuscatedExternalAccountId?: string };
 };
+/**
+ * 1.34 (N03): purchases.productsv2 (ProductPurchaseV2). Each line item states its product ("The purchased product ID"), which the v1
+ * answer may leave out; the product of a purchase is the one stated here, never the one the device names.
+ */
+export type PlayLine = { productId?: string; productOfferDetails?: { quantity?: number; consumptionState?: string } };
 export type PlayProduct = {
-  purchaseState?: number;
-  consumptionState?: number;
-  acknowledgementState?: number;
+  productLineItem?: PlayLine[];
+  purchaseStateContext?: { purchaseState?: string };
+  acknowledgementState?: string;
   obfuscatedExternalAccountId?: string;
   orderId?: string;
-  quantity?: number;
 };
 
 const ALIVE = new Set(["SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_IN_GRACE_PERIOD"]);
@@ -71,8 +75,8 @@ export class GoogleStore implements StoreClient {
     return (await this.call("GET", "purchases/subscriptionsv2/tokens/" + encodeURIComponent(token))) as PlaySubscription | undefined;
   }
 
-  async product(productId: string, token: string): Promise<PlayProduct | undefined> {
-    return (await this.call("GET", "purchases/products/" + encodeURIComponent(productId) + "/tokens/" + encodeURIComponent(token))) as PlayProduct | undefined;
+  async product(token: string): Promise<PlayProduct | undefined> {
+    return (await this.call("GET", "purchases/productsv2/tokens/" + encodeURIComponent(token))) as PlayProduct | undefined;
   }
 
   async acknowledge(kind: "subscription" | "one_time", productId: string, token: string): Promise<void> {
@@ -99,15 +103,17 @@ export class GoogleStore implements StoreClient {
     return { alive, productId, ...(expiresAt ? { expiresAt } : {}), ...(ended ? { ended: true as const } : {}), ...(m ? { mark: m.toLowerCase() } : {}) };
   }
 
+  /** The answer for [productId] as a line the store states; no such line: not alive. CANCELLED is over; PENDING is not. */
   static productAnswer(productId: string, p: PlayProduct | undefined): Answer {
-    if (!p) return { alive: false, productId };
+    const line = p?.productLineItem?.some((l) => l.productId === productId);
+    if (!p || !line) return { alive: false, productId };
+    const state = p.purchaseStateContext?.purchaseState;
     const m = p.obfuscatedExternalAccountId;
-    // purchaseState 1: canceled (refunded or voided). 2 (pending) is not over.
-    return { alive: p.purchaseState === 0, productId, ...(p.purchaseState === 1 ? { ended: true as const } : {}), ...(m ? { mark: m.toLowerCase() } : {}) };
+    return { alive: state === "PURCHASED", productId, ...(state === "CANCELLED" ? { ended: true as const } : {}), ...(m ? { mark: m.toLowerCase() } : {}) };
   }
 
   async ask(ref: Ref): Promise<Answer> {
     if (ref.kind === "subscription") return GoogleStore.subscriptionAnswer(ref.productId, await this.subscription(ref.id), this.now());
-    return GoogleStore.productAnswer(ref.productId, await this.product(ref.productId, ref.id));
+    return GoogleStore.productAnswer(ref.productId, await this.product(ref.id));
   }
 }
