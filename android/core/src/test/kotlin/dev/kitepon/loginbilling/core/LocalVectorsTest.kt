@@ -12,6 +12,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -55,6 +56,19 @@ class LocalVectorsTest {
             val p = verifyAppleTransaction(c["jws"]!!.jsonPrimitive.content, rules(c === sandboxOn), now)
             listOf(p.productId, p.until?.toEpochMilli()?.toString() ?: "none", p.original).joinToString("|")
         }, listOf("productId", "until", "original"), listOf(sandboxOn))
+    }
+
+    // 1.37 as ruled: the shipped Apple Root CA - G3 is the default; Apple's REAL chain (from Apple's own library tests) passes with no roots given.
+    @Test fun theRealAppleChainPassesUnderTheDefaultRoots() {
+        val r = cases["apple"]!!.jsonObject["realChain"]!!.jsonObject
+        val x5c = r["x5c"]!!.jsonArray.map { java.util.Base64.getDecoder().decode(it.jsonPrimitive.content) }
+        val at = Instant.ofEpochMilli(r["at"]!!.jsonPrimitive.long)
+        assertEquals(3, verifyAppleChain(x5c, at = at).size)
+        assertEquals(3, verifyAppleChain(x5c, AppleRules(listOf("x"), listOf("y")).roots, at).size)
+        val before = Instant.ofEpochMilli(r["expect"]!!.jsonObject["beforeTheLeaf"]!!.jsonObject["at"]!!.jsonPrimitive.long)
+        assertEquals("proof_invalid", assertThrows(LoginBillingException::class.java) { verifyAppleChain(x5c, at = before) }.code)
+        val testRoot = cases["apple"]!!.jsonObject["testRoot"]!!.jsonPrimitive.content
+        assertEquals("proof_invalid", assertThrows(LoginBillingException::class.java) { verifyAppleChain(x5c, listOf(testRoot), at) }.code)
     }
 
     @Test fun playPurchases() {

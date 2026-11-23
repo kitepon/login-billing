@@ -87,7 +87,8 @@ class LocalForm(
     private val openMs: Int = 5_000,
     private val connector: LocalConnector = LocalConnector(),
 ) {
-    private class Open(val id: String, val helloHadToken: Boolean, val listener: LocalListener) { @Volatile var paid: LocalPaid? = null }
+    /** [sub]: the subject of this request's own Google token (null for an Apple request): the phone's pt must be the same account. */
+    private class Open(val id: String, val helloHadToken: Boolean, val sub: String?, val listener: LocalListener) { @Volatile var paid: LocalPaid? = null }
 
     @Volatile private var current: Open? = null
     private val json = Json { ignoreUnknownKeys = true }
@@ -113,25 +114,24 @@ class LocalForm(
     }
 
     /**
-     * Listens on this device's private addresses and returns the request to show. [provider] "google" needs signInLocal first and makes a fresh
-     * Google token for this request (its subject must be the kept one: other_account); "apple" sends no token, the iPhone's reply carries its own.
+     * Listens on this device's private addresses and returns the request to show. [provider] "google" makes a fresh Google token for this request
+     * (a sign-in, also with nothing kept: the token must be made for this request; 1.37 as ruled on Anis's reading); a subject other than the kept one
+     * replaces it when the reply is accepted. "apple" sends no token, the iPhone's reply carries its own.
      * No private address: unreachable_same_wifi, before any sign-in sheet.
      */
     suspend fun makeRequest(provider: String): LocalRequest {
         if (provider != "google" && provider != "apple") throw LoginBillingException("bad_request")
-        val own = kept()
-        if (provider == "google" && own?.str("p") != "google") throw LoginBillingException("signin_required")
         val id = Binding.b64u(randomBytes(16))
         val key = randomBytes(16)
         val listener = LocalListener.open(id, key, addresses, clock, lifetime, pollMs, openMs)
         try {
+            var sub: String? = null
             val token = if (provider == "google") {
                 val t = (tokens ?: throw LoginBillingException("signin_failed")).token(localNonce("lbl2", id))
-                val claims = withContext(Dispatchers.IO) { verifyIdentityToken(t, "google", jwks.keys("google"), config.audiences, localNonce("lbl2", id), clock.instant()) }
-                if (claims.sub != own?.str("sub")) throw LoginBillingException("other_account")
+                sub = withContext(Dispatchers.IO) { verifyIdentityToken(t, "google", jwks.keys("google"), config.audiences, localNonce("lbl2", id), clock.instant()) }.sub
                 t
             } else null
-            val open = Open(id, token != null, listener)
+            val open = Open(id, token != null, sub, listener)
             current?.listener?.close()
             current = open
             listener.serve(buildJsonObject { put("v", 1); token?.let { put("t", it) } }.toString()) { accept(it) }
@@ -155,14 +155,14 @@ class LocalForm(
         val s = r.str("s")
         if (s == "none") throw LoginBillingException("not_paid")
         if (s != "apple" && s != "google") throw LoginBillingException("request_invalid")
-        val old = kept()
         // The token follows the hello: with t, pt of this device's own provider and subject; without, the iPhone's at, kept as this device's sign-in.
         val claims: IdentityClaims
         val provider: String
         if (open.helloHadToken) {
             provider = "google"
             claims = verifyIdentityToken(r.str("pt") ?: throw LoginBillingException("request_invalid"), provider, jwks.keys(provider), config.audiences, localNonce("lbp2", open.id), now)
-            if (old?.str("p") != provider || old.str("sub") != claims.sub) throw LoginBillingException("other_account")
+            // The same account as this request's own token; the kept sign-in is replaced by it below (1.37 as ruled).
+            if (claims.sub != open.sub) throw LoginBillingException("other_account")
         } else {
             provider = "apple"
             claims = verifyIdentityToken(r.str("at") ?: throw LoginBillingException("request_invalid"), provider, jwks.keys(provider), config.audiences, localNonce("lbp2", open.id), now)

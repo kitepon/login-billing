@@ -113,17 +113,7 @@ fun verifyAppleTransaction(jws: String, rules: AppleRules, now: Instant): StoreP
         val chain = header["x5c"]!!.jsonArray.map { Base64.getDecoder().decode(it.jsonPrimitive.content) }
         if (chain.size != 3) throw LoginBillingException("proof_invalid")
         val body = localJson.parseToJsonElement(String(b64uBytes(parts[1]), Charsets.UTF_8)).jsonObject
-        val factory = CertificateFactory.getInstance("X.509")
-        val certs = chain.map { factory.generateCertificate(it.inputStream()) as X509Certificate }
-        val anchors = rules.roots.map { factory.generateCertificate(it.byteInputStream()) as X509Certificate }
-        // The chain's own root must be a configured one; the path itself is then checked against that anchor.
-        if (anchors.none { it.encoded.contentEquals(chain[2]) }) throw LoginBillingException("proof_invalid")
-        if (certs[0].getExtensionValue(APPLE_LEAF_OID) == null || certs[1].getExtensionValue(APPLE_INTERMEDIATE_OID) == null) throw LoginBillingException("proof_invalid")
-        val params = PKIXParameters(anchors.map { TrustAnchor(it, null) }.toSet()).apply {
-            isRevocationEnabled = false
-            date = Date(body.num("signedDate") ?: throw LoginBillingException("proof_invalid"))
-        }
-        CertPathValidator.getInstance("PKIX").validate(factory.generateCertPath(certs.take(2)), params)
+        val certs = verifyAppleChain(chain, rules.roots, Instant.ofEpochMilli(body.num("signedDate") ?: throw LoginBillingException("proof_invalid")))
         val verifier = Signature.getInstance("SHA256withECDSA").apply { initVerify(certs[0].publicKey); update("${parts[0]}.${parts[1]}".toByteArray(Charsets.US_ASCII)) }
         if (!verifier.verify(derOfRawEc(b64uBytes(parts[2])))) throw LoginBillingException("proof_invalid")
         body
@@ -140,6 +130,25 @@ fun verifyAppleTransaction(jws: String, rules: AppleRules, now: Instant): StoreP
         else -> throw LoginBillingException("proof_invalid")
     }
     return StoreProof(productId, until, payload.str("originalTransactionId") ?: throw LoginBillingException("proof_invalid"))
+}
+
+/**
+ * The x5c chain (leaf, intermediate, root; DER) at [at]: its root is one of [roots] (by default the shipped Apple Root CA - G3), the path checks
+ * under that anchor with no revocation call, and the leaf and intermediate carry Apple's OIDs. Answers the parsed certificates; else proof_invalid.
+ */
+internal fun verifyAppleChain(chain: List<ByteArray>, roots: List<String> = listOf(APPLE_ROOT_CA_G3_PEM), at: Instant): List<X509Certificate> {
+    if (chain.size != 3) throw LoginBillingException("proof_invalid")
+    return orInvalid("proof_invalid") {
+        val factory = CertificateFactory.getInstance("X.509")
+        val certs = chain.map { factory.generateCertificate(it.inputStream()) as X509Certificate }
+        val anchors = roots.map { factory.generateCertificate(it.byteInputStream()) as X509Certificate }
+        // The chain's own root must be a configured one; the path itself is then checked against that anchor.
+        if (anchors.none { it.encoded.contentEquals(chain[2]) }) throw LoginBillingException("proof_invalid")
+        if (certs[0].getExtensionValue(APPLE_LEAF_OID) == null || certs[1].getExtensionValue(APPLE_INTERMEDIATE_OID) == null) throw LoginBillingException("proof_invalid")
+        val params = PKIXParameters(anchors.map { TrustAnchor(it, null) }.toSet()).apply { isRevocationEnabled = false; date = Date.from(at) }
+        CertPathValidator.getInstance("PKIX").validate(factory.generateCertPath(certs.take(2)), params)
+        certs
+    }
 }
 
 /** Play's `Purchase.getOriginalJson()` and `getSignature()`: SHA1withRSA over the JSON's UTF-8 bytes under the app's key. */

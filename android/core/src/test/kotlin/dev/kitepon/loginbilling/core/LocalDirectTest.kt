@@ -318,7 +318,12 @@ class LocalDirectTest {
         f.signOutLocal()
         assertNull(store.get())
         assertNull(f.paidUntil())
-        assertEquals("signin_required", failure { f.makeRequest("google") }.code)
+        // 1.37 as ruled on Anis's reading: with nothing kept, a Google request signs in itself (its token is made for this request).
+        val again = f.makeRequest("google")
+        val id2 = parseQr(again.qr, { true }).id
+        f.accept(reply(id2, "google", "data" to playOk.p("data"), "sig" to playOk.p("sig"), "pt" to google("subject-A", localNonce("lbp2", id2))))
+        assertTrue(store.get()!!.contains("subject-A"))
+        again.close()
         req.close()
     }
 }
