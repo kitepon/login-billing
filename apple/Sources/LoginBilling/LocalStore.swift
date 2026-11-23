@@ -7,7 +7,7 @@ public struct OwnPurchase: Sendable, Equatable {
     public let jws: String
 }
 
-/// What purchaseLocal answers. A purchase is handed back with its signed transaction; nothing reaches any server (contract 1.35 section 10).
+/// What purchaseLocal answers. A purchase is handed back with its signed transaction; nothing reaches any server (contract 1.36 section 10).
 public enum LocalPurchaseResult: Sendable, Equatable { case purchased(OwnPurchase), cancelled, pending }
 
 /// The local form's store calls: no account, so no appAccountToken, and this part finishes every verified transaction itself (nobody else will).

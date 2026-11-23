@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import LoginBilling
 
-/// The shared vectors of the local form (contract 1.35 section 10; vectors/local/cases.json): every case, at the case file's own `now`.
+/// The shared vectors of the local form (contract 1.36 section 10; vectors/local/cases.json): every case, at the case file's own `now`.
 struct Expect: Decodable, Sendable {
     let ok: Bool?
     let error: String?
@@ -13,6 +13,26 @@ struct Expect: Decodable, Sendable {
     let token: String?
     let sub: String?
     let iat: Double?
+    let plain: String?
+    let id: String?
+    let addresses: [String]?
+    let port: Int?
+    let hash: String?
+}
+
+struct FrameCase: Sendable, CustomTestStringConvertible {
+    let name: String
+    let dir: String
+    let frame: String
+    let expect: Expect
+    var testDescription: String { name }
+}
+
+struct QRCase: Sendable, CustomTestStringConvertible {
+    let name: String
+    let qr: String
+    let expect: Expect
+    var testDescription: String { name }
 }
 
 struct LocalCase: Sendable, CustomTestStringConvertible {
@@ -58,6 +78,14 @@ enum LocalVectors {
         return PlayRules(packageName: c["packageName"] as! String, products: c["products"] as! [String], publicKey: c["publicKey"] as! String)
     }
 
+    static var frameCases: [FrameCase] {
+        (section("frames")["cases"] as! [[String: Any]]).map { FrameCase(name: $0["name"] as! String, dir: $0["dir"] as! String, frame: $0["frame"] as! String, expect: try! frameExpect($0["expect"]!)) }
+    }
+    static var qrCases: [QRCase] {
+        (section("qr")["cases"] as! [[String: Any]]).map { QRCase(name: $0["name"] as! String, qr: $0["qr"] as! String, expect: try! frameExpect($0["expect"]!)) }
+    }
+    static func frameExpect(_ o: Any) throws -> Expect { try JSONDecoder().decode(Expect.self, from: JSONSerialization.data(withJSONObject: o)) }
+
     static func ms(_ d: Date?) -> Double? { d.map { ($0.timeIntervalSince1970 * 1000).rounded() } }
 }
 
@@ -99,7 +127,7 @@ enum LocalVectors {
         let jwks = try JSONSerialization.data(withJSONObject: t["jwks"]!)
         let audiences = (t["config"] as! [String: Any])["audiences"] as! [String]
         let parts = c.b.split(separator: ":").map(String.init)
-        let nonce = localNonce(prefix: parts[0] == "request" ? "lbl1" : "lbr1", id: t["requestId"] as! String, serverOrigin: t["server"] as! String)
+        let nonce = localNonce(prefix: parts[0] == "request" ? "lbl2" : "lbp2", id: t["requestId"] as! String)
         if let code = c.expect.error {
             #expect(throws: LoginBillingError(code: code)) { try verifyIdentityToken(c.a, provider: parts[1], jwks: jwks, audiences: audiences, expectedNonce: nonce, now: now) }
         } else {
@@ -111,9 +139,54 @@ enum LocalVectors {
 
     @Test func nonces() {
         let t = LocalVectors.section("tokens")
-        let id = t["requestId"] as! String, server = t["server"] as! String
-        #expect(localNonce(prefix: "lbl1", id: id, serverOrigin: server) == t["requestNonce"] as? String)
-        #expect(localNonce(prefix: "lbr1", id: id, serverOrigin: server) == t["replyNonce"] as? String)
+        let id = t["requestId"] as! String
+        #expect(localNonce(prefix: "lbl2", id: id) == t["requestNonce"] as? String)
+        #expect(localNonce(prefix: "lbp2", id: id) == t["replyNonce"] as? String)
+    }
+
+    /// Every frame of the vectors opens, or is refused, as the case says.
+    @Test(arguments: LocalVectors.frameCases) func frame(_ c: FrameCase) throws {
+        let f = LocalVectors.section("frames")
+        let key = Binding.fromB64u(f["key"] as! String)!, id = f["requestId"] as! String
+        let frame = Data(base64Encoded: c.frame)!
+        if let code = c.expect.error {
+            #expect(throws: LoginBillingError(code: code)) { try LocalSeal.open(frame: frame, key: key, id: id, direction: c.dir) }
+        } else {
+            #expect(String(decoding: try LocalSeal.open(frame: frame, key: key, id: id, direction: c.dir), as: UTF8.self) == c.expect.plain)
+        }
+    }
+
+    /// What this part seals, this part opens, and a frame never exceeds 16 KiB.
+    @Test func sealRoundTrip() throws {
+        let key = Data(repeating: 3, count: 16)
+        let frame = try LocalSeal.seal(Data("{\"v\":1}".utf8), key: key, id: "id", direction: "hello")
+        #expect(try LocalSeal.open(frame: frame, key: key, id: "id", direction: "hello") == Data("{\"v\":1}".utf8))
+        #expect(throws: LoginBillingError(code: "frame_too_long")) { try LocalSeal.seal(Data(count: LocalSeal.maxFrame), key: key, id: "id", direction: "reply") }
+    }
+
+    @Test(arguments: LocalVectors.qrCases) func qr(_ c: QRCase) throws {
+        if let code = c.expect.error {
+            #expect(throws: LoginBillingError(code: code)) { try LocalQR.parse(c.qr) }
+        } else {
+            let q = try LocalQR.parse(c.qr)
+            #expect(q.id == c.expect.id)
+            #expect(q.addresses == c.expect.addresses)
+            #expect(Int(q.port) == c.expect.port)
+            #expect(q.hash == c.expect.hash)
+            #expect(try LocalQR.parse(q.encoded()) == q)
+        }
+    }
+
+    @Test(arguments: [("10.0.0.5", true), ("10.255.255.255", true), ("172.16.0.1", true), ("172.31.255.1", true), ("192.168.1.20", true), ("fd12:3456:789a::5", true), ("fc00::1", true),
+                      ("172.15.0.1", false), ("172.32.0.1", false), ("192.169.0.1", false), ("11.0.0.1", false), ("8.8.8.8", false), ("100.64.0.1", false), ("169.254.1.1", false),
+                      ("127.0.0.1", false), ("0.0.0.0", false), ("::1", false), ("fe80::1", false), ("2001:4860:4860::8888", false), ("::ffff:10.0.0.1", false), ("example.test", false), ("", false)])
+    func privateRule(_ c: (String, Bool)) { #expect(LocalAddress.isPrivate(c.0) == c.1) }
+
+    /// This machine's own list never yields a public, shared, link-local or loopback address, and never more than four.
+    @Test func currentAddresses() {
+        let list = LocalAddress.current()
+        #expect(list.count <= 4)
+        #expect(list.allSatisfy { LocalAddress.isPrivate($0) })
     }
 
     @Test func embeddedAppleRoot() {

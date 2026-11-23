@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import Security
 
-// The local form's checks (contract 1.35 section 10; docs/local-form.md): pure, no network. A store's own signed proof and a provider's identity
+// The local form's checks (contract 1.36 section 10; docs/local-form.md): pure, no network. A store's own signed proof and a provider's identity
 // token are checked here; nothing of a token, a proof or a subject goes into an error or a log.
 
 /// What a store's signed proof says once it is genuine and alive. original: Apple's originalTransactionId, Play's purchaseToken.
@@ -78,7 +78,9 @@ public func verifyAppleTransaction(_ jws: String, rules: AppleRules, now: Date) 
     let until = (body["expiresDate"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
     if let until, until <= now { throw LoginBillingError(code: "ended") }
     let environment = body["environment"] as? String
-    guard environment == "Production" || (rules.sandbox && environment == "Sandbox") else { throw LoginBillingError(code: "sandbox_refused") }
+    // 1.36: only Production and Sandbox exist; any other environment is no proof (the other parts answer the same).
+    guard environment == "Production" || environment == "Sandbox" else { throw bad }
+    guard environment == "Production" || rules.sandbox else { throw LoginBillingError(code: "sandbox_refused") }
     return StoreProof(productId: productId, until: until, original: original)
 }
 
@@ -116,14 +118,13 @@ public func verifyIdentityToken(_ token: String, provider: String, jwks: Data, a
     let aud = claims["aud"] as? String ?? ""
     guard (claims["aud"] as? [String] ?? [aud]).contains(where: audiences.contains) else { throw bad }
     if now >= Date(timeIntervalSince1970: exp) { throw LoginBillingError(code: "request_expired") }
-    guard claims["nonce"] as? String == expectedNonce else { throw LoginBillingError(code: "other_server") }
+    guard claims["nonce"] as? String == expectedNonce else { throw LoginBillingError(code: "other_request") }
     return (sub, Date(timeIntervalSince1970: iat))
 }
 
-/// base64url(SHA-256(prefix|id|serverOrigin)); prefix lbl1 for a request's token, lbr1 for a phone's token in a Google reply.
-/// serverOrigin is scheme://host[:port], host lowercase, default port dropped: the caller's to make.
-public func localNonce(prefix: String, id: String, serverOrigin: String) -> String {
-    Binding.b64u(Data(SHA256.hash(data: Data("\(prefix)|\(id)|\(serverOrigin)".utf8))))
+/// base64url(SHA-256(prefix|id)); prefix lbl2 for the wanting device's own token, lbp2 for the phone's token in a reply (1.36: bound to the request id only).
+public func localNonce(prefix: String, id: String) -> String {
+    Binding.b64u(Data(SHA256.hash(data: Data("\(prefix)|\(id)".utf8))))
 }
 
 // MARK: DER
