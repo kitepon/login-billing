@@ -86,27 +86,15 @@ public static class LocalProofs
         catch (Exception e) when (IsBadInput(e)) { throw new LoginBillingException("request_invalid"); }
     }
 
-    // Malformed input surfaces as one of these from base64, JSON, the node accessors and the crypto classes.
-    internal static bool IsBadInput(Exception e) => e is FormatException or JsonException or InvalidOperationException or InvalidCastException or ArgumentException or CryptographicException;
+    // Malformed input surfaces as one of these from base64, JSON, the node accessors and the crypto classes; 1.38: NullReferenceException is a claim or part that is missing or null.
+    internal static bool IsBadInput(Exception e) => e is FormatException or JsonException or InvalidOperationException or InvalidCastException or ArgumentException or CryptographicException or NullReferenceException;
 
     private static AppleTransaction Apple(string jws, AppleRules rules, DateTimeOffset now)
     {
         var (head, payload, signed, sig) = Split(jws);
         if (head["alg"]?.GetValue<string>() != "ES256" || head["x5c"] is not JsonArray { Count: 3 } x5c) throw Invalid();
-        var certs = x5c.Select(c => X509CertificateLoader.LoadCertificate(Convert.FromBase64String(c!.GetValue<string>()))).ToArray();
-        var signedDate = payload["signedDate"]!.GetValue<long>();
-        using var chain = new X509Chain();
-        var policy = chain.ChainPolicy;
-        policy.TrustMode = X509ChainTrustMode.CustomRootTrust;
-        policy.CustomTrustStore.AddRange(rules.Roots ?? Root());
-        policy.ExtraStore.Add(certs[1]);
-        policy.VerificationTime = DateTimeOffset.FromUnixTimeMilliseconds(signedDate).UtcDateTime;
-        policy.RevocationMode = X509RevocationMode.NoCheck;
-        policy.DisableCertificateDownloads = true;
-        // Exactly the certificates the proof carries: a different intermediate or root found by the platform is a refusal.
-        if (!chain.Build(certs[0]) || chain.ChainElements.Count != 3 || !certs.Select((c, i) => c.RawData.AsSpan().SequenceEqual(chain.ChainElements[i].Certificate.RawData)).All(x => x)) throw Invalid();
-        if (certs[0].Extensions[AppleLeafOid] is null || certs[1].Extensions[AppleIntermediateOid] is null) throw Invalid();
-        using var key = certs[0].GetECDsaPublicKey() ?? throw Invalid();
+        var leaf = VerifyAppleChain(x5c.Select(c => Convert.FromBase64String(c!.GetValue<string>())).ToArray(), rules.Roots, DateTimeOffset.FromUnixTimeMilliseconds(payload["signedDate"]!.GetValue<long>()));
+        using var key = leaf.GetECDsaPublicKey() ?? throw Invalid();
         if (!key.VerifyData(Encoding.ASCII.GetBytes(signed), sig, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation)) throw Invalid();
 
         if (!rules.BundleIds.Contains(payload["bundleId"]!.GetValue<string>())) throw new LoginBillingException("not_this_app");
@@ -118,6 +106,28 @@ public static class LocalProofs
         var env = payload["environment"]!.GetValue<string>();
         if (env == "Sandbox" ? !rules.Sandbox : env != "Production") throw new LoginBillingException(env == "Sandbox" ? "sandbox_refused" : "proof_invalid");
         return new AppleTransaction(product, until, payload["originalTransactionId"]!.GetValue<string>());
+    }
+
+    /// <summary>
+    /// 1.38: the chain alone. <paramref name="x5c"/> (leaf, intermediate, root; DER) must build to <paramref name="roots"/> (null: the shipped Apple Root CA - G3) at <paramref name="at"/>
+    /// through exactly these certificates, and carry Apple's leaf and intermediate marks. Returns the leaf; proof_invalid otherwise.
+    /// </summary>
+    internal static X509Certificate2 VerifyAppleChain(IReadOnlyList<byte[]> x5c, X509Certificate2Collection? roots, DateTimeOffset at)
+    {
+        if (x5c.Count != 3) throw Invalid();
+        var certs = x5c.Select(d => X509CertificateLoader.LoadCertificate(d)).ToArray();
+        using var chain = new X509Chain();
+        var policy = chain.ChainPolicy;
+        policy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+        policy.CustomTrustStore.AddRange(roots ?? Root());
+        policy.ExtraStore.Add(certs[1]);
+        policy.VerificationTime = at.UtcDateTime;
+        policy.RevocationMode = X509RevocationMode.NoCheck;
+        policy.DisableCertificateDownloads = true;
+        // Exactly the certificates the proof carries: a different intermediate or root found by the platform is a refusal.
+        if (!chain.Build(certs[0]) || chain.ChainElements.Count != 3 || !certs.Select((c, i) => c.RawData.AsSpan().SequenceEqual(chain.ChainElements[i].Certificate.RawData)).All(x => x)) throw Invalid();
+        if (certs[0].Extensions[AppleLeafOid] is null || certs[1].Extensions[AppleIntermediateOid] is null) throw Invalid();
+        return certs[0];
     }
 
     private static PlayPurchase Play(string data, string signature, PlayRules rules)
