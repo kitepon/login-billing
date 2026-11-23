@@ -18,25 +18,26 @@ final class AppleSignIn: NSObject, ASAuthorizationControllerDelegate, ASAuthoriz
     private init(anchor: @escaping @MainActor () -> ASPresentationAnchor) { self.anchor = anchor }
 
     /// Apple puts the SHA-256 hex of the server's nonce into the id token; the server checks that.
-    static func makeRequest(nonce: String) -> ASAuthorizationAppleIDRequest {
+    /// hashed false (1.36, the local form): the nonce goes into the token as given, so a device that checks it needs only the request id.
+    static func makeRequest(nonce: String, hashed: Bool = true) -> ASAuthorizationAppleIDRequest {
         let request = ASAuthorizationAppleIDProvider().createRequest()
         request.requestedScopes = []
-        request.nonce = AppleNonce.sha256Hex(nonce)
+        request.nonce = hashed ? AppleNonce.sha256Hex(nonce) : nonce
         return request
     }
 
     /// Returns the id token for a nonce the server issued.
-    static func authorize(anchor: @escaping @MainActor () -> ASPresentationAnchor, nonce: String) async throws -> String {
-        try await AppleSignIn(anchor: anchor).run(nonce: nonce)
+    static func authorize(anchor: @escaping @MainActor () -> ASPresentationAnchor, nonce: String, hashed: Bool = true) async throws -> String {
+        try await AppleSignIn(anchor: anchor).run(nonce: nonce, hashed: hashed)
     }
 
-    private func run(nonce: String) async throws -> String {
+    private func run(nonce: String, hashed: Bool) async throws -> String {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 self.continuation = continuation
                 // A cancel that came before this point found no continuation to end: end here, before the sheet shows.
                 if Task.isCancelled { return finish(.failure(LoginBillingError(code: "signin_cancelled"))) }
-                let controller = ASAuthorizationController(authorizationRequests: [Self.makeRequest(nonce: nonce)])
+                let controller = ASAuthorizationController(authorizationRequests: [Self.makeRequest(nonce: nonce, hashed: hashed)])
                 controller.delegate = self
                 controller.presentationContextProvider = self
                 self.controller = controller

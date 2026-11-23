@@ -1,0 +1,286 @@
+import AuthenticationServices
+import CryptoKit
+import Foundation
+
+// The local form (contract 1.36 section 10; docs/local-form.md): exactly two devices, no server. The wanting device (an iPad or a Mac here) listens on its
+// private local addresses and shows a QR; the authenticating iPhone connects directly and sends one AES-128-GCM sealed reply.
+// Product duty, not done here: NSLocalNetworkUsageDescription in the app's Info.plist (and, on a sandboxed Mac, the network server and client entitlements).
+
+/// What the product configures for this form.
+public struct LocalRules: Sendable {
+    public var apple: AppleRules
+    /// Nil when no Android phone may answer.
+    public var play: PlayRules?
+    /// Google client ids and Apple bundle ids a token's audience may be.
+    public var audiences: [String]
+    /// This product's iOS client id at Google (its reversed form is the redirect); nil when the product does not use Google.
+    public var googleClientId: String?
+    /// How long a Play reply counts, from the phone's token (31 when none is given).
+    public var playDays: Int
+    public init(apple: AppleRules, play: PlayRules? = nil, audiences: [String], googleClientId: String? = nil, playDays: Int = 31) {
+        self.apple = apple; self.play = play; self.audiences = audiences; self.googleClientId = googleClientId; self.playDays = playDays
+    }
+}
+
+/// What an accepted reply says: the product, until when (nil for a one-time purchase) and which store.
+public struct LocalPaid: Sendable, Equatable {
+    public let productId: String
+    public let until: Date?
+    public let store: String
+}
+
+/// What answer did on the phone.
+public enum LocalAnswer: Sendable, Equatable { case sent, noPurchase, declined }
+
+/// Everything outside the process, so tests can stand in for the sheets, the store, the clock and the address list.
+struct LocalSeams: Sendable {
+    var jwks: @Sendable (String) async throws -> Data
+    var identity: @Sendable (_ provider: String, _ nonce: String) async throws -> String
+    var now: @Sendable () -> Date = { Date() }
+    var addresses: @Sendable () -> [String] = { LocalAddress.current() }
+    var allow: @Sendable (String) -> Bool = { LocalAddress.isPrivate($0) }
+    var purchases: @Sendable () async -> [OwnPurchase] = { await LocalStore.ownPurchases() }
+    var ids: @Sendable () -> (id: Data, key: Data) = { (randomBytes(16), randomBytes(16)) }
+    var lifetime: TimeInterval = 600
+    var connectTimeout: TimeInterval = 4
+    /// How long the listener waits for a connection's open frame (1.36 step 3b).
+    var openWait: TimeInterval = 5
+    /// How long the phone waits for the hello, and for the wanting device's "taken" after its reply.
+    var helloWait: TimeInterval = 10
+    var takenWait: TimeInterval = 20
+
+    static func live(rules: LocalRules, anchor: @escaping @MainActor () -> ASPresentationAnchor) -> LocalSeams {
+        let keys = JWKSCache()
+        return LocalSeams(jwks: { try await keys.keys($0) }, identity: { provider, nonce in
+            if provider == "apple" { return try await AppleSignIn.authorize(anchor: anchor, nonce: nonce, hashed: false) }
+            guard let client = rules.googleClientId else { throw LoginBillingError(code: "bad_request") }
+            return try await GoogleSignIn.idToken(clientId: client, nonce: nonce, anchor: anchor)
+        })
+    }
+}
+
+func randomBytes(_ n: Int) -> Data { Data((0..<n).map { _ in UInt8.random(in: 0...255) }) }
+
+/// The providers' published keys over https, kept 10 minutes (a key Apple or Google adds is picked up then).
+actor JWKSCache {
+    private var cache: [String: (data: Data, at: Date)] = [:]
+    func keys(_ provider: String) async throws -> Data {
+        if let hit = cache[provider], Date().timeIntervalSince(hit.at) < 600 { return hit.data }
+        let url = URL(string: provider == "apple" ? "https://appleid.apple.com/auth/keys" : "https://www.googleapis.com/oauth2/v3/certs")!
+        guard let (data, response) = try? await URLSession.shared.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200 else { throw LoginBillingError(code: "network") }
+        cache[provider] = (data, Date())
+        return data
+    }
+}
+
+/// The wanting device's open requests: a reply is taken against one of these, once.
+final class RequestBook: @unchecked Sendable {
+    struct Open { let provider: String; let subject: String }
+    private let lock = NSLock()
+    private var open: [String: Open] = [:]
+    func add(_ id: String, _ o: Open) { lock.withLock { open[id] = o } }
+    func remove(_ id: String) { lock.withLock { open[id] = nil } }
+    func take(_ id: String) -> Open? { lock.withLock { open.removeValue(forKey: id) } }
+}
+
+/// One request on the wanting device: show qr, then await the phone's reply.
+public final class LocalRequest: @unchecked Sendable {
+    public let qr: String
+    public let expiresAt: Date
+    private let id: String
+    private let key: Data
+    private let server: LocalServer
+    private let form: LocalForm
+
+    init(qr: String, expiresAt: Date, id: String, key: Data, server: LocalServer, form: LocalForm) {
+        self.qr = qr; self.expiresAt = expiresAt; self.id = id; self.key = key; self.server = server; self.form = form
+    }
+
+    /// The accepted reply's period; nil when the phone holds no purchase. Throws what accept throws, request_expired after the lifetime and request_gone once closed.
+    public func awaitPaid() async throws -> LocalPaid? {
+        let (reply, channel) = try await server.firstReply()
+        defer { channel.cancel() }
+        let paid = try await form.accept(reply)
+        try await channel.send(LocalSeal.seal(JSONEncoder().encode(LocalTaken()), key: key, id: id, direction: "taken"))
+        return paid
+    }
+
+    public func close() { server.finish(LoginBillingError(code: "request_gone")) }
+}
+
+/// The local form's public face (docs/local-form.md "Public API"). Errors are LoginBillingError: a code only, never a token, key, proof or subject.
+public actor LocalForm {
+    private struct Signin: Codable { let provider: String; let subject: String }
+    /// The accepted reply as kept; since is the phone's token time (Play's period counts from it).
+    private struct Kept: Codable { var s: String; var jws: String?; var data: String?; var sig: String?; var since: Double? }
+    private static let signinAccount = "local.signin", paidAccount = "local.paid"
+
+    private let rules: LocalRules
+    private let store: PassStore
+    private let seams: LocalSeams
+    private let book = RequestBook()
+
+    init(rules: LocalRules, store: PassStore, seams: LocalSeams) { self.rules = rules; self.store = store; self.seams = seams }
+
+    /// anchor: where the sign-in sheets show. The Keychain service is its own, apart from the hosted form's.
+    public init(rules: LocalRules, anchor: @escaping @MainActor () -> ASPresentationAnchor, store: PassStore = KeychainPassStore(service: "dev.kitepon.loginbilling.local")) {
+        self.init(rules: rules, store: store, seams: .live(rules: rules, anchor: anchor))
+    }
+
+    // MARK: sign in
+
+    /// "apple" natively (Sign in with Apple) or "google" (the system browser); keeps provider and subject on this device.
+    public func signInLocal(_ provider: String) async throws {
+        _ = try await signIn(provider, nonce: localNonce(prefix: "lbl2", id: Binding.b64u(seams.ids().id)))
+    }
+
+    private func signIn(_ provider: String, nonce: String) async throws -> (token: String, subject: String) {
+        guard provider == "apple" || provider == "google" else { throw LoginBillingError(code: "bad_request") }
+        let token = try await seams.identity(provider, nonce)
+        let subject = try await verify(token, provider: provider, nonce: nonce).sub
+        let had = keptSignin()
+        try store.write(Self.signinAccount, JSONEncoder().encode(Signin(provider: provider, subject: subject)))
+        // Another account's reply must not outlive its sign-in.
+        if had?.provider != provider || had?.subject != subject { try store.delete(Self.paidAccount) }
+        return (token, subject)
+    }
+
+    private func keptSignin() -> Signin? {
+        (try? store.read(Self.signinAccount)).flatMap { try? JSONDecoder().decode(Signin.self, from: $0) }
+    }
+
+    private func verify(_ token: String, provider: String, nonce: String) async throws -> (sub: String, iat: Date) {
+        try verifyIdentityToken(token, provider: provider, jwks: try await seams.jwks(provider), audiences: rules.audiences, expectedNonce: nonce, now: seams.now())
+    }
+
+    /// Provider and subject kept on this device, nil when signed out.
+    var signedIn: (provider: String, subject: String)? { keptSignin().map { ($0.provider, $0.subject) } }
+
+    public func signOutLocal() throws {
+        do { try store.delete(Self.signinAccount) } catch { try? store.delete(Self.paidAccount); throw error }
+        try store.delete(Self.paidAccount)
+    }
+
+    // MARK: wanting device
+
+    /// A new request: signs in (the sheet), listens on this device's private addresses, and returns the QR to show. No private address: unreachable_same_wifi at once.
+    public func makeRequest(provider: String) async throws -> LocalRequest {
+        guard provider == "apple" || provider == "google" else { throw LoginBillingError(code: "bad_request") }
+        let addresses = seams.addresses()
+        guard !addresses.isEmpty else { throw LoginBillingError(code: "unreachable_same_wifi") }
+        let (idBytes, key) = seams.ids()
+        let id = Binding.b64u(idBytes)
+        let own = try await signIn(provider, nonce: localNonce(prefix: "lbl2", id: id))
+        let server = LocalServer(id: id, key: key, hello: LocalHello(t: own.token), openWait: seams.openWait)
+        server.onClose = { [book] in book.remove(id) }
+        let (port, bound) = try await server.start(addresses: addresses, lifetime: seams.lifetime)
+        book.add(id, .init(provider: provider, subject: own.subject))
+        let hash = Binding.b64u(Data(SHA256.hash(data: Data(own.token.utf8))))
+        let qr = LocalQR(id: id, key: key, addresses: Array(bound.prefix(4)), port: port, hash: hash).encoded()
+        return LocalRequest(qr: qr, expiresAt: seams.now().addingTimeInterval(seams.lifetime), id: id, key: key, server: server, form: self)
+    }
+
+    /// Checks a reply against its open request, once. nil: the phone holds no purchase.
+    /// shortcut: a request without a hello token (a device that is not Apple's) is not made by this part, so a reply's `at` is not read here; upgrade only if this part ever makes one.
+    public func accept(_ reply: LocalReply) async throws -> LocalPaid? {
+        guard let open = book.take(reply.id) else { throw LoginBillingError(code: "request_gone") }
+        if reply.s == "none" { return nil }
+        guard let pt = reply.pt else { throw LoginBillingError(code: "proof_invalid") }
+        let token = try await verify(pt, provider: open.provider, nonce: localNonce(prefix: "lbp2", id: reply.id))
+        guard token.sub == open.subject else { throw LoginBillingError(code: "other_account") }
+        let kept = Kept(s: reply.s, jws: reply.jws, data: reply.data, sig: reply.sig, since: token.iat.timeIntervalSince1970)
+        let paid = try evaluate(kept, now: seams.now())
+        try store.write(Self.paidAccount, JSONEncoder().encode(kept))
+        return paid
+    }
+
+    /// The kept reply checked again against now; nil when none is kept or its period has ended.
+    public func paidUntil() -> LocalPaid? {
+        guard let data = try? store.read(Self.paidAccount), let kept = try? JSONDecoder().decode(Kept.self, from: data) else { return nil }
+        return try? evaluate(kept, now: seams.now())
+    }
+
+    private func evaluate(_ k: Kept, now: Date) throws -> LocalPaid {
+        switch k.s {
+        case "apple":
+            let p = try verifyAppleTransaction(k.jws ?? "", rules: rules.apple, now: now)
+            return LocalPaid(productId: p.productId, until: p.until, store: "apple")
+        case "google":
+            guard let play = rules.play, let since = k.since else { throw LoginBillingError(code: "proof_invalid") }
+            let p = try verifyPlayPurchase(data: k.data ?? "", signature: k.sig ?? "", rules: play)
+            let until = Date(timeIntervalSince1970: since).addingTimeInterval(Double(rules.playDays) * 86_400)
+            if until <= now { throw LoginBillingError(code: "ended") }
+            return LocalPaid(productId: p.productId, until: until, store: "google")
+        default: throw LoginBillingError(code: "proof_invalid")
+        }
+    }
+
+    // MARK: authenticating phone
+
+    /// Reads the QR, connects, checks the wanting device's token against this phone's own sign-in, asks `confirm`, then sends this phone's store proof and a fresh token.
+    /// The sheets (Sign in with Apple, Google's browser) and the store show here; confirm is the product's screen.
+    public func answer(qr: String, confirm: @Sendable () async -> Bool) async throws -> LocalAnswer {
+        let q = try LocalQR.parse(qr, allow: seams.allow)
+        let channel = try await connect(q)
+        defer { channel.cancel() }
+
+        // The first frame says the phone holds the key; the listener answers nothing before it.
+        try await channel.send(LocalSeal.seal(JSONEncoder().encode(LocalOpen()), key: q.key, id: q.id, direction: "open"))
+        let waiting = channel.deadline(seams.helloWait)
+        let plain = try LocalSeal.open(body: try await channel.readFrame(), key: q.key, id: q.id, direction: "hello")
+        waiting.cancel()
+        guard let hello = try? JSONDecoder().decode(LocalHello.self, from: plain), hello.v == 1 else { throw LoginBillingError(code: "sealed_invalid") }
+
+        var provider: String?
+        if let t = hello.t {
+            guard Binding.b64u(Data(SHA256.hash(data: Data(t.utf8)))) == q.hash else { throw LoginBillingError(code: "other_request") }
+            guard let p = Self.provider(of: t) else { throw LoginBillingError(code: "request_invalid") }
+            let sub = try await verify(t, provider: p, nonce: localNonce(prefix: "lbl2", id: q.id)).sub
+            if signedIn?.provider != p { try await signInLocal(p) }
+            guard signedIn?.provider == p, signedIn?.subject == sub else { throw LoginBillingError(code: "other_account") }
+            provider = p
+        } else if q.hash != nil { throw LoginBillingError(code: "other_request") }
+
+        guard await confirm() else { return .declined }
+
+        let now = seams.now()
+        let own = await seams.purchases().first { (try? verifyAppleTransaction($0.jws, rules: rules.apple, now: now)) != nil }
+        var reply = LocalReply(id: q.id, s: "none")
+        if let own {
+            reply.s = "apple"; reply.jws = own.jws
+            // The token follows the hello: the same provider's fresh token with t, an Apple token without.
+            let nonce = localNonce(prefix: "lbp2", id: q.id)
+            if let provider { reply.pt = try await seams.identity(provider, nonce) } else { reply.at = try await seams.identity("apple", nonce) }
+        }
+        try await channel.send(LocalSeal.seal(JSONEncoder().encode(reply), key: q.key, id: q.id, direction: "reply"))
+
+        let late = channel.deadline(seams.takenWait)
+        defer { late.cancel() }
+        guard let plain = try? LocalSeal.open(body: try await channel.readFrame(), key: q.key, id: q.id, direction: "taken"),
+              (try? JSONDecoder().decode(LocalTaken.self, from: plain))?.taken == true else { throw LoginBillingError(code: "device_refused") }
+        return own == nil ? .noPurchase : .sent
+    }
+
+    private func connect(_ q: LocalQR) async throws -> LocalChannel {
+        var denied = false
+        for address in q.addresses {
+            do { return try await LocalChannel.connect(address, port: q.port, timeout: seams.connectTimeout) }
+            catch let e as LoginBillingError { denied = denied || e.code == "local_network_denied" }
+        }
+        throw LoginBillingError(code: denied ? "local_network_denied" : "unreachable_same_wifi")
+    }
+
+    /// Which provider made a token, by its issuer; the check proper (signature, issuer, audience) is verifyIdentityToken's.
+    private static func provider(of token: String) -> String? {
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3, let body = Binding.fromB64u(String(parts[1])), let iss = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["iss"] as? String else { return nil }
+        if iss == "https://appleid.apple.com" { return "apple" }
+        return iss == "https://accounts.google.com" || iss == "accounts.google.com" ? "google" : nil
+    }
+
+    // MARK: phone's own store
+
+    /// This phone's own App Store purchases (StoreKit); see LocalStore.
+    public func ownPurchases() async -> [OwnPurchase] { await seams.purchases() }
+    public func purchaseLocal(_ productId: String) async throws -> LocalPurchaseResult { try await LocalStore.purchaseLocal(productId) }
+}
