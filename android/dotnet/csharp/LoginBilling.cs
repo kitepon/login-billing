@@ -79,6 +79,11 @@ public sealed class LoginBillingException(string code, int status, int? reason =
 [JsonSerializable(typeof(CheckResult))]
 [JsonSerializable(typeof(EntitlementsAnswer))]
 [JsonSerializable(typeof(CodeAnswer))]
+[JsonSerializable(typeof(LocalConfig))]
+[JsonSerializable(typeof(LocalPaid))]
+[JsonSerializable(typeof(MadeRequest))]
+[JsonSerializable(typeof(OwnPurchase))]
+[JsonSerializable(typeof(OwnPurchase[]))]
 internal sealed partial class Wire : JsonSerializerContext;
 
 /// <summary>
@@ -91,7 +96,7 @@ public sealed class LoginBilling(Context context, string serverClientId, string 
 {
     private readonly DotnetLoginBilling lb = new(context.ApplicationContext ?? context, serverClientId, baseUrl, webReturn, storageName);
 
-    private sealed class Pending : Java.Lang.Object, ICallback
+    internal sealed class Pending : Java.Lang.Object, ICallback
     {
         private readonly TaskCompletionSource<string?> done = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<string?> Task => done.Task;
@@ -100,7 +105,7 @@ public sealed class LoginBilling(Context context, string serverClientId, string 
             done.TrySetException(new LoginBillingException(code, status, reason < 0 ? null : reason, detail.Length == 0 ? null : detail));
     }
 
-    private static Task<string?> Call(Action<ICallback> start)
+    internal static Task<string?> Call(Action<ICallback> start)
     {
         var pending = new Pending();
         start(pending);

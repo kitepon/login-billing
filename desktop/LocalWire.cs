@@ -1,0 +1,125 @@
+using System.Buffers.Binary;
+using System.Buffers.Text;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+
+namespace Kitepon.LoginBilling.Desktop;
+
+/// <summary>What a phone reads from a QR (docs/local-form.md "The exchange" step 2).</summary>
+internal sealed record QrData(string Id, byte[] Key, IReadOnlyList<IPAddress> Addresses, int Port, string? Hash);
+
+/// <summary>
+/// The local form's byte rules (contract 1.36, docs/local-form.md): sealed frames, the QR and the private-address rule. Pure; no secret goes into an error.
+/// </summary>
+internal static class LocalWire
+{
+    internal const int MaxFrame = 16 * 1024;
+    private const int NonceLen = 12, TagLen = 16;
+    private const string QrPrefix = "lbq4:";
+
+    /// <summary>A frame: 4-byte big-endian length, then 12-byte nonce, ciphertext, 16-byte tag (AES-128-GCM, AAD "lbl2|id|dir").</summary>
+    internal static byte[] Seal(byte[] key, string id, string dir, string plain)
+    {
+        var text = Encoding.UTF8.GetBytes(plain);
+        var length = NonceLen + text.Length + TagLen;
+        if (length > MaxFrame) throw new LoginBillingException("frame_too_long");
+        var frame = new byte[4 + length];
+        BinaryPrimitives.WriteInt32BigEndian(frame, length);
+        var nonce = frame.AsSpan(4, NonceLen);
+        RandomNumberGenerator.Fill(nonce);
+        using var gcm = new AesGcm(key, TagLen);
+        gcm.Encrypt(nonce, text, frame.AsSpan(4 + NonceLen, text.Length), frame.AsSpan(4 + NonceLen + text.Length, TagLen), Aad(id, dir));
+        return frame;
+    }
+
+    /// <summary>The body's length from the 4-byte header; over 16 KiB is refused here, before any body is read.</summary>
+    private static int BodyLength(ReadOnlySpan<byte> header)
+    {
+        var n = BinaryPrimitives.ReadUInt32BigEndian(header);
+        return n > MaxFrame ? throw new LoginBillingException("frame_too_long") : (int)n;
+    }
+
+    /// <summary>Opens a whole frame (header and body). Codes: frame_too_long, sealed_invalid.</summary>
+    internal static string OpenFrame(byte[] key, string id, string dir, byte[] frame)
+    {
+        if (frame.Length < 4) throw new LoginBillingException("sealed_invalid");
+        var n = BodyLength(frame);
+        return frame.Length == 4 + n ? Open(key, id, dir, frame.AsSpan(4)) : throw new LoginBillingException("sealed_invalid");
+    }
+
+    /// <summary>Reads one frame from a stream and opens it; the body of a too long frame is never read.</summary>
+    internal static async Task<string> ReadFrameAsync(Stream s, byte[] key, string id, string dir, CancellationToken ct)
+    {
+        var header = new byte[4];
+        await s.ReadExactlyAsync(header, ct).ConfigureAwait(false);
+        var body = new byte[BodyLength(header)];
+        await s.ReadExactlyAsync(body, ct).ConfigureAwait(false);
+        return Open(key, id, dir, body);
+    }
+
+    private static string Open(byte[] key, string id, string dir, ReadOnlySpan<byte> body)
+    {
+        if (body.Length < NonceLen + TagLen) throw new LoginBillingException("sealed_invalid");
+        var text = new byte[body.Length - NonceLen - TagLen];
+        try
+        {
+            using var gcm = new AesGcm(key, TagLen);
+            gcm.Decrypt(body[..NonceLen], body[NonceLen..^TagLen], body[^TagLen..], text, Aad(id, dir));
+            return Encoding.UTF8.GetString(text);
+        }
+        catch (CryptographicException) { throw new LoginBillingException("sealed_invalid"); }
+        finally { CryptographicOperations.ZeroMemory(text); }
+    }
+
+    private static byte[] Aad(string id, string dir) => Encoding.UTF8.GetBytes("lbl2|" + id + "|" + dir);
+
+    /// <summary>The QR text: "lbq4:" and base64url of the JSON {v, id, k, a, p, h?}.</summary>
+    internal static string MakeQr(string id, byte[] key, IEnumerable<IPAddress> addresses, int port, string? hash)
+    {
+        var o = new JsonObject { ["v"] = 1, ["id"] = id, ["k"] = Base64Url.EncodeToString(key), ["a"] = new JsonArray(addresses.Select(a => (JsonNode)a.ToString()).ToArray()), ["p"] = port };
+        if (hash is not null) o["h"] = hash;
+        return QrPrefix + Base64Url.EncodeToString(Encoding.UTF8.GetBytes(o.ToJsonString()));
+    }
+
+    /// <summary>What the phone checks: id and key 16 bytes, 1 to 4 canonical private addresses, a port 1..65535. Anything else is qr_invalid.</summary>
+    internal static QrData ParseQr(string qr)
+    {
+        try
+        {
+            if (!qr.StartsWith(QrPrefix, StringComparison.Ordinal)) throw new FormatException();
+            var o = JsonNode.Parse(Base64Url.DecodeFromChars(qr.AsSpan(QrPrefix.Length)))!.AsObject();
+            var id = o["id"]!.GetValue<string>();
+            var key = Base64Url.DecodeFromChars(o["k"]!.GetValue<string>());
+            var port = o["p"]!.GetValue<int>();
+            var list = o["a"]!.AsArray().Select(a => a!.GetValue<string>()).ToList();
+            var hash = o["h"]?.GetValue<string>();
+            // The canonical text rules out short forms and zone ids; a host name never parses as an address.
+            var addresses = list.Select(a => IPAddress.TryParse(a, out var ip) && ip.ToString().Equals(a, StringComparison.OrdinalIgnoreCase) && IsPrivate(ip) ? ip : throw new FormatException()).ToList();
+            if (o["v"]!.GetValue<int>() != 1 || Base64Url.DecodeFromChars(id).Length != 16 || key.Length != 16 || port is < 1 or > 65535 || addresses.Count is < 1 or > 4
+                || (hash is not null && Base64Url.DecodeFromChars(hash).Length != 32)) throw new FormatException();
+            return new QrData(id, key, addresses, port, hash);
+        }
+        catch (Exception e) when (LocalProofs.IsBadInput(e) || e is NullReferenceException) { throw new LoginBillingException("qr_invalid"); }
+    }
+
+    /// <summary>The one private-address rule: IPv4 10/8, 172.16/12, 192.168/16 and IPv6 fc00::/7; never a global, shared (100.64/10), link-local or loopback address.</summary>
+    internal static bool IsPrivate(IPAddress a) => a.AddressFamily switch
+    {
+        AddressFamily.InterNetwork => a.GetAddressBytes() is [10, ..] or [172, >= 16 and <= 31, ..] or [192, 168, ..],
+        AddressFamily.InterNetworkV6 => (a.GetAddressBytes()[0] & 0xFE) == 0xFC,
+        _ => false,
+    };
+
+    /// <summary>The private addresses among <paramref name="all"/>: IPv4 first, at most 4 (the QR's limit).</summary>
+    internal static IReadOnlyList<IPAddress> Private(IEnumerable<IPAddress> all) =>
+        all.Where(IsPrivate).Distinct().OrderBy(a => a.AddressFamily == AddressFamily.InterNetwork ? 0 : 1).Take(4).ToList();
+
+    /// <summary>This machine's private addresses: interfaces that are up and not loopback.</summary>
+    internal static IReadOnlyList<IPAddress> PrivateAddresses() => Private(NetworkInterface.GetAllNetworkInterfaces()
+        .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+        .SelectMany(n => n.GetIPProperties().UnicastAddresses.Select(u => u.Address)));
+}

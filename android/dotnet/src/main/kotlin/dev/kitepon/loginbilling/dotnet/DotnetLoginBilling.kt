@@ -150,7 +150,7 @@ class DotnetLoginBilling(context: Context, serverClientId: String, baseUrl: Stri
     fun otherAccountProductsJson(): String = strings(lb.otherAccountProducts)
 }
 
-private fun ProductDetails.json() = buildJsonObject {
+internal fun ProductDetails.json() = buildJsonObject {
     put("productId", productId); put("name", name); put("title", title); put("description", description)
     oneTimePurchaseOfferDetails?.let { put("oneTimePrice", buildJsonObject { put("formattedPrice", it.formattedPrice); put("priceMicros", it.priceAmountMicros); put("currency", it.priceCurrencyCode) }) }
     put("offers", buildJsonArray {

@@ -1,0 +1,239 @@
+package dev.kitepon.loginbilling
+
+import android.app.Activity
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.result.ActivityResultCaller
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
+import com.android.billingclient.api.AcknowledgePurchaseParams
+import com.android.billingclient.api.BillingClient
+import com.android.billingclient.api.BillingClientStateListener
+import com.android.billingclient.api.BillingFlowParams
+import com.android.billingclient.api.BillingResult
+import com.android.billingclient.api.PendingPurchasesParams
+import com.android.billingclient.api.ProductDetails
+import com.android.billingclient.api.Purchase
+import com.android.billingclient.api.QueryProductDetailsParams
+import com.android.billingclient.api.QueryPurchasesParams
+import com.android.billingclient.api.acknowledgePurchase
+import com.android.billingclient.api.queryProductDetails
+import com.android.billingclient.api.queryPurchasesAsync
+import dev.kitepon.loginbilling.core.GoogleTokenSource
+import dev.kitepon.loginbilling.core.HttpJwksFetcher
+import dev.kitepon.loginbilling.core.JwksFetcher
+import dev.kitepon.loginbilling.core.LocalAnswered
+import dev.kitepon.loginbilling.core.LocalConfig
+import dev.kitepon.loginbilling.core.LocalForm
+import dev.kitepon.loginbilling.core.LocalPaid
+import dev.kitepon.loginbilling.core.LocalRequest
+import dev.kitepon.loginbilling.core.LoginBillingException
+import dev.kitepon.loginbilling.core.PassStore
+import dev.kitepon.loginbilling.core.PhoneReply
+import dev.kitepon.loginbilling.core.parseQr
+import java.lang.ref.WeakReference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.resume
+
+/** A paid Play purchase of this device, as the proof the wanting device checks (verifyPlayPurchase); token and signature stay out of toString. */
+data class OwnPurchase(val originalJson: String, val signature: String, val products: List<String>, val purchaseToken: String) {
+    override fun toString() = "OwnPurchase($products)"
+}
+
+/** What [ownOf] needs from a Play `Purchase`. */
+internal class Held(val own: OwnPurchase, val purchased: Boolean, val acknowledged: Boolean)
+
+internal fun Purchase.held() = Held(OwnPurchase(originalJson, signature, products, purchaseToken), purchaseState == Purchase.PurchaseState.PURCHASED, isAcknowledged)
+
+/**
+ * Only PURCHASED ones count (a pending purchase has nothing to prove yet). One PURCHASED and not acknowledged is acknowledged here
+ * (1.36: there is no server of the operator to do it, and Google refunds one not acknowledged within three days); a failed
+ * acknowledge leaves the purchase in the answer, and the next call tries again.
+ */
+internal suspend fun ownOf(held: List<Held>, acknowledge: suspend (String) -> Unit): List<OwnPurchase> =
+    held.filter { it.purchased }.onEach { h ->
+        if (!h.acknowledged) try { acknowledge(h.own.purchaseToken) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+    }.map { it.own }
+
+/** The storage name of the local form's own folder and key alias (1.36); the hosted form keeps its own. */
+const val DEFAULT_LOCAL_STORAGE = "login_billing_local"
+
+private const val ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK" // API 37; not in compileSdk 36
+
+/** The purchase to send a wanting device: the first that is of a product its rules name, else none (it would refuse any other as product_unknown). */
+internal fun forRequest(own: List<OwnPurchase>, products: List<String>?): OwnPurchase? =
+    own.firstOrNull { p -> products == null || p.products.any { it in products } }
+
+/**
+ * The local form on Android (contract 1.36, docs/local-form.md): the wanting-device role (signInLocal, makeRequest, paidUntil, signOutLocal, all
+ * in [LocalForm]), the phone's role (answer) and the device's own Play Billing, with no account (no obfuscated account id) and no server.
+ * [config]'s audiences must include [serverClientId], the Google web client id the tokens are made for. What the device keeps (provider, subject,
+ * the accepted reply) is sealed with an Android Keystore key under [storageName]. Apple is not offered here: signInLocal("apple") is refused,
+ * but a request may still be answered by an iPhone (its reply carries its own Apple token). Not unit-testable (needs Play services and
+ * Credential Manager); the acknowledge rule is tested through [ownOf], the purchase choice through [forRequest], the rest in :core.
+ */
+class AndroidLocal(
+    context: Context,
+    private val serverClientId: String,
+    private val config: LocalConfig,
+    store: PassStore? = null,
+    storageName: String = DEFAULT_LOCAL_STORAGE,
+    jwks: JwksFetcher = HttpJwksFetcher(),
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+) {
+    init { require(serverClientId in config.audiences) { "serverClientId must be one of config.audiences" } }
+
+    @Volatile private var activity = WeakReference<Activity>(null)
+    private val tokens = GoogleTokenSource { nonce ->
+        GoogleSignIn.idToken(activity.get() ?: throw LoginBillingException("signin_failed"), serverClientId, nonce)
+    }
+    private val form = LocalForm(config, tokens, store ?: KeystorePassStore(context, storageName = storageName), jwks)
+    private val permission = LocalNetworkPermission()
+
+    /** A product duty, in the activity's onCreate (before it starts): lets the part ask for ACCESS_LOCAL_NETWORK where the platform requires it (API 37+, target 37+). */
+    fun registerLocalNetwork(caller: ActivityResultCaller) = permission.register(caller)
+
+    /** Google only: Apple is refused here (provider_unsupported). Keeps provider and subject. */
+    suspend fun signInLocal(activity: Activity, provider: String) {
+        this.activity = WeakReference(activity)
+        form.signInLocal(provider)
+    }
+
+    /** The wanting-device role: show [LocalRequest.qr], then [LocalRequest.awaitPaid]. */
+    suspend fun makeRequest(activity: Activity, provider: String): LocalRequest {
+        this.activity = WeakReference(activity)
+        permission.ensure(activity)
+        return form.makeRequest(provider)
+    }
+
+    fun paidUntil(): LocalPaid? = form.paidUntil()
+
+    fun signOutLocal() = form.signOutLocal()
+
+    /**
+     * The phone's role: reads [qr], connects to the wanting device, checks its token and that it is this phone's own account (other_account),
+     * asks [confirm], then sends this phone's Play purchase with a fresh Google token (a silent sign-in) or says none. A request with no token
+     * (a device that is not Apple's, asking an iPhone) is refused: apple_not_offered.
+     */
+    suspend fun answer(activity: Activity, qr: String, confirm: suspend () -> Boolean): LocalAnswered {
+        this.activity = WeakReference(activity)
+        val parsed = parseQr(qr)
+        if (parsed.hash == null) throw LoginBillingException("apple_not_offered")
+        permission.ensure(activity)
+        return form.answer(parsed, confirm) { nonce, _ ->
+            val own = forRequest(ownPurchases(), config.play?.products)
+            if (own == null) PhoneReply("none")
+            else PhoneReply("google", data = own.originalJson, sig = own.signature, pt = GoogleSignIn.idToken(activity, serverClientId, nonce, silent = true))
+        }
+    }
+
+    @Volatile private var pending: CompletableDeferred<List<OwnPurchase>?>? = null
+    private val connecting = Mutex()
+    private val client = BillingClient.newBuilder(context.applicationContext)
+        .setListener { result, purchases -> onUpdated(result, purchases.orEmpty()) }
+        .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build())
+        .enableAutoServiceReconnection()
+        .build()
+
+    private suspend fun connect() = connecting.withLock {
+        if (client.isReady) return@withLock
+        val code = suspendCancellableCoroutine { cont ->
+            client.startConnection(object : BillingClientStateListener {
+                override fun onBillingSetupFinished(result: BillingResult) { if (cont.isActive) cont.resume(result.responseCode) }
+                override fun onBillingServiceDisconnected() {}
+            })
+        }
+        if (code != BillingClient.BillingResponseCode.OK) throw LoginBillingException("billing_unavailable")
+    }
+
+    private suspend fun acknowledge(token: String) {
+        client.acknowledgePurchase(AcknowledgePurchaseParams.newBuilder().setPurchaseToken(token).build())
+    }
+
+    suspend fun productDetails(productIds: List<String>, subscription: Boolean): List<ProductDetails> {
+        connect()
+        val type = if (subscription) BillingClient.ProductType.SUBS else BillingClient.ProductType.INAPP
+        val products = productIds.map { QueryProductDetailsParams.Product.newBuilder().setProductId(it).setProductType(type).build() }
+        val r = client.queryProductDetails(QueryProductDetailsParams.newBuilder().setProductList(products).build())
+        if (r.billingResult.responseCode != BillingClient.BillingResponseCode.OK) throw LoginBillingException("billing_unavailable")
+        return r.productDetailsList.orEmpty()
+    }
+
+    /** Every paid purchase Play holds for this device (subscriptions and one-time products); the unacknowledged ones are acknowledged first. */
+    suspend fun ownPurchases(): List<OwnPurchase> {
+        connect()
+        val held = listOf(BillingClient.ProductType.SUBS, BillingClient.ProductType.INAPP).flatMap { type ->
+            val r = client.queryPurchasesAsync(QueryPurchasesParams.newBuilder().setProductType(type).build())
+            if (r.billingResult.responseCode != BillingClient.BillingResponseCode.OK) throw LoginBillingException("billing_unavailable")
+            r.purchasesList.map { it.held() }
+        }
+        return ownOf(held, ::acknowledge)
+    }
+
+    /**
+     * Opens the Play purchase screen with no account mark. Answers the paid purchase of [productDetails], acknowledged;
+     * null when nothing was bought yet (cancelled, or pending: ownPurchases() has it once it completes).
+     * A subscription needs an offer; without [offerToken] the first offer is used.
+     */
+    suspend fun purchase(activity: Activity, productDetails: ProductDetails, offerToken: String? = null): OwnPurchase? {
+        connect()
+        val offer = offerToken ?: productDetails.subscriptionOfferDetails?.firstOrNull()?.offerToken
+        val item = BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(productDetails).apply { offer?.let { setOfferToken(it) } }.build()
+        val params = BillingFlowParams.newBuilder().setProductDetailsParamsList(listOf(item)).build()
+        val waiter = CompletableDeferred<List<OwnPurchase>?>()
+        pending = waiter
+        if (client.launchBillingFlow(activity, params).responseCode != BillingClient.BillingResponseCode.OK) {
+            pending = null
+            throw LoginBillingException("purchase_failed")
+        }
+        return waiter.await()?.firstOrNull { productDetails.productId in it.products }
+    }
+
+    // Also runs for purchases that finish later (pending ones) or outside the app: they are acknowledged although no purchase() call waits.
+    private fun onUpdated(result: BillingResult, purchases: List<Purchase>) {
+        val waiter = pending
+        pending = null
+        val held = purchases.map { it.held() }
+        scope.launch {
+            try {
+                when (result.responseCode) {
+                    BillingClient.BillingResponseCode.OK -> waiter?.complete(ownOf(held, ::acknowledge))
+                    BillingClient.BillingResponseCode.USER_CANCELED -> waiter?.complete(null)
+                    else -> waiter?.completeExceptionally(LoginBillingException("purchase_failed"))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                waiter?.completeExceptionally(LoginBillingException("purchase_failed"))
+            }
+        }
+    }
+}
+
+/** Where the platform requires it (the device runs API 37 or later and the app targets it), asks for ACCESS_LOCAL_NETWORK once; refused: local_network_denied. */
+internal class LocalNetworkPermission {
+    @Volatile private var launcher: ActivityResultLauncher<String>? = null
+    @Volatile private var waiting: CompletableDeferred<Boolean>? = null
+
+    fun register(caller: ActivityResultCaller) {
+        launcher = caller.registerForActivityResult(ActivityResultContracts.RequestPermission()) { waiting?.complete(it) }
+    }
+
+    suspend fun ensure(activity: Activity) {
+        if (Build.VERSION.SDK_INT < 37 || activity.applicationInfo.targetSdkVersion < 37) return
+        if (activity.checkSelfPermission(ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED) return
+        val l = launcher ?: throw LoginBillingException("local_network_denied") // no way to ask: the product did not register
+        val answer = CompletableDeferred<Boolean>().also { waiting = it }
+        l.launch(ACCESS_LOCAL_NETWORK)
+        if (!answer.await()) throw LoginBillingException("local_network_denied")
+    }
+}

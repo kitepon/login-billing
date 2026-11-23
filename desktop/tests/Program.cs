@@ -1,6 +1,10 @@
+using System.Buffers.Text;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.RegularExpressions;
 using Kitepon.LoginBilling.Desktop;
 
@@ -473,6 +477,394 @@ foreach (var provider in new[] { "google", "apple" })
     Check(e.Code == "signin_failed" && e.Detail is null, "1.34: a reason with a trailing line feed is not exposed as Detail: " + e.Detail);
 }
 
+// 1.36 local form: every case of vectors/local/cases.json (the shared proof of docs/local-form.md), at the case file's `now`, with the file's test root standing in for Apple's.
+{
+    var dir = AppContext.BaseDirectory;
+    while (!File.Exists(Path.Combine(dir, "vectors", "local", "cases.json"))) dir = Path.GetDirectoryName(dir) ?? throw new FileNotFoundException("vectors/local/cases.json");
+    var cases = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "vectors", "local", "cases.json")))!;
+    // The code a verifier answers: "ok", the error code, or "ok:" + the answer's values; it must equal the case's expectation.
+    string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBillingException e) { return "error:" + e.Code; } }
+    string Expect(JsonNode x) => x["error"] is { } er ? "error:" + er.GetValue<string>() : "ok:" + string.Join("|", ((JsonObject)x).Where(p => p.Key != "ok").Select(p => p.Key + "=" + p.Value));
+    void Group(string name, IEnumerable<(string Name, string Got, string Want)> results)
+    {
+        var all = results.ToList();
+        var bad = all.Where(r => r.Got != r.Want).ToList();
+        Console.WriteLine($"local form {name}: {all.Count - bad.Count}/{all.Count} cases pass, {bad.Count(r => r.Want.StartsWith("error:"))} of {all.Count(r => r.Want.StartsWith("error:"))} refusals failed");
+        foreach (var r in bad) Console.Error.WriteLine("  case differs: " + r.Name + " (" + r.Got.Split('|')[0] + " for " + r.Want.Split('|')[0] + ")");
+        Check(bad.Count == 0, "1.36 local form: every " + name + " case gives its expected answer");
+    }
+
+    var a = cases["apple"]!;
+    var now = DateTimeOffset.FromUnixTimeMilliseconds(a["now"]!.GetValue<long>());
+    string[] Strings(JsonNode? n) => n!.AsArray().Select(x => x!.GetValue<string>()).ToArray();
+    AppleRules Apple(bool sandbox) => new(Strings(a["config"]!["bundleIds"]), Strings(a["config"]!["products"]), sandbox, [X509Certificate2.CreateFromPem(a["testRoot"]!.GetValue<string>())]);
+    string Tx(string jws, AppleRules r) { var t = LocalProofs.VerifyAppleTransaction(jws, r, now); return "ok:productId=" + t.ProductId + "|until=" + (t.Until?.ToUnixTimeMilliseconds().ToString() ?? "null") + "|original=" + t.Original; }
+    string AppleWant(JsonNode x) => x["error"] is null ? "ok:productId=" + x["productId"] + "|until=" + (x["until"]?.ToString() ?? "null") + "|original=" + x["original"] : Expect(x);
+    Group("apple", a["cases"]!.AsArray().Select(c => (c!["name"]!.GetValue<string>(), Outcome(() => Tx(c["jws"]!.GetValue<string>(), Apple(false))), AppleWant(c["expect"]!)))
+        .Append(("sandbox on", Outcome(() => Tx(a["sandboxOn"]!["jws"]!.GetValue<string>(), Apple(true))), AppleWant(a["sandboxOn"]!["expect"]!))));
+    Check(Convert.ToHexString(X509Certificate2.CreateFromPem(LocalProofs.AppleRootG3Pem).GetCertHash(HashAlgorithmName.SHA256)) == "63343ABFB89A6A03EBB57E9B3F5FA7BE7C4F5C756F3017B3A8C488C3653E9179", "1.36 local form: the embedded root is Apple Root CA - G3");
+    Check(Outcome(() => { LocalProofs.VerifyAppleTransaction(a["cases"]![0]!["jws"]!.GetValue<string>(), new AppleRules(["dev.example.app"], ["monthly"]), now); return "ok"; }) == "error:proof_invalid", "1.36 local form: the test root is not Apple's: the default root refuses the test chain");
+
+    var p = cases["play"]!;
+    var play = new PlayRules(p["config"]!["packageName"]!.GetValue<string>(), Strings(p["config"]!["products"]), p["config"]!["publicKey"]!.GetValue<string>());
+    Group("play", p["cases"]!.AsArray().Select(c => (c!["name"]!.GetValue<string>(),
+        Outcome(() => { var r = LocalProofs.VerifyPlayPurchase(c["data"]!.GetValue<string>(), c["sig"]!.GetValue<string>(), play); return "ok:productId=" + r.ProductId + "|token=" + r.Token; }),
+        c["expect"]!["error"] is null ? "ok:productId=" + c["expect"]!["productId"] + "|token=" + c["expect"]!["token"] : Expect(c["expect"]!))));
+
+    var t = cases["tokens"]!;
+    var tnow = DateTimeOffset.FromUnixTimeMilliseconds(t["now"]!.GetValue<long>());
+    Check(LocalProofs.Nonce("lbl2", t["requestId"]!.GetValue<string>()) == t["requestNonce"]!.GetValue<string>(), "1.36 local form: the request nonce");
+    Check(LocalProofs.Nonce("lbp2", t["requestId"]!.GetValue<string>()) == t["replyNonce"]!.GetValue<string>(), "1.36 local form: the reply nonce");
+    Group("token", t["cases"]!.AsArray().Select(c => (c!["name"]!.GetValue<string>(),
+        Outcome(() => { var r = LocalProofs.VerifyIdentityToken(c["token"]!.GetValue<string>(), c["provider"]!.GetValue<string>(), t["jwks"]!, Strings(t["config"]!["audiences"]),
+            LocalProofs.Nonce(c["use"]!.GetValue<string>() == "request" ? "lbl2" : "lbp2", t["requestId"]!.GetValue<string>()), tnow); return "ok:sub=" + r.Sub + "|iat=" + r.Iat; }),
+        c["expect"]!["error"] is null ? "ok:sub=" + c["expect"]!["sub"] + "|iat=" + c["expect"]!["iat"] : Expect(c["expect"]!))));
+
+    // The platform's chain building must not stand in for a certificate the proof does not carry: a decoy root in x5c[2], or an intermediate that did not sign the leaf.
+    {
+        X509Certificate2 Ca(string cn, X509Certificate2? issuer, string? oid, bool ca)
+        {
+            var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var req = new CertificateRequest("CN=" + cn, key, HashAlgorithmName.SHA256);
+            req.CertificateExtensions.Add(new X509BasicConstraintsExtension(ca, ca && issuer is not null, 0, true));
+            if (oid is not null) req.CertificateExtensions.Add(new X509Extension(new Oid(oid), [5, 0], false));
+            var from = DateTimeOffset.Parse("2020-01-01T00:00:00Z");
+            return issuer is null ? req.CreateSelfSigned(from, from.AddYears(20)) : req.Create(issuer, from, from.AddYears(10), RandomNumberGenerator.GetBytes(8)).CopyWithPrivateKey(key);
+        }
+        var caRoot = Ca("root", null, null, true); var decoy = Ca("decoy", null, null, true);
+        var intA = Ca("intA", caRoot, "1.2.840.113635.100.6.2.1", true); var intB = Ca("intB", caRoot, "1.2.840.113635.100.6.2.1", true);
+        var leaf = Ca("leaf", intA, "1.2.840.113635.100.6.11.1", false);
+        string B64U(string s) => Convert.ToBase64String(Encoding.UTF8.GetBytes(s)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        string Jws(params X509Certificate2[] chain)
+        {
+            var body = B64U("{\"bundleId\":\"dev.example.app\",\"productId\":\"unlock\",\"originalTransactionId\":\"1\",\"environment\":\"Production\",\"signedDate\":" + now.AddDays(-1).ToUnixTimeMilliseconds() + "}");
+            var input = B64U("{\"alg\":\"ES256\",\"x5c\":[" + string.Join(",", chain.Select(c => "\"" + Convert.ToBase64String(c.RawData) + "\"")) + "]}") + "." + body;
+            return input + "." + Convert.ToBase64String(leaf.GetECDsaPrivateKey()!.SignData(Encoding.ASCII.GetBytes(input), HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        }
+        var rules = new AppleRules(["dev.example.app"], ["unlock"], false, [caRoot]);
+        Check(Outcome(() => Tx(Jws(leaf, intA, caRoot), rules)).StartsWith("ok:"), "1.36 local form: a made chain leaf, intermediate, root is accepted");
+        Check(Outcome(() => Tx(Jws(leaf, intA, decoy), rules)) == "error:proof_invalid", "1.36 local form: a root in x5c other than the one the chain ends in is refused");
+        Check(Outcome(() => Tx(Jws(leaf, intB, caRoot), rules)) == "error:proof_invalid", "1.36 local form: an intermediate that did not sign the leaf is refused");
+    }
+
+    // 1.36 frames: the shared vectors, the length refused before any body is read, a round trip.
+    var f = cases["frames"]!;
+    var fkey = Base64Url.DecodeFromChars(f["key"]!.GetValue<string>());
+    var fid = f["requestId"]!.GetValue<string>();
+    Group("frame", f["cases"]!.AsArray().Select(c => (c!["name"]!.GetValue<string>(),
+        Outcome(() => "ok:plain=" + LocalWire.OpenFrame(fkey, fid, c["dir"]!.GetValue<string>(), Convert.FromBase64String(c["frame"]!.GetValue<string>()))),
+        c["expect"]!["error"] is null ? "ok:plain=" + c["expect"]!["plain"] : Expect(c["expect"]!))));
+    Check(LocalWire.OpenFrame(fkey, fid, "reply", LocalWire.Seal(fkey, fid, "reply", "{\"v\":1}")) == "{\"v\":1}", "1.36 local form: a sealed frame opens under its key");
+    Check(Outcome(() => { LocalWire.Seal(fkey, fid, "reply", new string('x', LocalWire.MaxFrame)); return "ok"; }) == "error:frame_too_long", "1.36 local form: a frame over 16 KiB is not made");
+    Check((await Fails(() => LocalWire.ReadFrameAsync(new MemoryStream([0, 0, 0x40, 1]), fkey, fid, "reply", default))).Code == "frame_too_long", "1.36 local form: a too long frame is refused from its header, before its body is read");
+
+    // 1.36 QR: the shared vectors and make/parse.
+    string QrWant(JsonNode x) => x["error"] is { } er ? "error:" + er.GetValue<string>()
+        : "ok:id=" + x["id"] + "|addresses=" + string.Join(",", Strings(x["addresses"])) + "|port=" + x["port"] + "|hash=" + (x["hash"]?.ToString() ?? "null");
+    Group("qr", cases["qr"]!["cases"]!.AsArray().Select(c => (c!["name"]!.GetValue<string>(),
+        Outcome(() => { var q = LocalWire.ParseQr(c["qr"]!.GetValue<string>()); return "ok:id=" + q.Id + "|addresses=" + string.Join(",", q.Addresses) + "|port=" + q.Port + "|hash=" + (q.Hash ?? "null"); }),
+        QrWant(c["expect"]!))));
+    {
+        var made = LocalWire.ParseQr(LocalWire.MakeQr(fid, fkey, [IPAddress.Parse("192.168.1.20"), IPAddress.Parse("fd12:3456:789a::5")], 4321, "cmEC2Iir2IofvEStNOQwW8fHv7RUhokZwRTrzm2Tz50"));
+        Check(made.Id == fid && made.Key.SequenceEqual(fkey) && made.Port == 4321 && made.Addresses.Count == 2 && made.Hash is not null, "1.36 local form: a made QR is parsed back as made");
+    }
+
+    // 1.36 the one private-address rule.
+    {
+        var pub = new[] { "8.8.8.8", "100.64.0.1", "100.127.255.254", "169.254.1.1", "127.0.0.1", "0.0.0.0", "172.15.0.1", "172.32.0.1", "192.169.0.1", "11.0.0.1", "::1", "fe80::1", "2001:db8::1", "2606:4700::1", "::ffff:10.0.0.1", "fbff::1", "fe00::1" };
+        var priv = new[] { "10.0.0.1", "10.255.255.255", "172.16.0.1", "172.31.255.255", "192.168.0.1", "192.168.255.255", "fc00::1", "fd12:3456:789a::5" };
+        Check(LocalWire.Private(pub.Select(IPAddress.Parse)).Count == 0, "1.36 local form: no public, shared, link-local or loopback address is a private address");
+        Check(LocalWire.Private(priv.Select(IPAddress.Parse)).Count == 4 && LocalWire.Private(priv.Select(IPAddress.Parse)).All(x => x.AddressFamily == AddressFamily.InterNetwork), "1.36 local form: private addresses are taken, IPv4 first, at most 4");
+        Check(priv.All(x => LocalWire.IsPrivate(IPAddress.Parse(x))), "1.36 local form: every private range is private");
+        Check(LocalWire.PrivateAddresses().All(LocalWire.IsPrivate), "1.36 local form: this machine's addresses chosen for listening are all private");
+        Check(((FilePassStore)LocalStore.ForApp("T")).FullPath.EndsWith(Path.Combine("T", "login-billing", "local")), "1.36 local form: the local record has its own file beside the pass");
+    }
+
+    // 1.36 DesktopLocal: real sockets on 127.0.0.1 (the address source is injected, a real phone's QR names private addresses), a fake phone, a fake Google.
+    {
+        var rsa = RSA.Create(2048);
+        string B64(byte[] b) => Base64Url.EncodeToString(b);
+        var pk = rsa.ExportParameters(false);
+        var jwksText = "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"k1\",\"alg\":\"RS256\",\"n\":\"" + B64(pk.Modulus!) + "\",\"e\":\"" + B64(pk.Exponent!) + "\"}]}";
+        var nowSec = now.ToUnixTimeSeconds();
+        var desktopClient = "desktop-client.apps.googleusercontent.com";
+        var androidClient = Strings(t["config"]!["audiences"])[1];
+        string Jwt(string aud, string nonce, string sub, bool apple = false, string? kid = null)
+        {
+            var head = B64(Encoding.UTF8.GetBytes("{\"alg\":\"RS256\",\"kid\":\"" + (kid ?? "k1") + "\"}"));
+            var body = B64(Encoding.UTF8.GetBytes(new JsonObject { ["iss"] = apple ? "https://appleid.apple.com" : "https://accounts.google.com", ["aud"] = aud, ["sub"] = sub, ["iat"] = nowSec - 60, ["exp"] = nowSec + 3600, ["nonce"] = nonce }.ToJsonString()));
+            return head + "." + body + "." + B64(rsa.SignData(Encoding.ASCII.GetBytes(head + "." + body), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+        }
+        string ReplyJson(string id, string s, string? jws = null, string? data = null, string? sig = null, string? pt = null, string? at = null)
+        {
+            var o = new JsonObject { ["v"] = 1, ["id"] = id, ["s"] = s };
+            if (jws is not null) o["jws"] = jws;
+            if (data is not null) o["data"] = data;
+            if (sig is not null) o["sig"] = sig;
+            if (pt is not null) o["pt"] = pt;
+            if (at is not null) o["at"] = at;
+            return o.ToJsonString();
+        }
+
+        // Google, faked: its token endpoint signs a token for the nonce the browser was sent; its public keys are the test key.
+        string? authNonce = null, nonceOverride = null, signSub = "subject-A";
+        Dictionary<string, string>? authQuery = null;
+        var forms = new List<Dictionary<string, string>>();
+        var keyFetches = 0;
+        var google = new FakeHttp((req, body) =>
+        {
+            var host = req.RequestUri!.Host;
+            if (host == "oauth2.googleapis.com")
+            {
+                forms.Add(body.Split('&').Select(x => x.Split('=', 2)).ToDictionary(x => Uri.UnescapeDataString(x[0]), x => Uri.UnescapeDataString(x[1])));
+                return Reply(200, "{\"id_token\":\"" + Jwt(desktopClient, nonceOverride ?? authNonce!, signSub) + "\"}");
+            }
+            keyFetches++;
+            return host is "www.googleapis.com" or "appleid.apple.com" ? Reply(200, jwksText) : Reply(404, "{}");
+        });
+        // The person's browser: opens Google's address, then Google sends it back to the loopback return.
+        async Task OpenBrowser(Uri u)
+        {
+            authQuery = u.Query.TrimStart('?').Split('&').Select(x => x.Split('=', 2)).ToDictionary(x => Uri.UnescapeDataString(x[0]), x => Uri.UnescapeDataString(x[1]));
+            authNonce = authQuery["nonce"];
+            Check(u.Host == "accounts.google.com", "1.36 local form: the browser is sent to Google");
+            await plain.GetAsync(authQuery["redirect_uri"] + "?code=authcode&state=" + Uri.EscapeDataString(authQuery["state"]));
+        }
+        var config = new LocalConfig(Strings(t["config"]!["audiences"]), desktopClient, Apple(false), play);
+        DesktopLocal NewLocal(IPassStore? st = null, Func<IReadOnlyList<IPAddress>>? addresses = null) =>
+            new(config, st ?? new MemoryPassStore(), google) { Clock = () => now, Addresses = addresses ?? (() => [IPAddress.Loopback]), ReturnTimeout = TimeSpan.FromSeconds(10) };
+
+        // The QR as the phone reads it; here by hand, since the loopback address would be refused by a real phone's check.
+        (string Id, byte[] Key, int Port, string? Hash) QrOf(string qr)
+        {
+            var o = JsonNode.Parse(Base64Url.DecodeFromChars(qr.AsSpan(5)))!;
+            return (o["id"]!.GetValue<string>(), Base64Url.DecodeFromChars(o["k"]!.GetValue<string>()), o["p"]!.GetValue<int>(), o["h"]?.GetValue<string>());
+        }
+        // Connects like the phone: sends the sealed open at once, reads the hello, sends `reply` sealed (the key given, default the QR's, seals open and reply), reads what comes back (null: the desktop dropped it).
+        async Task<(string? Hello, string? Back)> Phone(string qr, string? reply, byte[]? key = null)
+        {
+            var (id, k, port, _) = QrOf(qr);
+            using var c = new TcpClient();
+            await c.ConnectAsync(IPAddress.Loopback, port);
+            var s = c.GetStream();
+            using var limit = new CancellationTokenSource(5000);
+            string hello;
+            try
+            {
+                await s.WriteAsync(LocalWire.Seal(key ?? k, id, "open", "{\"v\":1}"), limit.Token);
+                hello = await LocalWire.ReadFrameAsync(s, k, id, "hello", limit.Token);
+            }
+            catch (Exception e) when (e is EndOfStreamException or IOException) { return (null, null); }
+            if (reply is not null) await s.WriteAsync(LocalWire.Seal(key ?? k, id, "reply", reply), limit.Token);
+            try { return (hello, await LocalWire.ReadFrameAsync(s, k, id, "taken", limit.Token)); }
+            catch (Exception e) when (e is EndOfStreamException or IOException) { return (hello, null); }
+        }
+        // A reply that never comes must fail the run, not hold it for the 10 minutes.
+        Task<LocalPaid> Wait(LocalRequest r) => r.AwaitPaidAsync(new CancellationTokenSource(15000).Token);
+        async Task<bool> Refuses(int port)
+        {
+            try { using var c = new TcpClient(); await c.ConnectAsync(IPAddress.Loopback, port); return false; }
+            catch (SocketException) { return true; }
+        }
+        var play0 = p["cases"]![0]!;
+        var apple0 = a["cases"]![0]!;
+        string AppleJws() => apple0["jws"]!.GetValue<string>();
+        const string Taken = "{\"v\":1,\"taken\":true}";
+
+        // The good path, Google: Android phone (Play proof) and pt; hello carries the token whose hash is in the QR.
+        {
+            var kept = new MemoryPassStore();
+            var local = NewLocal(kept);
+            using var req = await local.MakeRequestAsync("google", OpenBrowser);
+            var (id, _, port, hash) = QrOf(req.Qr);
+            Check(forms.Count == 1 && !forms[0].ContainsKey("client_secret") && forms[0].Keys.Order().SequenceEqual(["client_id", "code", "code_verifier", "grant_type", "redirect_uri"]), "1.36 local form: Google's token call sends no client secret");
+            Check(authQuery!["scope"] == "openid" && authQuery["code_challenge_method"] == "S256" && authQuery["client_id"] == desktopClient && authQuery["redirect_uri"].StartsWith("http://127.0.0.1:")
+                && authQuery["code_challenge"] == B64(SHA256.HashData(Encoding.ASCII.GetBytes(forms[0]["code_verifier"]))) && forms[0]["redirect_uri"] == authQuery["redirect_uri"],
+                "1.36 local form: Google's flow for desktop apps: loopback, PKCE S256, scope openid");
+            Check(authNonce == LocalProofs.Nonce("lbl2", id), "1.36 local form: the Google token is made for nonce lbl2|id");
+            var waiting = Wait(req);
+            var phone = Phone(req.Qr, ReplyJson(id, "google", data: play0["data"]!.GetValue<string>(), sig: play0["sig"]!.GetValue<string>(), pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", id), "subject-A")));
+            var paid = await waiting;
+            var (hello, back) = await phone;
+            var tok = JsonNode.Parse(hello!)!["t"]!.GetValue<string>();
+            Check(hash == B64(SHA256.HashData(Encoding.UTF8.GetBytes(tok))) && LocalProofs.VerifyIdentityToken(tok, "google", JsonNode.Parse(jwksText)!, [desktopClient], LocalProofs.Nonce("lbl2", id), now).Sub == "subject-A", "1.36 local form: the hello carries the device's own token, whose hash is the QR's");
+            Check(back == Taken, "1.36 local form: the phone is answered with a sealed taken");
+            Check(paid == new LocalPaid("monthly", DateTimeOffset.FromUnixTimeSeconds(nowSec - 60).AddDays(31), "google"), "1.36 local form: a Play proof counts 31 days from pt's iat");
+            Check(await Refuses(port), "1.36 local form: the listener is closed once a reply is taken");
+            Check(local.PaidUntil() == paid && local.SignedInProvider == "google" && keyFetches == 1, "1.36 local form: kept and checked again (Google's keys fetched once)");
+            Check(Outcome(() => { local.Accept(new LocalReply(id, "google")); return "ok"; }) == "error:request_gone", "1.36 local form: a second reply finds no open request");
+            local.Clock = () => paid.Until!.Value.AddSeconds(1);
+            Check(local.PaidUntil() is null, "1.36 local form: a Play proof ends with its period");
+            local.Clock = () => now;
+            local.SignOutLocal();
+            Check(local.PaidUntil() is null && local.SignedInProvider is null && kept.Read() is null, "1.36 local form: sign-out removes what is kept");
+        }
+
+        // Apple, from an iPhone to a device that is not Apple's: no t in the hello, at in the reply; at's provider and subject are kept; the proof's own end.
+        {
+            var kept = new MemoryPassStore();
+            var local = NewLocal(kept);
+            using var req = await local.MakeRequestAsync("apple");
+            var (id, _, _, hash) = QrOf(req.Qr);
+            Check(hash is null, "1.36 local form: an Apple QR has no token hash");
+            var waiting = Wait(req);
+            var phone = Phone(req.Qr, ReplyJson(id, "apple", jws: AppleJws(), at: Jwt("dev.example.app", LocalProofs.Nonce("lbp2", id), "iphone-sub", apple: true)));
+            var paid = await waiting;
+            var (hello, back) = await phone;
+            Check(JsonNode.Parse(hello!)!["t"] is null && back == Taken, "1.36 local form: no t in an Apple hello; taken");
+            Check(paid == new LocalPaid("monthly", DateTimeOffset.FromUnixTimeMilliseconds(1797552000000), "apple") && local.SignedInProvider == "apple", "1.36 local form: Apple's proof ends at its own date; at's provider is kept");
+            local.Clock = () => DateTimeOffset.FromUnixTimeMilliseconds(1797552000000).AddSeconds(1);
+            Check(local.PaidUntil() is null, "1.36 local form: an Apple proof ends with its own date");
+        }
+
+        // An iPhone signed in with Google answering a Google request: pt follows the hello, the Apple proof's own end counts.
+        {
+            var local = NewLocal();
+            using var req = await local.MakeRequestAsync("google", OpenBrowser);
+            var id = QrOf(req.Qr).Id;
+            var waiting = Wait(req);
+            var phone = Phone(req.Qr, ReplyJson(id, "apple", jws: AppleJws(), pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", id), "subject-A")));
+            var paid = await waiting;
+            await phone;
+            Check(paid == new LocalPaid("monthly", DateTimeOffset.FromUnixTimeMilliseconds(1797552000000), "apple"), "1.36 local form: an Apple proof with a Google pt ends at the proof's own date");
+        }
+
+        // Another account: refused, and the phone gets no taken.
+        {
+            var local = NewLocal();
+            using var req = await local.MakeRequestAsync("google", OpenBrowser);
+            var id = QrOf(req.Qr).Id;
+            var waiting = Wait(req);
+            var phone = Phone(req.Qr, ReplyJson(id, "apple", jws: AppleJws(), pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", id), "someone-else")));
+            var e = await Fails(() => waiting);
+            Check(e.Code == "other_account" && e.Message == "other_account" && (await phone).Back is null && local.PaidUntil() is null, "1.36 local form: another Google account is other_account; nothing kept, no taken");
+        }
+
+        // A connection that does not open is dropped and the listener waits on; a length over 16 KiB likewise; then a good phone is taken.
+        {
+            var local = NewLocal();
+            using var req = await local.MakeRequestAsync("apple");
+            var (id, k, port, _) = QrOf(req.Qr);
+            var waiting = Wait(req);
+            Check((await Phone(req.Qr, ReplyJson(id, "none"), RandomNumberGenerator.GetBytes(16))).Back is null, "1.36 local form: an open sealed under another key is dropped, and no hello is sent");
+            using (var c = new TcpClient())
+            {
+                await c.ConnectAsync(IPAddress.Loopback, port);
+                var s = c.GetStream();
+                await s.WriteAsync(LocalWire.Seal(k, id, "open", "{\"v\":1}"));
+                await LocalWire.ReadFrameAsync(s, k, id, "hello", default);
+                await s.WriteAsync(new byte[] { 0, 0, 0x40, 1 });
+                var eof = false;
+                try { eof = await s.ReadAsync(new byte[1]) == 0; } catch (IOException) { eof = true; }
+                Check(eof, "1.36 local form: a frame over 16 KiB is dropped before its body");
+            }
+            using (var c = new TcpClient()) { await c.ConnectAsync(IPAddress.Loopback, port); } // a connection that only goes away
+            // The open frame comes first: a reply sent with no open is dropped, and no hello was sent to it.
+            using (var c = new TcpClient())
+            {
+                await c.ConnectAsync(IPAddress.Loopback, port);
+                var s = c.GetStream();
+                await s.WriteAsync(LocalWire.Seal(k, id, "reply", ReplyJson(id, "none")));
+                var got = -1;
+                try { got = await s.ReadAsync(new byte[1]); } catch (IOException) { got = 0; }
+                Check(got == 0, "1.36 local form: a connection that sends a reply and no open is dropped without a hello");
+            }
+            Check(!waiting.IsCompleted, "1.36 local form: the listener waits on after dropped connections");
+            var phone = Phone(req.Qr, ReplyJson(id, "apple", jws: AppleJws(), at: Jwt("dev.example.app", LocalProofs.Nonce("lbp2", id), "iphone-sub", apple: true)));
+            Check((await waiting).ProductId == "monthly" && (await phone).Back == Taken, "1.36 local form: a good reply after dropped ones is taken");
+            Check(await Refuses(port), "1.36 local form: a second reply finds the listener closed");
+        }
+
+        // 8 connections that say nothing hold every slot until their open is due (here 300 ms, 5 s in use); then they are dropped and the good phone gets in.
+        {
+            var local = NewLocal();
+            local.OpenTimeout = TimeSpan.FromMilliseconds(300);
+            using var req = await local.MakeRequestAsync("apple");
+            var (id, _, port, _) = QrOf(req.Qr);
+            var silent = new List<TcpClient>();
+            for (var i = 0; i < 8; i++) { var c = new TcpClient(); await c.ConnectAsync(IPAddress.Loopback, port); silent.Add(c); }
+            var dropped = 0;
+            foreach (var c in silent)
+            {
+                using var limit = new CancellationTokenSource(3000);
+                try { if (await c.GetStream().ReadAsync(new byte[1], limit.Token) == 0) dropped++; } catch (Exception e) when (e is IOException or OperationCanceledException) { if (!limit.IsCancellationRequested) dropped++; }
+            }
+            foreach (var c in silent) c.Dispose();
+            Check(dropped == 8, "1.36 local form: 8 connections with no open are all dropped when the open is due");
+            var waiting = Wait(req);
+            var phone = Phone(req.Qr, ReplyJson(id, "apple", jws: AppleJws(), at: Jwt("dev.example.app", LocalProofs.Nonce("lbp2", id), "iphone-sub", apple: true)));
+            Check((await waiting).ProductId == "monthly" && (await phone).Back == Taken, "1.36 local form: after the silent connections the good phone is taken");
+        }
+
+        // The 10 minutes (here 300 ms) close the listener; no address is unreachable_same_wifi at once, before any browser.
+        {
+            var local = NewLocal();
+            local.Lifetime = TimeSpan.FromMilliseconds(300);
+            using var req = await local.MakeRequestAsync("apple");
+            var port = QrOf(req.Qr).Port;
+            Check((await Fails(() => Wait(req))).Code == "request_expired" && await Refuses(port), "1.36 local form: the request closes when its time ends");
+            var none = NewLocal(addresses: () => []);
+            Check((await Fails(() => none.MakeRequestAsync("apple"))).Code == "unreachable_same_wifi", "1.36 local form: no private address is unreachable_same_wifi");
+            var opened = false;
+            Check((await Fails(() => none.MakeRequestAsync("google", _ => { opened = true; return Task.CompletedTask; }))).Code == "unreachable_same_wifi" && !opened, "1.36 local form: no private address fails at once, before Google's browser");
+            using var r2 = await NewLocal().MakeRequestAsync("apple");
+            r2.Dispose();
+            Check(await Refuses(QrOf(r2.Qr).Port), "1.36 local form: Dispose closes the listener");
+        }
+
+        // accept's refusals, each with its code. An Apple request needs no browser: every store-proof refusal of the vectors is asked of it (a Play proof there is request_invalid when it holds).
+        {
+            var local = NewLocal();
+            await local.KeysAsync("apple", default);
+            async Task<string> Asked(string provider, Func<string, LocalReply> reply)
+            {
+                using var req = await local.MakeRequestAsync(provider, OpenBrowser);
+                return Outcome(() => { local.Accept(reply(QrOf(req.Qr).Id)); return "ok"; });
+            }
+            string At(string id) => Jwt("dev.example.app", LocalProofs.Nonce("lbp2", id), "iphone-sub", apple: true);
+            string Pt(string id, string sub = "subject-A") => Jwt(androidClient, LocalProofs.Nonce("lbp2", id), sub);
+            Check(Outcome(() => { local.Accept(new LocalReply("unknown-id", "none")); return "ok"; }) == "error:request_gone", "1.36 local form: a reply for no open request is request_gone");
+            Group("accept of an apple proof", a["cases"]!.AsArray().Select(c => (c!["name"]!.GetValue<string>(),
+                Asked("apple", id => new LocalReply(id, "apple", Jws: c["jws"]!.GetValue<string>(), At: At(id))).GetAwaiter().GetResult(), c["expect"]!["error"] is { } er ? "error:" + er.GetValue<string>() : "ok")));
+            Group("accept of a play proof", p["cases"]!.AsArray().Select(c => (c!["name"]!.GetValue<string>(),
+                Asked("apple", id => new LocalReply(id, "google", Data: c["data"]!.GetValue<string>(), Sig: c["sig"]!.GetValue<string>(), At: At(id))).GetAwaiter().GetResult(), c["expect"]!["error"] is { } er ? "error:" + er.GetValue<string>() : "error:request_invalid")));
+            Check(await Asked("apple", id => new LocalReply(id, "none")) == "error:not_paid", "1.36 local form: none is not_paid");
+            Check(await Asked("apple", id => new LocalReply(id, "apple", Jws: AppleJws())) == "error:request_invalid", "1.36 local form: a reply without at to a request without t is request_invalid");
+            Check(await Asked("apple", id => new LocalReply(id, "apple", Jws: AppleJws(), At: Jwt("dev.example.app", LocalProofs.Nonce("lbl2", id), "iphone-sub", apple: true))) == "error:other_request", "1.36 local form: at made for the lbl2 nonce is other_request");
+            Check(await Asked("apple", id => new LocalReply(id, "apple", Jws: AppleJws(), At: Jwt("dev.example.app", LocalProofs.Nonce("lbp2", "another"), "iphone-sub", apple: true))) == "error:other_request", "1.36 local form: at of another request is other_request");
+            Check(await Asked("apple", id => new LocalReply(id, "apple", Jws: AppleJws(), At: Jwt("not-this-app", LocalProofs.Nonce("lbp2", id), "iphone-sub", apple: true))) == "error:request_invalid", "1.36 local form: at for another audience is request_invalid");
+            Check(await Asked("apple", id => new LocalReply(id, "apple", Jws: AppleJws(), At: Jwt("dev.example.app", LocalProofs.Nonce("lbp2", id), "iphone-sub"))) == "error:request_invalid", "1.36 local form: a Google token as at is request_invalid");
+            Check(await Asked("apple", id => new LocalReply(id, "xyz", At: At(id))) == "error:request_invalid", "1.36 local form: an unknown store is request_invalid");
+            Check(await Asked("google", id => new LocalReply(id, "apple", Jws: AppleJws())) == "error:request_invalid", "1.36 local form: a reply without pt to a request with t is request_invalid");
+            Check(await Asked("google", id => new LocalReply(id, "apple", Jws: AppleJws(), At: At(id))) == "error:request_invalid", "1.36 local form: at does not stand for pt");
+            Check(await Asked("google", id => new LocalReply(id, "apple", Jws: AppleJws(), Pt: Pt(id, "someone-else"))) == "error:other_account", "1.36 local form: pt of another subject is other_account");
+            Check(await Asked("google", id => new LocalReply(id, "apple", Jws: AppleJws(), Pt: Jwt(androidClient, LocalProofs.Nonce("lbl2", id), "subject-A"))) == "error:other_request", "1.36 local form: the device's own token as pt is other_request");
+            Check(await Asked("google", id => new LocalReply(id, "google", Data: play0["data"]!.GetValue<string>(), Sig: play0["sig"]!.GetValue<string>(), Pt: Pt(id))) == "ok", "1.36 local form: a Play proof with pt is accepted");
+        }
+
+        // Google's sign-in for desktop apps by itself: no client secret, the nonce checked, a cancel, nothing kept after a failure.
+        {
+            forms.Clear();
+            var kept = new MemoryPassStore();
+            var local = NewLocal(kept);
+            await local.SignInLocalAsync("google", OpenBrowser);
+            Check(local.SignedInProvider == "google" && forms.Count == 1 && !forms[0].ContainsKey("client_secret") && forms[0]["grant_type"] == "authorization_code" && forms[0]["client_id"] == desktopClient, "1.36 local form: SignInLocal keeps provider and subject; no client secret was sent");
+            Check(authQuery!["code_challenge"] == B64(SHA256.HashData(Encoding.ASCII.GetBytes(forms[0]["code_verifier"]))), "1.36 local form: the code verifier answers the S256 challenge");
+            local.SignOutLocal();
+            nonceOverride = "another-nonce";
+            var other = NewLocal();
+            var e = await Fails(() => other.SignInLocalAsync("google", OpenBrowser));
+            Check(e.Code == "other_request" && other.SignedInProvider is null, "1.36 local form: a token whose nonce is not the one sent is refused (other_request)");
+            nonceOverride = null;
+            Check((await Fails(() => NewLocal().SignInLocalAsync("google", async u => { var q = u.Query; await plain.GetAsync(Uri.UnescapeDataString(q.Split("redirect_uri=")[1].Split('&')[0]) + "?error=access_denied"); }))).Code == "signin_cancelled", "1.36 local form: the person's cancel is signin_cancelled");
+            Check((await Fails(() => NewLocal().SignInLocalAsync("google", async u => { var q = u.Query; await plain.GetAsync(Uri.UnescapeDataString(q.Split("redirect_uri=")[1].Split('&')[0]) + "?code=x&state=wrong"); }))).Code == "signin_failed", "1.36 local form: a return with another state is signin_failed");
+            Check((await Fails2<NotSupportedException>(() => NewLocal().SignInLocalAsync("apple"))).Message.Contains("not offered on a desktop"), "1.36 local form: Apple is not offered on a desktop (a clear exception)");
+            nonceOverride = null;
+            signSub = "subject-A";
+        }
+    }
+}
+
 Console.WriteLine("desktop checks: all passed");
 return 0;
 
@@ -480,6 +872,12 @@ static async Task<LoginBillingException> Fails(Func<Task> f)
 {
     try { await f(); } catch (LoginBillingException e) { return e; }
     throw new Exception("expected LoginBillingException");
+}
+
+static async Task<T> Fails2<T>(Func<Task> f) where T : Exception
+{
+    try { await f(); } catch (T e) { return e; }
+    throw new Exception("expected " + typeof(T).Name);
 }
 
 static HttpRequestMessage Req(HttpMethod m, string url, string? bearer)
@@ -510,6 +908,17 @@ static void Check(bool ok, string what)
 {
     if (!ok) { Console.Error.WriteLine("FAILED: " + what); Environment.Exit(1); }
     Console.WriteLine("ok: " + what);
+}
+
+// Answers every request through one function (status 200 or what it says); the answer carries its request, as a real handler's does.
+sealed class FakeHttp(Func<HttpRequestMessage, string, HttpResponseMessage> answer) : HttpMessageHandler
+{
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var r = answer(request, request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken));
+        r.RequestMessage = request;
+        return r;
+    }
 }
 
 sealed class MemoryHomeStore : IHomeStore
