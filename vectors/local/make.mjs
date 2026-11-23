@@ -88,6 +88,7 @@ const apple = {
     { name: "revoked", jws: jws(tx({ revocationDate: NOW - DAY })), expect: { error: "revoked" } },
     { name: "a period that has ended", jws: jws(tx({ expiresDate: NOW - 1 })), expect: { error: "ended" } },
     { name: "a sandbox transaction while sandbox is off", jws: jws(tx({ environment: "Sandbox" })), expect: { error: "sandbox_refused" } },
+    { name: "an environment other than Production or Sandbox (Xcode)", jws: jws(tx({ environment: "Xcode" })), expect: { error: "proof_invalid" } },
     { name: "not a JWS", jws: "not.a.jws", expect: { error: "proof_invalid" } },
   ],
   sandboxOn: { name: "a sandbox transaction while sandbox is on", jws: jws(tx({ environment: "Sandbox" })), expect: { ok: true, productId: "monthly", until: NOW + 25 * DAY, original: "2000000000" } },

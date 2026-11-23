@@ -91,3 +91,10 @@ The app side (0.16.0): one `HomeConnection` per home server, from the client par
 - Kotlin: `cd android && ./gradlew test` (JDK 21, Android SDK platform 36).
 - .NET Android: `android/dotnet/build.sh` (needs dotnet 10 with the android workload): facade tests, the .nupkg in `android/dotnet/out`, and a Release build of the sample with R8 warnings on.
 - Swift: `swift test` on a Mac (no signing); StoreKit and Keychain tests need an app process: `cd apple/StoreKitHost && xcodebuild test -project StoreKitHost.xcodeproj -scheme StoreKitHost -destination 'platform=iOS Simulator,name=<device>' CODE_SIGNING_ALLOWED=NO` (the Keychain test runs only with a signed host and `TEST_RUNNER_LB_KEYCHAIN_TEST=1`).
+
+## The local form (0.20.0, contract 1.36): two devices, no server
+For a product whose users keep no account anywhere: the device that wants in (Windows, Linux, a second phone or tablet) shows a QR; the person's phone, signed in with Apple or Google and holding the purchase, reads it and answers directly over the same Wi-Fi; the device checks the store's own signed proof and opens. The rules: docs/local-form.md; the API per language: docs/function-diagram.md, "The local form".
+- Desktop (C#): `var local = new DesktopLocal(new LocalConfig(audiences, googleDesktopClientId, appleRules, playRules), LocalStore.ForApp("YourApp"));` `await local.SignInLocalAsync("google")` (or nothing, to let an iPhone sign in for it with Apple); `using var req = await local.MakeRequestAsync("google" or "apple");` show `req.Qr`; `var paid = await req.AwaitPaidAsync();` at every start `local.PaidUntil()` (null: ended or never paid: make a new QR).
+- Phone: `answer(qr, confirm)` (Kotlin `AndroidLocal`, C# `LocalForm.AnswerAsync`, Swift `LocalForm.answer(qr:confirm:)`).
+- Your duties: declare local network access (Apple NSLocalNetworkUsageDescription; Android ACCESS_LOCAL_NETWORK and call `registerLocalNetwork` in onCreate); tell people both devices must be on the same Wi-Fi, marked as a private network on Windows.
+- Development release until the one audit; not proven until real devices run it (see the release notes).

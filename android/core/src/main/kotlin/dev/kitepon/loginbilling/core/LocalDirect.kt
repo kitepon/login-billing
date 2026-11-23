@@ -277,10 +277,10 @@ class LocalSession internal constructor(private val socket: Socket, private val 
         try { socket.getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "reply", reply)); flush() } } catch (_: IOException) { throw LoginBillingException("unreachable_same_wifi") }
     }
 
-    /** The wanting device's sealed "taken"; anything else (it refused the reply, or closed) is reply_refused. */
+    /** The wanting device's sealed "taken"; anything else (it refused the reply, or closed) is device_refused. */
     fun readTaken() {
         val ok = try { localJsonOf(LocalFrames.read(socket.getInputStream(), qr.key, qr.id, "taken")).let { (it["taken"] as? JsonPrimitive)?.contentOrNull == "true" } } catch (_: Exception) { false }
-        if (!ok) throw LoginBillingException("reply_refused")
+        if (!ok) throw LoginBillingException("device_refused")
     }
 
     override fun close() { try { socket.close() } catch (_: IOException) {} }
