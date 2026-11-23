@@ -1,7 +1,7 @@
-// Makes vectors/local/cases.json for the local form (contract 1.35 section 10): every part checks every case.
+// Makes vectors/local/cases.json for the local form (contract 1.36 section 10, the direct path): every part checks every case.
 // Run: node vectors/local/make.mjs  (needs openssl 3.4+ for the fixed certificate dates). The outputs are committed; a new run makes new keys.
 import { execFileSync } from "node:child_process";
-import { createHash, createSign, generateKeyPairSync, randomBytes, sign as edSign, createPrivateKey } from "node:crypto";
+import { createCipheriv, createHash, createSign, generateKeyPairSync, randomBytes, sign as edSign, createPrivateKey } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -121,30 +121,30 @@ for (const c of playCases.cases) if (c.sig === null) c.sig = sigOf(c.data);
 const idk = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const idOther = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const jwk = { ...idk.publicKey.export({ format: "jwk" }), kid: "test-kid", alg: "RS256", use: "sig" };
-const SERVER = "https://home.example:8443";
 const REQ = b64u(Buffer.alloc(16, 7));
-const nonceOf = (prefix, id, server) => b64u(createHash("sha256").update(prefix + "|" + id + "|" + server).digest());
+// 1.36: a nonce binds to the request id only (no server takes part); lbl2 for the wanting device's token, lbp2 for the phone's token.
+const nonceOf = (prefix, id) => b64u(createHash("sha256").update(prefix + "|" + id).digest());
 const jwt = (claims, { k = idk.privateKey, kid = "test-kid", alg = "RS256", tamper = false } = {}) => {
   const input = b64u(JSON.stringify({ alg, kid, typ: "JWT" })) + "." + b64u(JSON.stringify(claims));
   const sig = alg === "none" ? "" : createSign("SHA256").update(input).sign(k).toString("base64url");
   if (!tamper) return input + "." + sig;
   return input.slice(0, -2) + (input.slice(-2) === "AA" ? "AB" : "AA") + "." + sig;
 };
-const claims = (o = {}) => ({ iss: "https://accounts.google.com", aud: "desktop-client.apps.googleusercontent.com", sub: "subject-A", iat: Math.floor(NOW / 1000) - 60, exp: Math.floor(NOW / 1000) + 3000, nonce: nonceOf("lbl1", REQ, SERVER), ...o });
+const claims = (o = {}) => ({ iss: "https://accounts.google.com", aud: "desktop-client.apps.googleusercontent.com", sub: "subject-A", iat: Math.floor(NOW / 1000) - 60, exp: Math.floor(NOW / 1000) + 3000, nonce: nonceOf("lbl2", REQ), ...o });
 const tokens = {
   jwks: { keys: [jwk] },
   config: { audiences: ["desktop-client.apps.googleusercontent.com", "android-web.apps.googleusercontent.com", "dev.example.app"], issuers: { google: ["https://accounts.google.com", "accounts.google.com"], apple: ["https://appleid.apple.com"] } },
   now: NOW,
-  server: SERVER,
   requestId: REQ,
-  nonceRule: "nonce = base64url(SHA-256(prefix + '|' + id + '|' + serverOrigin)); prefix lbl1 for a request's token, lbr1 for a phone's token in a Google reply (id = the request id or the pairing id). The two prefixes differ so a request's own token can never stand as a phone's token.",
-  requestNonce: nonceOf("lbl1", REQ, SERVER),
-  replyNonce: nonceOf("lbr1", REQ, SERVER),
+  nonceRule: "nonce = base64url(SHA-256(prefix + '|' + request id)); prefix lbl2 for the wanting device's own token (Google), lbp2 for the phone's token in a reply (Google pt, Apple at). The prefixes differ so the wanting device's own token can never stand as the phone's.",
+  requestNonce: nonceOf("lbl2", REQ),
+  replyNonce: nonceOf("lbp2", REQ),
   cases: [
     { name: "a request token", use: "request", provider: "google", token: jwt(claims()), expect: { ok: true, sub: "subject-A", iat: Math.floor(NOW / 1000) - 60 } },
     { name: "an Apple request token", use: "request", provider: "apple", token: jwt(claims({ iss: "https://appleid.apple.com", aud: "dev.example.app", sub: "apple-subject" })), expect: { ok: true, sub: "apple-subject", iat: Math.floor(NOW / 1000) - 60 } },
-    { name: "a phone's token in a Google reply", use: "reply", provider: "google", token: jwt(claims({ aud: "android-web.apps.googleusercontent.com", nonce: nonceOf("lbr1", REQ, SERVER) })), expect: { ok: true, sub: "subject-A", iat: Math.floor(NOW / 1000) - 60 } },
-    { name: "a request's own token used as a phone's token", use: "reply", provider: "google", token: jwt(claims()), expect: { error: "other_server" } },
+    { name: "a phone's Google token in a reply", use: "reply", provider: "google", token: jwt(claims({ aud: "android-web.apps.googleusercontent.com", nonce: nonceOf("lbp2", REQ) })), expect: { ok: true, sub: "subject-A", iat: Math.floor(NOW / 1000) - 60 } },
+    { name: "the wanting device's own token used as a phone's token", use: "reply", provider: "google", token: jwt(claims()), expect: { error: "other_request" } },
+    { name: "an iPhone's Apple token in a reply (a non-Apple wanting device)", use: "reply", provider: "apple", token: jwt(claims({ iss: "https://appleid.apple.com", aud: "dev.example.app", sub: "apple-subject", nonce: nonceOf("lbp2", REQ) })), expect: { ok: true, sub: "apple-subject", iat: Math.floor(NOW / 1000) - 60 } },
     { name: "a changed byte", use: "request", provider: "google", token: jwt(claims(), { tamper: true }), expect: { error: "request_invalid" } },
     { name: "signed by another key", use: "request", provider: "google", token: jwt(claims(), { k: idOther.privateKey }), expect: { error: "request_invalid" } },
     { name: "a key id the provider does not publish", use: "request", provider: "google", token: jwt(claims(), { kid: "unknown" }), expect: { error: "request_invalid" } },
@@ -154,13 +154,69 @@ const tokens = {
     { name: "Google's issuer on an Apple request", use: "request", provider: "apple", token: jwt(claims()), expect: { error: "request_invalid" } },
     { name: "an audience the product does not configure", use: "request", provider: "google", token: jwt(claims({ aud: "someone-else.apps.googleusercontent.com" })), expect: { error: "request_invalid" } },
     { name: "expired", use: "request", provider: "google", token: jwt(claims({ exp: Math.floor(NOW / 1000) - 1 })), expect: { error: "request_expired" } },
-    { name: "a request for another server", use: "request", provider: "google", token: jwt(claims({ nonce: nonceOf("lbl1", REQ, "https://other.example") })), expect: { error: "other_server" } },
-    { name: "a token of another request", use: "request", provider: "google", token: jwt(claims({ nonce: nonceOf("lbl1", b64u(Buffer.alloc(16, 8)), SERVER) })), expect: { error: "other_server" } },
-    { name: "no nonce", use: "request", provider: "google", token: jwt(claims({ nonce: undefined })), expect: { error: "other_server" } },
+    { name: "a token of another request", use: "request", provider: "google", token: jwt(claims({ nonce: nonceOf("lbl2", b64u(Buffer.alloc(16, 8))) })), expect: { error: "other_request" } },
+    { name: "a 1.35 nonce (bound to a server)", use: "request", provider: "google", token: jwt(claims({ nonce: b64u(createHash("sha256").update("lbl1|" + REQ + "|https://home.example:8443").digest()) })), expect: { error: "other_request" } },
+    { name: "no nonce", use: "request", provider: "google", token: jwt(claims({ nonce: undefined })), expect: { error: "other_request" } },
   ],
 };
 
-const out = { about: "contract 1.35 section 10; made by vectors/local/make.mjs; the test root stands in for Apple Root CA - G3 (apple-root-ca-g3.pem), which no test can sign under", apple, play: playCases, tokens };
+// ---- the sealed frames of the direct path: AES-128-GCM under the QR's one-time key; AAD "lbl2|<request id>|<direction>" ----
+const KEY = Buffer.alloc(16, 3);
+const seal = (plain, { key = KEY, id = REQ, dir = "reply", iv = randomBytes(12) } = {}) => {
+  const c = createCipheriv("aes-128-gcm", key, iv);
+  c.setAAD(Buffer.from("lbl2|" + id + "|" + dir));
+  const body = Buffer.concat([iv, c.update(Buffer.from(plain)), c.final(), c.getAuthTag()]);
+  const len = Buffer.alloc(4); len.writeUInt32BE(body.length);
+  return Buffer.concat([len, body]).toString("base64");
+};
+const reply = JSON.stringify({ v: 1, id: REQ, s: "apple", jws: apple.cases[0].jws });
+const goodFrame = seal(reply);
+const changed = Buffer.from(goodFrame, "base64"); changed[20] ^= 1;
+const tooLong = Buffer.alloc(4); tooLong.writeUInt32BE(16 * 1024 + 1);
+const hello = JSON.stringify({ v: 1, t: tokens.cases[0].token });
+const frames = {
+  key: KEY.toString("base64url"),
+  requestId: REQ,
+  rule: "a frame = 4-byte big-endian length + (12-byte random nonce || ciphertext || 16-byte tag); AES-128-GCM under the QR's key; AAD = UTF-8 'lbl2|' + request id + '|' + direction (hello: wanting device to phone; reply: phone to wanting device; taken: wanting device to phone); a length over 16 KiB is refused before the body is read",
+  cases: [
+    { name: "a reply", dir: "reply", frame: goodFrame, expect: { ok: true, plain: reply } },
+    { name: "a hello with a Google token", dir: "hello", frame: seal(hello, { dir: "hello" }), expect: { ok: true, plain: hello } },
+    { name: "taken", dir: "taken", frame: seal(JSON.stringify({ v: 1, taken: true }), { dir: "taken" }), expect: { ok: true, plain: JSON.stringify({ v: 1, taken: true }) } },
+    { name: "sealed with another key", dir: "reply", frame: seal(reply, { key: Buffer.alloc(16, 4) }), expect: { error: "sealed_invalid" } },
+    { name: "sealed for another request", dir: "reply", frame: seal(reply, { id: b64u(Buffer.alloc(16, 8)) }), expect: { error: "sealed_invalid" } },
+    { name: "a hello opened as a reply (another direction)", dir: "reply", frame: seal(reply, { dir: "hello" }), expect: { error: "sealed_invalid" } },
+    { name: "a changed byte", dir: "reply", frame: changed.toString("base64"), expect: { error: "sealed_invalid" } },
+    { name: "shorter than a nonce and a tag", dir: "reply", frame: Buffer.concat([Buffer.from([0, 0, 0, 10]), Buffer.alloc(10)]).toString("base64"), expect: { error: "sealed_invalid" } },
+    { name: "a length over 16 KiB", dir: "reply", frame: tooLong.toString("base64"), expect: { error: "frame_too_long" } },
+  ],
+};
+
+// ---- the QR: lbq4: + base64url(JSON { v, id, k, a, p, h? }); the phone connects only to private addresses (1.36, rulings before the build, 5) ----
+const qrOf = (o) => "lbq4:" + b64u(JSON.stringify({ v: 1, id: REQ, k: KEY.toString("base64url"), a: ["192.168.1.20"], p: 51234, ...o }));
+const tokenHash = b64u(createHash("sha256").update(tokens.cases[0].token).digest());
+const qr = {
+  rule: "lbq4: + base64url(JSON { v: 1, id: request id (16 bytes), k: one-time key (16 bytes), a: 1 to 4 private addresses, p: port 1..65535, h?: base64url SHA-256 of the Google token sent in the hello }); private = IPv4 10/8, 172.16/12, 192.168/16 and IPv6 fc00::/7, nothing else",
+  cases: [
+    { name: "an Apple-style request (no token hash)", qr: qrOf({}), expect: { ok: true, id: REQ, addresses: ["192.168.1.20"], port: 51234, hash: null } },
+    { name: "a Google request with the token's hash, two addresses", qr: qrOf({ a: ["10.0.0.5", "fd12:3456:789a::5"], h: tokenHash }), expect: { ok: true, id: REQ, addresses: ["10.0.0.5", "fd12:3456:789a::5"], port: 51234, hash: tokenHash } },
+    { name: "172.31 is private", qr: qrOf({ a: ["172.31.255.1"] }), expect: { ok: true, id: REQ, addresses: ["172.31.255.1"], port: 51234, hash: null } },
+    { name: "a public IPv4 address", qr: qrOf({ a: ["203.0.113.5"] }), expect: { error: "qr_invalid" } },
+    { name: "172.32 is not private", qr: qrOf({ a: ["172.32.0.1"] }), expect: { error: "qr_invalid" } },
+    { name: "a shared (CGNAT) address", qr: qrOf({ a: ["100.64.0.1"] }), expect: { error: "qr_invalid" } },
+    { name: "a global IPv6 address", qr: qrOf({ a: ["2001:db8::5"] }), expect: { error: "qr_invalid" } },
+    { name: "a link-local address", qr: qrOf({ a: ["169.254.1.1"] }), expect: { error: "qr_invalid" } },
+    { name: "loopback", qr: qrOf({ a: ["127.0.0.1"] }), expect: { error: "qr_invalid" } },
+    { name: "a host name, not an address", qr: qrOf({ a: ["pc.local"] }), expect: { error: "qr_invalid" } },
+    { name: "one public among private addresses", qr: qrOf({ a: ["192.168.1.20", "8.8.8.8"] }), expect: { error: "qr_invalid" } },
+    { name: "five addresses", qr: qrOf({ a: ["10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5"] }), expect: { error: "qr_invalid" } },
+    { name: "a key of 8 bytes", qr: qrOf({ k: b64u(Buffer.alloc(8, 1)) }), expect: { error: "qr_invalid" } },
+    { name: "an id of 8 bytes", qr: qrOf({ id: b64u(Buffer.alloc(8, 1)) }), expect: { error: "qr_invalid" } },
+    { name: "port 0", qr: qrOf({ p: 0 }), expect: { error: "qr_invalid" } },
+    { name: "the 1.35 QR", qr: "lbq3:" + REQ + ".abc", expect: { error: "qr_invalid" } },
+  ],
+};
+
+const out = { about: "contract 1.36 section 10; made by vectors/local/make.mjs; the test root stands in for Apple Root CA - G3 (apple-root-ca-g3.pem), which no test can sign under", apple, play: playCases, tokens, frames, qr };
 writeFileSync(join(here, "cases.json"), JSON.stringify(out, null, 2) + "\n");
 rmSync(tmp, { recursive: true, force: true });
-console.log("vectors/local/cases.json:", apple.cases.length + 1, "apple,", playCases.cases.length, "play,", tokens.cases.length, "token cases");
+console.log("vectors/local/cases.json:", apple.cases.length + 1, "apple,", playCases.cases.length, "play,", tokens.cases.length, "token,", frames.cases.length, "frame,", qr.cases.length, "qr cases");
