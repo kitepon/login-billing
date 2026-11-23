@@ -34,6 +34,8 @@ final class AppleSignIn: NSObject, ASAuthorizationControllerDelegate, ASAuthoriz
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 self.continuation = continuation
+                // A cancel that came before this point found no continuation to end: end here, before the sheet shows.
+                if Task.isCancelled { return finish(.failure(LoginBillingError(code: "signin_cancelled"))) }
                 let controller = ASAuthorizationController(authorizationRequests: [Self.makeRequest(nonce: nonce)])
                 controller.delegate = self
                 controller.presentationContextProvider = self
