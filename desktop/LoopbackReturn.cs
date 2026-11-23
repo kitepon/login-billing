@@ -26,8 +26,8 @@ internal sealed class LoopbackReturn : IDisposable
         Address = "http://127.0.0.1:" + ((IPEndPoint)listener.LocalEndpoint).Port + path;
     }
 
-    /// <summary>The return's query parameters, or null when nothing came within <paramref name="timeout"/>.</summary>
-    public async Task<Dictionary<string, string>?> AwaitAsync(TimeSpan timeout, CancellationToken ct)
+    /// <summary>The return's query parameters, or null when nothing came within <paramref name="timeout"/>. With <paramref name="state"/> (1.38), an <c>error</c> return that does not carry it is not the return: it gets 404 and the wait goes on.</summary>
+    public async Task<Dictionary<string, string>?> AwaitAsync(TimeSpan timeout, CancellationToken ct, string? state = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(timeout);
@@ -49,6 +49,11 @@ internal sealed class LoopbackReturn : IDisposable
                     continue;
                 }
                 var p = Parse(q.Length > 1 ? q[1] : "");
+                if (state is not null && p.ContainsKey("error") && p.GetValueOrDefault("state") != state)
+                {
+                    await Respond(stream, 404, "Not found.").ConfigureAwait(false);
+                    continue;
+                }
                 await Respond(stream, 200, p.ContainsKey("result") ? "You are signed in. You can close this window and return to the app." : "The sign-in ended. Return to the app.").ConfigureAwait(false);
                 return p;
             }

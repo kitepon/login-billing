@@ -141,8 +141,7 @@ class DotnetLoginBilling(context: Context, serverClientId: String, baseUrl: Stri
 
     /** { kind, entitlements } of the kept pass, asked of the server; K and the pass id stay on this side. */
     fun check(cb: Callback) = bridge.run(cb) {
-        val c = lb.check()
-        buildJsonObject { put("kind", c.kind.word()); put("entitlements", c.entitlements.json()) }.toString()
+        lb.check().json()
     }
 
     fun passKind(): String = lb.passKind.word()

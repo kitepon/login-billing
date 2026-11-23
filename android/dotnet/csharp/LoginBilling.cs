@@ -50,7 +50,11 @@ public sealed record ApproveResult(ApproveOutcome Outcome, string? PassId);
 /// <summary>Contract 1.31: whether the operator was told of a sign-out; the device is signed out either way. Delivered: ok or pass_* (already dead), or no pass was kept. NotDelivered: no connection, a timeout or any other answer; the pass dies unused within 14 days.</summary>
 public enum SignOutResult { Delivered, NotDelivered }
 public sealed record LinkedDevice(string PassId, string Label, string LinkedAt);
-public sealed record CheckResult(PassKind Kind, IReadOnlyList<Entitlement> Entitlements);
+/// <summary>The server's check of the kept pass. K is the account (contract 1.39, as Desktop's PassCheck): the product may hand it to its own server; it is no secret but no display value either.</summary>
+public sealed record CheckResult(PassKind Kind, IReadOnlyList<Entitlement> Entitlements, string K, string PassId)
+{
+    public override string ToString() => "CheckResult(" + Kind + ")";
+}
 internal sealed record EntitlementsAnswer(IReadOnlyList<Entitlement> Entitlements);
 internal sealed record CodeAnswer(string Code);
 
@@ -249,4 +253,10 @@ public sealed class LoginBilling(Context context, string serverClientId, string 
     /// </summary>
     public DelegatingHandler CreateHttpHandler(HttpMessageHandler? inner = null) =>
         new PassHandler(lb.PassHeader, lb.NoteResponse, inner ?? new HttpClientHandler { AllowAutoRedirect = false });
+
+    /// <summary>
+    /// Contract 1.39 (as Desktop's PassHeader): the Authorization value ("Bearer ...") for a URL of the base origin, else null, for a product's own stack
+    /// that a handler cannot carry (a WebSocket upgrade). Send it to that URL only, never log it; after the call, a handler-less product loses renewals.
+    /// </summary>
+    public string? PassHeader(string url) => lb.PassHeader(url);
 }

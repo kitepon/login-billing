@@ -1,5 +1,6 @@
 package dev.kitepon.loginbilling.dotnet
 
+import dev.kitepon.loginbilling.core.CheckAnswer
 import dev.kitepon.loginbilling.core.Credited
 import dev.kitepon.loginbilling.core.Entitlement
 import dev.kitepon.loginbilling.core.LoginBillingException
@@ -65,5 +66,8 @@ internal fun ReceiptResult?.json(): String? = this?.let { answer(entitlements, c
 
 /** k and purchaseMark stay on the Kotlin side: a .NET product has no use for them on the device. */
 internal fun SignInResult.json(): String = answer(entitlements, credited, receiptResults).toString()
+
+/** Contract 1.39: k and passId cross, as Desktop's PassCheck has them (a product hands K to its own server, e.g. peer-channel's registry). */
+internal fun CheckAnswer.json(): String = buildJsonObject { put("k", k); put("kind", kind.word()); put("passId", passId); put("entitlements", entitlements.json()) }.toString()
 
 internal fun strings(list: List<String>): String = buildJsonArray { list.forEach { add(JsonPrimitive(it)) } }.toString()
