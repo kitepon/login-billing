@@ -1,0 +1,338 @@
+package dev.kitepon.loginbilling.core
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import java.io.Closeable
+import java.io.IOException
+import java.io.InputStream
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.nio.ByteBuffer
+import java.security.GeneralSecurityException
+import java.security.SecureRandom
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+/*
+ * The local form's direct path (contract 1.36 section 10; docs/local-form.md): sealed frames, the QR, the listener on the wanting
+ * device and the connector on the phone. Two devices and no server. A key, a token or a reply never reaches a message, toString or log.
+ */
+
+internal val localRandom = SecureRandom()
+internal fun randomBytes(n: Int) = ByteArray(n).also(localRandom::nextBytes)
+
+/** A frame: 4-byte big-endian length, then 12-byte nonce, ciphertext, 16-byte tag; AES-128-GCM, AAD "lbl2|id|direction" (open, reply: phone to wanting device; hello, taken: the other way). */
+object LocalFrames {
+    const val MAX_FRAME = 16 * 1024
+    private const val NONCE = 12
+    private const val TAG = 16
+
+    private fun cipher(mode: Int, key: ByteArray, id: String, direction: String, nonce: ByteArray) =
+        Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(TAG * 8, nonce))
+            updateAAD("lbl2|$id|$direction".toByteArray(Charsets.UTF_8))
+        }
+
+    fun seal(key: ByteArray, id: String, direction: String, plain: String): ByteArray {
+        val nonce = randomBytes(NONCE)
+        val body = nonce + try {
+            cipher(Cipher.ENCRYPT_MODE, key, id, direction, nonce).doFinal(plain.toByteArray(Charsets.UTF_8))
+        } catch (_: GeneralSecurityException) { throw LoginBillingException("sealed_invalid") }
+        if (body.size > MAX_FRAME) throw LoginBillingException("frame_too_long")
+        return ByteBuffer.allocate(4 + body.size).putInt(body.size).put(body).array()
+    }
+
+    /** Reads one frame: a length over 16 KiB is refused before the body is read. */
+    fun read(input: InputStream, key: ByteArray, id: String, direction: String): String {
+        val head = input.readNBytes(4)
+        if (head.size < 4) throw LoginBillingException("sealed_invalid")
+        val length = ByteBuffer.wrap(head).int
+        if (length < 0 || length > MAX_FRAME) throw LoginBillingException("frame_too_long")
+        val body = input.readNBytes(length)
+        if (body.size < NONCE + TAG || body.size != length) throw LoginBillingException("sealed_invalid")
+        try {
+            return String(cipher(Cipher.DECRYPT_MODE, key, id, direction, body.copyOf(NONCE)).doFinal(body, NONCE, body.size - NONCE), Charsets.UTF_8)
+        } catch (_: GeneralSecurityException) { throw LoginBillingException("sealed_invalid") }
+    }
+}
+
+/** IPv4 10/8, 172.16/12, 192.168/16 and IPv6 fc00::/7, nothing else: the one rule that chooses listen addresses and checks a QR. */
+fun isPrivateAddress(a: InetAddress): Boolean {
+    val b = a.address
+    return when (a) {
+        is Inet4Address -> b[0] == 10.toByte() || (b[0] == 172.toByte() && (b[1].toInt() and 0xF0) == 16) || (b[0] == 192.toByte() && b[1] == 168.toByte())
+        is Inet6Address -> (b[0].toInt() and 0xFE) == 0xFC
+        else -> false
+    }
+}
+
+private val v4Literal = Regex("(\\d{1,3})(\\.\\d{1,3}){3}")
+
+/** An IP literal only (never a host name: no lookup). An IPv4-mapped IPv6 literal is not one. */
+internal fun addressLiteral(text: String): InetAddress? = try {
+    when {
+        v4Literal.matches(text) -> text.split('.').map { it.toInt() }.takeIf { p -> p.all { it <= 255 } }?.let { InetAddress.getByAddress(ByteArray(4) { i -> it[i].toByte() }) }
+        ':' in text && text.all { it == ':' || it.isDigit() || it.lowercaseChar() in 'a'..'f' } -> InetAddress.getByName(text) as? Inet6Address
+        else -> null
+    }
+} catch (_: UnknownHostException) { null }
+
+internal fun addressText(a: InetAddress) = a.hostAddress.substringBefore('%')
+
+/** The private addresses of this device; tests give their own source (127.0.0.1). */
+fun interface AddressSource { fun addresses(): List<InetAddress> }
+
+object PrivateAddresses : AddressSource {
+    override fun addresses(): List<InetAddress> = try {
+        NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().filter { it.isUp && !it.isLoopback }
+            .flatMap { it.inetAddresses.toList() }.filter(::isPrivateAddress).sortedBy { it is Inet6Address }
+    } catch (_: SocketException) { emptyList() }
+}
+
+/** What a QR says: the request id, the one-time key, 1 to 4 private addresses, one port, and for a signed-in wanting device the hash of its token. */
+class LocalQr(val id: String, val key: ByteArray, val addresses: List<String>, val port: Int, val hash: String?) {
+    override fun toString() = "LocalQr"
+}
+
+fun makeQr(id: String, key: ByteArray, addresses: List<String>, port: Int, hash: String?): String {
+    val json = buildJsonObject {
+        put("v", 1); put("id", id); put("k", Binding.b64u(key))
+        put("a", buildJsonArray { addresses.forEach { add(JsonPrimitive(it)) } })
+        put("p", port)
+        if (hash != null) put("h", hash)
+    }
+    return "lbq4:" + Binding.b64u(json.toString().toByteArray(Charsets.UTF_8))
+}
+
+/** The phone's reading of a QR; anything that is not a 1.36 QR is qr_invalid. */
+fun parseQr(text: String): LocalQr = parseQr(text, ::isPrivateAddress)
+
+// [addressOk] is for tests that listen on 127.0.0.1; the public function always applies the private rule.
+internal fun parseQr(text: String, addressOk: (InetAddress) -> Boolean): LocalQr {
+    fun bad(): Nothing = throw LoginBillingException("qr_invalid")
+    if (!text.startsWith("lbq4:")) bad()
+    try {
+        val o = localJsonOf(String(Binding.fromB64u(text.removePrefix("lbq4:")) ?: bad(), Charsets.UTF_8))
+        if (o.num("v") != 1L) bad()
+        val id = o.str("id") ?: bad()
+        val key = Binding.fromB64u(o.str("k"))?.takeIf { it.size == 16 } ?: bad()
+        if (Binding.fromB64u(id)?.size != 16) bad()
+        val addresses = (o["a"] as? JsonArray ?: bad()).map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: bad() }
+        if (addresses.size !in 1..4 || addresses.any { a -> addressLiteral(a)?.let(addressOk) != true }) bad()
+        val port = o.num("p")?.toInt()?.takeIf { it in 1..65535 } ?: bad()
+        val hash = o.str("h")?.also { if (Binding.fromB64u(it)?.size != 32) bad() }
+        return LocalQr(id, key, addresses, port, hash)
+    } catch (e: LoginBillingException) { throw e } catch (_: Exception) { bad() }
+}
+
+private fun localJsonOf(text: String): JsonObject = kotlinx.serialization.json.Json.parseToJsonElement(text).jsonObject
+private fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+private fun JsonObject.num(key: String) = (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.let { it.contentOrNull?.toLongOrNull() }
+
+/**
+ * The wanting device's side: a ServerSocket on each private address (at most 4) at one port, for one request. One reply is taken, the first
+ * whose frame opens under the key and that [serve]'s accept takes; a connection whose sealed "open" frame does not come within [openMs] (5 s)
+ * or does not open is dropped and the wait goes on (so a device with no key cannot hold a slot); at most 8 connections at once; closed after [lifetime] by [clock] (request_expired). No address: unreachable_same_wifi at once.
+ */
+class LocalListener private constructor(
+    val id: String,
+    private val key: ByteArray,
+    private val sockets: List<ServerSocket>,
+    private val clock: Clock,
+    val expiresAt: Instant,
+    private val openMs: Int,
+) : Closeable {
+    val addresses: List<String> = sockets.map { addressText(it.inetAddress) }
+    val port: Int = sockets[0].localPort
+    private val outcome = CompletableDeferred<Unit>()
+    private val closed = AtomicBoolean()
+    private val claimed = AtomicBoolean()
+    private val active = AtomicInteger()
+    private val connections = ConcurrentHashMap.newKeySet<Socket>()
+    private val pool = Executors.newCachedThreadPool { r -> Thread(r, "lb-local").apply { isDaemon = true } }
+
+    companion object {
+        const val MAX_CONNECTIONS = 8
+        const val MAX_ADDRESSES = 4
+
+        fun open(id: String, key: ByteArray, source: AddressSource = PrivateAddresses, clock: Clock = Clock.systemUTC(), lifetime: Duration = Duration.ofMinutes(10), pollMs: Int = 200, openMs: Int = 5_000): LocalListener {
+            val bound = mutableListOf<ServerSocket>()
+            var port = 0
+            for (a in source.addresses()) {
+                if (bound.size == MAX_ADDRESSES) break
+                val s = ServerSocket()
+                try {
+                    s.bind(InetSocketAddress(a, port))
+                    s.soTimeout = pollMs
+                    port = s.localPort
+                    bound += s
+                } catch (_: IOException) { s.close() } // an address that cannot bind is skipped; the QR lists the ones that did
+            }
+            if (bound.isEmpty()) throw LoginBillingException("unreachable_same_wifi")
+            return LocalListener(id, key, bound, clock, clock.instant().plus(lifetime), openMs)
+        }
+    }
+
+    /** Starts listening. [hello] is the plain hello each connection gets first; [accept] checks a reply that opened (throws to refuse it, which ends the request). */
+    fun serve(hello: String, accept: (String) -> Unit) {
+        sockets.forEach { s -> pool.execute { loop(s, hello, accept) } }
+    }
+
+    /** Returns when a reply was taken; throws the refusal of the reply, request_expired, or request_gone when closed first. */
+    suspend fun await() = outcome.await()
+
+    private fun loop(server: ServerSocket, hello: String, accept: (String) -> Unit) {
+        while (!closed.get()) {
+            if (!clock.instant().isBefore(expiresAt)) return fail(LoginBillingException("request_expired"))
+            val s = try { server.accept() } catch (_: SocketTimeoutException) { continue } catch (_: IOException) { return }
+            if (active.incrementAndGet() > MAX_CONNECTIONS) { active.decrementAndGet(); s.close(); continue }
+            connections += s
+            try { pool.execute { handle(s, hello, accept) } } catch (_: RejectedExecutionException) { connections -= s; active.decrementAndGet(); s.close() }
+            if (closed.get()) s.close()
+        }
+    }
+
+    private fun handle(s: Socket, hello: String, accept: (String) -> Unit) {
+        try {
+            s.soTimeout = openMs
+            try { LocalFrames.read(s.getInputStream(), key, id, "open") } catch (_: LoginBillingException) { return }
+            // A phone that holds the key may take minutes for its person to confirm: from here the connection lives as long as the request.
+            s.soTimeout = Duration.between(clock.instant(), expiresAt).toMillis().coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
+            val out = s.getOutputStream()
+            out.write(LocalFrames.seal(key, id, "hello", hello)); out.flush()
+            val reply = try { LocalFrames.read(s.getInputStream(), key, id, "reply") } catch (_: LoginBillingException) { return }
+            if (!clock.instant().isBefore(expiresAt) || !claimed.compareAndSet(false, true)) return
+            try { accept(reply) } catch (e: LoginBillingException) { return fail(e) } catch (_: Exception) { return fail(LoginBillingException("internal")) }
+            try { out.write(LocalFrames.seal(key, id, "taken", "{\"v\":1,\"taken\":true}")); out.flush(); s.shutdownOutput() } catch (_: IOException) {}
+            outcome.complete(Unit)
+            close()
+        } catch (_: IOException) {
+        } finally {
+            connections -= s; active.decrementAndGet(); try { s.close() } catch (_: IOException) {}
+        }
+    }
+
+    private fun fail(e: LoginBillingException) { outcome.completeExceptionally(e); close() }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        outcome.completeExceptionally(LoginBillingException("request_gone"))
+        sockets.forEach { try { it.close() } catch (_: IOException) {} }
+        connections.forEach { try { it.close() } catch (_: IOException) {} }
+        pool.shutdownNow()
+    }
+}
+
+/** The phone's side: connects to a QR's addresses in turn, reads the hello. Plain blocking calls: run them off the main thread. */
+class LocalConnector(private val connectTimeoutMs: Int = 3_000, private val readTimeoutMs: Int = 60_000) {
+    fun connect(qr: LocalQr): LocalSession {
+        for (a in qr.addresses) {
+            val address = addressLiteral(a) ?: continue
+            val s = Socket()
+            try {
+                s.connect(InetSocketAddress(address, qr.port), connectTimeoutMs)
+                s.soTimeout = readTimeoutMs
+                s.getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "open", "{\"v\":1}")); flush() }
+                return LocalSession(s, qr, LocalFrames.read(s.getInputStream(), qr.key, qr.id, "hello"))
+            } catch (e: SecurityException) {
+                s.close(); throw LoginBillingException("local_network_denied")
+            } catch (e: IOException) {
+                s.close()
+            } catch (e: LoginBillingException) {
+                s.close(); throw e
+            }
+        }
+        throw LoginBillingException("unreachable_same_wifi")
+    }
+}
+
+class LocalSession internal constructor(private val socket: Socket, private val qr: LocalQr, val hello: String) : Closeable {
+    fun send(reply: String) {
+        try { socket.getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "reply", reply)); flush() } } catch (_: IOException) { throw LoginBillingException("unreachable_same_wifi") }
+    }
+
+    /** The wanting device's sealed "taken"; anything else (it refused the reply, or closed) is reply_refused. */
+    fun readTaken() {
+        val ok = try { localJsonOf(LocalFrames.read(socket.getInputStream(), qr.key, qr.id, "taken")).let { (it["taken"] as? JsonPrimitive)?.contentOrNull == "true" } } catch (_: Exception) { false }
+        if (!ok) throw LoginBillingException("reply_refused")
+    }
+
+    override fun close() { try { socket.close() } catch (_: IOException) {} }
+}
+
+/** What the phone's own store and sign-in made for one request: s "apple" | "google" | "none", with the proof fields and the token (pt when the hello had t, at when it had none). */
+class PhoneReply(val s: String, val jws: String? = null, val data: String? = null, val sig: String? = null, val pt: String? = null, val at: String? = null)
+
+enum class LocalAnswered { Taken, NoPurchase, Declined }
+
+/**
+ * The phone's whole answer to a QR (docs/local-form.md steps 3 to 5): connect, check the hello's token against the QR's hash and the phone's
+ * own subject, [confirm], then the reply from [reply] (given the nonce for its token and whether the hello carried a token), sent and taken.
+ * [ownSubject] is the phone's own Google subject; null with a hello token is signin_required.
+ */
+class LocalPhone(
+    private val audiences: List<String>,
+    private val jwks: JwksFetcher = HttpJwksFetcher(),
+    private val clock: Clock = Clock.systemUTC(),
+    private val connector: LocalConnector = LocalConnector(),
+) {
+    suspend fun answer(qr: LocalQr, ownSubject: String?, confirm: suspend () -> Boolean, reply: suspend (nonce: String, helloHadToken: Boolean) -> PhoneReply): LocalAnswered {
+        val session = withContext(Dispatchers.IO) { connector.connect(qr) }
+        session.use {
+            val hello = try { localJsonOf(session.hello) } catch (_: Exception) { throw LoginBillingException("request_invalid") }
+            val t = hello.str("t")
+            if ((qr.hash == null) != (t == null)) throw LoginBillingException("request_invalid")
+            if (t != null) {
+                if (Binding.b64u(java.security.MessageDigest.getInstance("SHA-256").digest(t.toByteArray(Charsets.UTF_8))) != qr.hash) throw LoginBillingException("request_invalid")
+                val claims = withContext(Dispatchers.IO) {
+                    try { verifyIdentityToken(t, "google", jwks.keys("google"), audiences, localNonce("lbl2", qr.id), clock.instant()) }
+                    catch (e: LoginBillingException) { if (e.code == "request_invalid" && issuerOf(t) in appleIssuers) throw LoginBillingException("other_account") else throw e }
+                }
+                if (ownSubject == null) throw LoginBillingException("signin_required")
+                if (claims.sub != ownSubject) throw LoginBillingException("other_account")
+            }
+            if (!confirm()) return LocalAnswered.Declined
+            val r = reply(localNonce("lbp2", qr.id), t != null)
+            val json = buildJsonObject {
+                put("v", 1); put("id", qr.id); put("s", r.s)
+                r.jws?.let { put("jws", it) }; r.data?.let { put("data", it) }; r.sig?.let { put("sig", it) }
+                r.pt?.let { put("pt", it) }; r.at?.let { put("at", it) }
+            }
+            withContext(Dispatchers.IO) { session.send(json.toString()); if (r.s != "none") session.readTaken() }
+            return if (r.s == "none") LocalAnswered.NoPurchase else LocalAnswered.Taken
+        }
+    }
+
+    private val appleIssuers = listOf("https://appleid.apple.com")
+
+    // Unverified: it only picks the name of a refusal that is already decided (the token did not pass as Google's).
+    private fun issuerOf(token: String): String? = try {
+        localJsonOf(String(Binding.fromB64u(token.split('.')[1])!!, Charsets.UTF_8)).str("iss")
+    } catch (_: Exception) { null }
+}

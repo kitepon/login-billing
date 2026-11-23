@@ -1,0 +1,123 @@
+package dev.kitepon.loginbilling.dotnet
+
+import android.app.Activity
+import android.content.Context
+import androidx.activity.result.ActivityResultCaller
+import com.android.billingclient.api.ProductDetails
+import dev.kitepon.loginbilling.AndroidLocal
+import dev.kitepon.loginbilling.DEFAULT_LOCAL_STORAGE
+import dev.kitepon.loginbilling.OwnPurchase
+import dev.kitepon.loginbilling.core.AppleRules
+import dev.kitepon.loginbilling.core.LocalAnswered
+import dev.kitepon.loginbilling.core.LocalConfig
+import dev.kitepon.loginbilling.core.LocalPaid
+import dev.kitepon.loginbilling.core.LocalRequest
+import dev.kitepon.loginbilling.core.LoginBillingException
+import dev.kitepon.loginbilling.core.PlayRules
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * The local form for a .NET Android app (contract 1.36): translation only, as [DotnetLoginBilling]; every rule stays in [AndroidLocal].
+ * [configJson]: { audiences, apple?: { bundleIds, products, sandbox }, play?: { packageName, products, publicKey }, googleDays? }.
+ * A request is held here under a handle; the QR is the only thing of it that crosses. Subject, tokens, proofs and keys never come out.
+ * shortcut: no cancellation of a started call from .NET (closeRequest ends a request); add a cancel handle if a product needs one.
+ */
+class DotnetLocalForm(context: Context, serverClientId: String, configJson: String, storageName: String?) {
+    private val local = AndroidLocal(context, serverClientId, config(configJson), storageName = storageName ?: DEFAULT_LOCAL_STORAGE)
+    private val bridge = Bridge(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+    private val requests = ConcurrentHashMap<String, LocalRequest>()
+    private val products = ConcurrentHashMap<String, ProductDetails>()
+
+    /** A product duty: call in the activity's onCreate. The activity must be an androidx ComponentActivity. */
+    fun registerLocalNetwork(activity: Activity) =
+        local.registerLocalNetwork(activity as? ActivityResultCaller ?: throw IllegalArgumentException("an androidx ComponentActivity is needed"))
+
+    fun signInLocal(activity: Activity, provider: String, cb: Callback) = bridge.run(cb) { local.signInLocal(activity, provider); null }
+
+    /** { handle, qr, expiresAt } (ISO-8601): show the qr, then [awaitPaid] with the handle. */
+    fun makeRequest(activity: Activity, provider: String, cb: Callback) = bridge.run(cb) {
+        val r = local.makeRequest(activity, provider)
+        val handle = UUID.randomUUID().toString()
+        requests[handle] = r
+        buildJsonObject { put("handle", handle); put("qr", r.qr); put("expiresAt", r.expiresAt.toString()) }.toString()
+    }
+
+    /** { productId, until?, store } once the phone's reply was accepted; the request is used up either way. */
+    fun awaitPaid(handle: String, cb: Callback) = bridge.run(cb) {
+        val r = requests[handle] ?: throw LoginBillingException("request_gone")
+        try { r.awaitPaid().json().toString() } finally { requests.remove(handle) }
+    }
+
+    fun closeRequest(handle: String) { requests.remove(handle)?.close() }
+
+    /** { productId, until?, store } or null (none kept, or its period ended: make a new request). */
+    fun paidUntilJson(): String? = local.paidUntil()?.json()?.toString()
+
+    /** "taken", "no_purchase" or "declined". [confirm] is the product's screen; it answers through ConfirmAnswer. */
+    fun answer(activity: Activity, qr: String, confirm: LocalConfirm, cb: Callback) = bridge.run(cb) {
+        when (local.answer(activity, qr) {
+            val answer = CompletableDeferred<Boolean>()
+            confirm.confirm(ConfirmAnswer(answer))
+            answer.await()
+        }) {
+            LocalAnswered.Taken -> "taken"
+            LocalAnswered.NoPurchase -> "no_purchase"
+            LocalAnswered.Declined -> "declined"
+        }
+    }
+
+    /** [{ products }] of what Play holds for this device; tokens and signatures stay here. */
+    fun ownPurchases(cb: Callback) = bridge.run(cb) { JsonArray(local.ownPurchases().map { it.json() }).toString() }
+
+    /** [productIdsJson] is a JSON array of product ids; the objects stay here for [purchase]. */
+    fun productDetails(productIdsJson: String, subscription: Boolean, cb: Callback) = bridge.run(cb) {
+        val ids = Json.parseToJsonElement(productIdsJson).jsonArray.map { it.jsonPrimitive.content }
+        val found = local.productDetails(ids, subscription)
+        found.forEach { products[it.productId] = it }
+        JsonArray(found.map { it.json() }).toString()
+    }
+
+    /** { products } of the paid purchase, or null (cancelled or pending). product_unknown: [productDetails] did not return it. */
+    fun purchase(activity: Activity, productId: String, offerToken: String?, cb: Callback) = bridge.run(cb) {
+        val details = products[productId] ?: throw LoginBillingException("product_unknown")
+        local.purchase(activity, details, offerToken)?.json()?.toString()
+    }
+
+    fun signOutLocal() = local.signOutLocal()
+}
+
+private fun config(text: String): LocalConfig {
+    val o = Json.parseToJsonElement(text).jsonObject
+    fun strings(e: JsonObject, k: String) = e[k]!!.jsonArray.map { it.jsonPrimitive.content }
+    return LocalConfig(
+        audiences = strings(o, "audiences"),
+        apple = (o["apple"] as? JsonObject)?.let { AppleRules(strings(it, "bundleIds"), strings(it, "products"), it["sandbox"]?.jsonPrimitive?.booleanOrNull ?: false) },
+        play = (o["play"] as? JsonObject)?.let { PlayRules(it["packageName"]!!.jsonPrimitive.content, strings(it, "products"), it["publicKey"]!!.jsonPrimitive.content) },
+        googleDays = (o["googleDays"] as? JsonPrimitive)?.longOrNull ?: 31,
+    )
+}
+
+private fun LocalPaid.json() = buildJsonObject { put("productId", productId); until?.let { put("until", it.toString()) }; put("store", store) }
+private fun OwnPurchase.json() = buildJsonObject { put("products", buildJsonArray { products.forEach { add(JsonPrimitive(it)) } }) }
+
+/** The product's confirm screen: ask the person, then call [ConfirmAnswer.answer] once with the choice. */
+interface LocalConfirm {
+    fun confirm(answer: ConfirmAnswer)
+}
