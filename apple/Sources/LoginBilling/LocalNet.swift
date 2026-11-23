@@ -115,6 +115,8 @@ final class LocalServer: @unchecked Sendable {
     private var closed = false
     /// Called when the request ends without a taken reply (closed, expired); the form forgets the request.
     var onClose: @Sendable () -> Void = {}
+    /// Tests only: runs once a reply is read, before it is delivered.
+    var beforeDeliver: @Sendable () async -> Void = {}
 
     init(id: String, key: Data, hello: LocalHello, openWait: TimeInterval = 5) {
         self.id = id; self.key = key; self.openWait = openWait
@@ -188,6 +190,7 @@ final class LocalServer: @unchecked Sendable {
             let plain = try LocalSeal.open(body: try await channel.readFrame(), key: key, id: id, direction: "reply")
             let reply = try JSONDecoder().decode(LocalReply.self, from: plain)
             guard reply.v == 1, reply.id == id else { throw LoginBillingError(code: "sealed_invalid") }
+            await beforeDeliver()
             deliver(reply, channel)
         } catch {
             lock.withLock { channels[ObjectIdentifier(channel)] = nil }
@@ -196,13 +199,15 @@ final class LocalServer: @unchecked Sendable {
     }
 
     private func deliver(_ reply: LocalReply, _ channel: LocalChannel) {
-        let waiting: CheckedContinuation<(LocalReply, LocalChannel), Error>? = lock.withLock {
-            guard !closed else { return nil }
+        let (won, waiting): (Bool, CheckedContinuation<(LocalReply, LocalChannel), Error>?) = lock.withLock {
+            guard !closed else { return (false, nil) }
             closed = true
             outcome = .success((reply, channel))
             let w = waiter; waiter = nil
-            return w
+            return (true, w)
         }
+        // 1.38: only the winning call shuts the others down; a loser would cancel the winner's channel.
+        guard won else { return channel.cancel() }
         shutdown(except: channel)
         waiting?.resume(returning: (reply, channel))
     }
