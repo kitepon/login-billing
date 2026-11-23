@@ -141,9 +141,9 @@ internal fun verifyAppleChain(chain: List<ByteArray>, roots: List<String> = list
     return orInvalid("proof_invalid") {
         val factory = CertificateFactory.getInstance("X.509")
         val certs = chain.map { factory.generateCertificate(it.inputStream()) as X509Certificate }
-        val anchors = roots.map { factory.generateCertificate(it.byteInputStream()) as X509Certificate }
-        // The chain's own root must be a configured one; the path itself is then checked against that anchor.
-        if (anchors.none { it.encoded.contentEquals(chain[2]) }) throw LoginBillingException("proof_invalid")
+        // 1.38: the chain's own root must be a configured one, and it alone anchors the path: no other configured root vouches for it.
+        val anchors = roots.map { factory.generateCertificate(it.byteInputStream()) as X509Certificate }.filter { it.encoded.contentEquals(chain[2]) }
+        if (anchors.isEmpty()) throw LoginBillingException("proof_invalid")
         if (certs[0].getExtensionValue(APPLE_LEAF_OID) == null || certs[1].getExtensionValue(APPLE_INTERMEDIATE_OID) == null) throw LoginBillingException("proof_invalid")
         val params = PKIXParameters(anchors.map { TrustAnchor(it, null) }.toSet()).apply { isRevocationEnabled = false; date = Date.from(at) }
         CertPathValidator.getInstance("PKIX").validate(factory.generateCertPath(certs.take(2)), params)

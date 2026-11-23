@@ -23,7 +23,9 @@ import java.time.Instant
  */
 
 /** What the product names: its Google client ids, the stores' rules (a store it does not use stays null), and Play's days (1.36: 31 when none). */
-class LocalConfig(val audiences: List<String>, val apple: AppleRules? = null, val play: PlayRules? = null, val googleDays: Long = 31)
+class LocalConfig(val audiences: List<String>, val apple: AppleRules? = null, val play: PlayRules? = null, val googleDays: Long = 31) {
+    init { require(googleDays >= 1) { "googleDays must be at least 1" } } // 1.38: a Play period of no whole day never passes accept
+}
 
 /** Makes a Google identity token for [nonce] (Credential Manager on Android, the browser and a loopback address on desktops). */
 fun interface GoogleTokenSource { suspend fun token(nonce: String): String }
@@ -91,6 +93,10 @@ class LocalForm(
     private class Open(val id: String, val helloHadToken: Boolean, val sub: String?, val listener: LocalListener) { @Volatile var paid: LocalPaid? = null }
 
     @Volatile private var current: Open? = null
+    // 1.38 (L3): one lock for signInLocal, signOutLocal, accept and a new request; [epoch] counts the sign-ins and sign-outs that end an account, so a reply
+    // verified before one of them is never written after it. The lock is never held while a token or key is fetched.
+    private val lock = Any()
+    private var epoch = 0
     private val json = Json { ignoreUnknownKeys = true }
 
     private fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -107,10 +113,20 @@ class LocalForm(
         val source = tokens ?: throw LoginBillingException("signin_failed")
         val nonce = Binding.b64u(randomBytes(16))
         val claims = withContext(Dispatchers.IO) { verifyIdentityToken(source.token(nonce), "google", jwks.keys("google"), config.audiences, nonce, clock.instant()) }
-        val old = kept()
-        // The same account again keeps what it was paid for; another account starts clean.
-        if (old?.str("p") == "google" && old.str("sub") == claims.sub) return
-        store.set(buildJsonObject { put("p", "google"); put("sub", claims.sub) }.toString())
+        synchronized(lock) {
+            val old = kept()
+            // The same account again keeps what it was paid for; another account starts clean and ends the open request.
+            if (old?.str("p") == "google" && old.str("sub") == claims.sub) return
+            endOpen()
+            store.set(buildJsonObject { put("p", "google"); put("sub", claims.sub) }.toString())
+        }
+    }
+
+    // Under [lock]: ends the open request and every reply of it already being checked.
+    private fun endOpen() {
+        epoch++
+        current?.listener?.close()
+        current = null
     }
 
     /**
@@ -132,8 +148,7 @@ class LocalForm(
                 t
             } else null
             val open = Open(id, token != null, sub, listener)
-            current?.listener?.close()
-            current = open
+            synchronized(lock) { current?.listener?.close(); current = open }
             listener.serve(buildJsonObject { put("v", 1); token?.let { put("t", it) } }.toString()) { accept(it) }
             val qr = makeQr(id, key, listener.addresses, listener.port, token?.let(::sha256))
             return LocalRequest(qr, listener.expiresAt, { listener.await(); open.paid ?: throw LoginBillingException("request_gone") }, listener::close)
@@ -144,13 +159,16 @@ class LocalForm(
 
     /**
      * Checks a reply for the open request (a plain blocking call: it may fetch keys). One reply only: any reply of this request's id uses it up.
-     * request_gone: no open request, another id, or already taken.
+     * request_gone: no open request, another id, already taken, or the device signed out (or signed in as another account) meanwhile: then nothing is written.
      */
-    @Synchronized fun accept(reply: String): LocalPaid {
-        val open = current ?: throw LoginBillingException("request_gone")
-        val r = try { json.parseToJsonElement(reply).jsonObject } catch (_: Exception) { throw LoginBillingException("request_invalid") }
-        if (r.str("id") != open.id) throw LoginBillingException("request_gone")
-        current = null
+    fun accept(reply: String): LocalPaid {
+        val (open, r, seen) = synchronized(lock) {
+            val open = current ?: throw LoginBillingException("request_gone")
+            val r = try { json.parseToJsonElement(reply).jsonObject } catch (_: Exception) { throw LoginBillingException("request_invalid") }
+            if (r.str("id") != open.id) throw LoginBillingException("request_gone")
+            current = null
+            Triple(open, r, epoch)
+        }
         val now = clock.instant()
         val s = r.str("s")
         if (s == "none") throw LoginBillingException("not_paid")
@@ -183,7 +201,10 @@ class LocalForm(
                 put("data", data); put("sig", sig); put("iat", claims.iat.epochSecond)
             }
         }
-        store.set(record.toString())
+        synchronized(lock) {
+            if (epoch != seen) throw LoginBillingException("request_gone")
+            store.set(record.toString())
+        }
         open.paid = paid
         return paid
     }
@@ -210,7 +231,7 @@ class LocalForm(
                 "google" -> googlePaid(k.str("data") ?: return null, k.str("sig") ?: return null, Instant.ofEpochSecond(k.num("iat") ?: return null), now)
                 else -> null
             }
-        } catch (_: LoginBillingException) { null }
+        } catch (_: Exception) { null } // a record that does not read (a date no Instant holds) is no pass, never a crash (1.38)
     }
 
     /** The phone's role (see [LocalPhone]): this device's own Google subject is the one signInLocal kept. */
@@ -219,8 +240,9 @@ class LocalForm(
 
     /** Removes provider, subject and the accepted reply; nothing to tell anyone. */
     fun signOutLocal() {
-        current?.listener?.close()
-        current = null
-        store.delete()
+        synchronized(lock) {
+            endOpen()
+            store.delete()
+        }
     }
 }

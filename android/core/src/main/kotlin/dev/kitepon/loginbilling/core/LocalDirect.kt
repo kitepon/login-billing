@@ -155,10 +155,24 @@ private fun localJsonOf(text: String): JsonObject = kotlinx.serialization.json.J
 private fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 private fun JsonObject.num(key: String) = (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.let { it.contentOrNull?.toLongOrNull() }
 
+/** Reads [s] with the time left of one [ms] deadline as each read's timeout: a per-read timeout lets a peer that drips bytes hold a slot (1.38, L1). */
+private class DeadlineInput(private val s: Socket, ms: Int) : InputStream() {
+    private val input = s.getInputStream()
+    private val end = System.nanoTime() + ms * 1_000_000L
+    override fun read(): Int = ByteArray(1).let { if (read(it, 0, 1) < 0) -1 else it[0].toInt() and 0xFF }
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        val left = (end - System.nanoTime()) / 1_000_000
+        if (left <= 0) throw SocketTimeoutException()
+        s.soTimeout = left.toInt()
+        return input.read(b, off, len)
+    }
+}
+
 /**
  * The wanting device's side: a ServerSocket on each private address (at most 4) at one port, for one request. One reply is taken, the first
  * whose frame opens under the key and that [serve]'s accept takes; a connection whose sealed "open" frame does not come within [openMs] (5 s)
- * or does not open is dropped and the wait goes on (so a device with no key cannot hold a slot); at most 8 connections at once; closed after [lifetime] by [clock] (request_expired). No address: unreachable_same_wifi at once.
+ * or does not open is dropped and the wait goes on (so a device with no key cannot hold a slot; 1.38: one wall-clock deadline per connection, not per read), as is a
+ * reply that does not parse or names another request; a "none" reply is taken (taken is sent, then it ends not_paid); at most 8 connections at once; closed after [lifetime] by [clock] (request_expired). No address: unreachable_same_wifi at once.
  */
 class LocalListener private constructor(
     val id: String,
@@ -199,7 +213,7 @@ class LocalListener private constructor(
         }
     }
 
-    /** Starts listening. [hello] is the plain hello each connection gets first; [accept] checks a reply that opened (throws to refuse it, which ends the request). */
+    /** Starts listening. [hello] is the plain hello each connection gets first; [accept] checks a reply that opened (throws to refuse it, which ends the request; a not_paid for a "none" reply is still taken). */
     fun serve(hello: String, accept: (String) -> Unit) {
         sockets.forEach { s -> pool.execute { loop(s, hello, accept) } }
     }
@@ -220,18 +234,21 @@ class LocalListener private constructor(
 
     private fun handle(s: Socket, hello: String, accept: (String) -> Unit) {
         try {
-            s.soTimeout = openMs
-            try { LocalFrames.read(s.getInputStream(), key, id, "open") } catch (_: LoginBillingException) { return }
+            try { LocalFrames.read(DeadlineInput(s, openMs), key, id, "open") } catch (_: LoginBillingException) { return }
             // A phone that holds the key may take minutes for its person to confirm: from here the connection lives as long as the request.
             s.soTimeout = Duration.between(clock.instant(), expiresAt).toMillis().coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
             val out = s.getOutputStream()
             out.write(LocalFrames.seal(key, id, "hello", hello)); out.flush()
             val reply = try { LocalFrames.read(s.getInputStream(), key, id, "reply") } catch (_: LoginBillingException) { return }
+            // 1.38: a reply that does not parse or names another request is dropped and the listener waits on; only a reply of this request claims it.
+            val r = try { localJsonOf(reply) } catch (_: Exception) { return }
+            if (r.str("id") != id) return
             if (!clock.instant().isBefore(expiresAt) || !claimed.compareAndSet(false, true)) return
-            try { accept(reply) } catch (e: LoginBillingException) { return fail(e) } catch (_: Exception) { return fail(LoginBillingException("internal")) }
+            val refusal = try { accept(reply); null } catch (e: LoginBillingException) { e } catch (_: Exception) { LoginBillingException("internal") }
+            // 1.38: a "none" reply is taken too: the phone gets taken, and the request then ends not_paid.
+            if (refusal != null && !(r.str("s") == "none" && refusal.code == "not_paid")) return fail(refusal)
             try { out.write(LocalFrames.seal(key, id, "taken", "{\"v\":1,\"taken\":true}")); out.flush(); s.shutdownOutput() } catch (_: IOException) {}
-            outcome.complete(Unit)
-            close()
+            if (refusal != null) fail(refusal) else { outcome.complete(Unit); close() }
         } catch (_: IOException) {
         } finally {
             connections -= s; active.decrementAndGet(); try { s.close() } catch (_: IOException) {}
@@ -293,7 +310,8 @@ enum class LocalAnswered { Taken, NoPurchase, Declined }
 
 /**
  * The phone's whole answer to a QR (docs/local-form.md steps 3 to 5): connect, check the hello's token against the QR's hash and the phone's
- * own subject, [confirm], then the reply from [reply] (given the nonce for its token and whether the hello carried a token), sent and taken.
+ * own subject, [confirm], then the reply from [reply] (given the nonce for its token and whether the hello carried a token), sent and taken
+ * (1.38: also a "none" reply, answered [LocalAnswered.NoPurchase] once taken).
  * [ownSubject] is the phone's own Google subject; null with a hello token is signin_required.
  */
 class LocalPhone(
@@ -324,7 +342,7 @@ class LocalPhone(
                 r.jws?.let { put("jws", it) }; r.data?.let { put("data", it) }; r.sig?.let { put("sig", it) }
                 r.pt?.let { put("pt", it) }; r.at?.let { put("at", it) }
             }
-            withContext(Dispatchers.IO) { session.send(json.toString()); if (r.s != "none") session.readTaken() }
+            withContext(Dispatchers.IO) { session.send(json.toString()); session.readTaken() } // 1.38: taken for "none" too
             return if (r.s == "none") LocalAnswered.NoPurchase else LocalAnswered.Taken
         }
     }

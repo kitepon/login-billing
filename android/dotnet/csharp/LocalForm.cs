@@ -58,7 +58,10 @@ public sealed class LocalForm(Context context, string serverClientId, LocalConfi
     /// <summary>Google sign-in by Credential Manager; keeps provider and subject. "apple" is refused (provider_unsupported).</summary>
     public Task SignInLocalAsync(Activity activity, string provider = "google") => LoginBilling.Call(cb => lf.SignInLocal(activity, provider, cb));
 
-    /// <summary>Listens on this device's private addresses and returns the request to show. No private address: unreachable_same_wifi.</summary>
+    /// <summary>
+    /// Listens on this device's private addresses and returns the request to show. "google" signs in itself (a fresh token made for this request, also with
+    /// nothing kept: never signin_required) and a subject other than the kept one replaces it when the reply is accepted (1.38). No private address: unreachable_same_wifi.
+    /// </summary>
     public async Task<LocalRequest> MakeRequestAsync(Activity activity, string provider = "google") =>
         new(lf, JsonSerializer.Deserialize((await LoginBilling.Call(cb => lf.MakeRequest(activity, provider, cb)))!, Wire.Default.MadeRequest)!);
 

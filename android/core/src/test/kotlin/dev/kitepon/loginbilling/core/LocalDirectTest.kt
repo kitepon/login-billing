@@ -8,15 +8,20 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.net.InetAddress
+import java.io.IOException
+import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.interfaces.RSAPublicKey
@@ -25,6 +30,9 @@ import java.time.Duration
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /** Contract 1.36: the direct path over real sockets on 127.0.0.1 (through the injectable address source), with the vectors' store proofs. */
 class LocalDirectTest {
@@ -294,7 +302,7 @@ class LocalDirectTest {
         }
     }
 
-    @Test fun anEndedPlayPeriodIsRefusedAndPaidUntilSeesTheEnd() = blocking {
+    @Test fun paidUntilSeesTheEndOfAPlayPeriod() = blocking {
         val clock = TestClock(now0)
         val f = form(clock)
         val (id, req) = open(f)
@@ -302,10 +310,6 @@ class LocalDirectTest {
         assertNotNull(f.paidUntil())
         clock.t = now0.plus(Duration.ofDays(31))
         assertNull(f.paidUntil())
-        // a product whose days are over by the time its pt is checked
-        val g = form(clock, days = 0)
-        val (id2, _) = open(g)
-        assertEquals("ended", failure { g.accept(reply(id2, "google", "data" to playOk.p("data"), "sig" to playOk.p("sig"), "pt" to google("subject-A", localNonce("lbp2", id2), clock.instant()))) }.code)
         req.close()
     }
 
@@ -325,5 +329,167 @@ class LocalDirectTest {
         assertTrue(store.get()!!.contains("subject-A"))
         again.close()
         req.close()
+    }
+
+    // ---- 1.38 (t10f): the repairs of the one audit of 0.20.0 ----
+
+    /** A phone that holds the key: connects, sends the sealed open and reads the hello. */
+    private fun keyHolder(qr: LocalQr) = Socket("127.0.0.1", qr.port).apply {
+        soTimeout = 5_000
+        getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "open", "{\"v\":1}")); flush() }
+        LocalFrames.read(getInputStream(), qr.key, qr.id, "hello")
+    }
+
+    private fun Socket.sendReply(qr: LocalQr, text: String) = getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "reply", text)); flush() }
+
+    // L1: one wall-clock deadline per connection for the open frame, not a per-read timeout.
+    @Test fun aSlowDripOnTheOpenFrameLosesItsSlotAtTheDeadline() = blocking {
+        val f = form(openMs = 300)
+        f.signInLocal("google")
+        val req = f.makeRequest("google")
+        val qr = readQr(req)
+        val paid = async { req.awaitPaid() }
+        val drippers = (1..8).map { Socket("127.0.0.1", qr.port).apply { soTimeout = 25 } }
+        try {
+            drippers.forEach { it.getOutputStream().apply { write(byteArrayOf(0, 0, 16, 0)); flush() } } // a header that declares 4096 bytes
+            val held = drippers.toMutableList()
+            val end = System.nanoTime() + 3_000_000_000L
+            while (held.isNotEmpty() && System.nanoTime() < end) { // a byte from each about every 200 ms, never a silent 300 ms
+                held.removeAll { s ->
+                    try { s.getOutputStream().apply { write(1); flush() }; s.getInputStream().read() == -1 } catch (_: SocketTimeoutException) { false } catch (_: IOException) { true }
+                }
+            }
+            assertTrue("${held.size} slots still held", held.isEmpty())
+            assertEquals(LocalAnswered.Taken, phone().answer(qr, "subject-A", { true }) { n, _ -> playReply(n) })
+            assertEquals("monthly", paid.await().productId)
+        } finally { drippers.forEach { it.close() }; req.close() }
+    }
+
+    /** A JWKS fetch that, once armed, holds the next caller until released: the window of L3 made deterministic. */
+    private class HeldJwks(private val inner: JwksFetcher) : JwksFetcher {
+        private val release = CountDownLatch(1)
+        private val armed = AtomicReference<CountDownLatch?>()
+        val entered = CountDownLatch(1)
+        fun arm() = armed.set(release)
+        fun releaseIt() = release.countDown()
+        override fun keys(provider: String): List<Jwk> {
+            if (armed.getAndSet(null) != null) { entered.countDown(); release.await(10, TimeUnit.SECONDS) }
+            return inner.keys(provider)
+        }
+    }
+
+    /** Runs accept of a good reply on its own thread, holds it inside its key fetch, runs [during], lets it go and answers its outcome. */
+    private suspend fun acceptHeldWhile(store: PassStore, who: Array<String>, during: suspend (LocalForm) -> Unit): Result<LocalPaid> {
+        val held = HeldJwks(jwks)
+        val f = LocalForm(config(), GoogleTokenSource { n -> google(who[0], n) }, store, held, loopback, TestClock(now0), pollMs = 20)
+        f.signInLocal("google")
+        val req = f.makeRequest("google")
+        val id = readQr(req).id
+        val text = reply(id, "google", "data" to playOk.p("data"), "sig" to playOk.p("sig"), "pt" to google("subject-A", localNonce("lbp2", id)))
+        held.arm()
+        var result: Result<LocalPaid>? = null
+        val t = Thread { result = runCatching { f.accept(text) } }.apply { start() }
+        assertTrue(held.entered.await(5, TimeUnit.SECONDS))
+        try { during(f) } finally { held.releaseIt(); t.join(10_000) }
+        req.close()
+        return result!!
+    }
+
+    // L3: a reply that arrives after a sign-out is discarded and never written.
+    @Test fun aReplyInFlightWhenTheDeviceSignsOutIsNeverWritten() = blocking {
+        val store = MemoryPassStore()
+        val r = acceptHeldWhile(store, arrayOf("subject-A")) { it.signOutLocal() }
+        assertNull(store.get())
+        assertEquals("request_gone", (r.exceptionOrNull() as? LoginBillingException)?.code)
+    }
+
+    // L3: the same for a sign-in of another subject, whose record stays.
+    @Test fun aReplyInFlightWhenAnotherSubjectSignsInIsNeverWritten() = blocking {
+        val store = MemoryPassStore()
+        val who = arrayOf("subject-A")
+        val form = AtomicReference<LocalForm>()
+        val r = acceptHeldWhile(store, who) { f -> form.set(f); who[0] = "subject-B"; f.signInLocal("google") }
+        assertTrue(store.get()!!.contains("subject-B"))
+        assertFalse(store.get()!!.contains("\"sig\""))
+        assertNull(form.get().paidUntil())
+        assertEquals("request_gone", (r.exceptionOrNull() as? LoginBillingException)?.code)
+    }
+
+    // Uniform rule (1.38): a reply that opens under the key but does not parse, or names another request, is dropped; the listener waits on.
+    @Test fun aReplyThatDoesNotParseOrNamesAnotherRequestIsDroppedAndTheListenerWaitsOn() = blocking {
+        val f = form()
+        f.signInLocal("google")
+        val req = f.makeRequest("google")
+        val qr = readQr(req)
+        val paid = async { req.awaitPaid() }
+        for (bad in listOf("nope", "[]", """{"v":1,"id":"AAAAAAAAAAAAAAAAAAAAAA","s":"none"}""")) {
+            keyHolder(qr).use { s -> s.sendReply(qr, bad); assertEquals(-1, s.getInputStream().read()) }
+            assertFalse(bad, paid.isCompleted)
+        }
+        assertEquals(LocalAnswered.Taken, phone().answer(qr, "subject-A", { true }) { n, _ -> playReply(n) })
+        assertEquals("monthly", paid.await().productId)
+    }
+
+    // Uniform rule (1.38), the wanting device: a "none" reply is taken (taken is sent), then the request reports not paid.
+    @Test fun aNoneReplyIsTakenAndTheRequestReportsNotPaid() = blocking {
+        val f = form()
+        val req = f.makeRequest("apple")
+        val qr = readQr(req)
+        val paid = async { runCatching { req.awaitPaid() } }
+        keyHolder(qr).use { s ->
+            s.sendReply(qr, """{"v":1,"id":"${qr.id}","s":"none"}""")
+            assertTrue(LocalFrames.read(s.getInputStream(), qr.key, qr.id, "taken").contains("true"))
+        }
+        assertEquals("not_paid", (paid.await().exceptionOrNull() as LoginBillingException).code)
+    }
+
+    // A wanting device that is not ours: reads the open, says hello, reads the reply, then sends taken or not.
+    private fun fakeWanting(sendTaken: Boolean): LocalQr {
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val id = Binding.b64u(randomBytes(16)); val key = randomBytes(16)
+        Thread {
+            server.use { sv -> sv.accept().use { s ->
+                s.soTimeout = 5_000
+                LocalFrames.read(s.getInputStream(), key, id, "open")
+                s.getOutputStream().apply { write(LocalFrames.seal(key, id, "hello", "{\"v\":1}")); flush() }
+                LocalFrames.read(s.getInputStream(), key, id, "reply")
+                if (sendTaken) s.getOutputStream().apply { write(LocalFrames.seal(key, id, "taken", "{\"v\":1,\"taken\":true}")); flush() }
+            } }
+        }.apply { isDaemon = true; start() }
+        return parseQr(makeQr(id, key, listOf("127.0.0.1"), server.localPort, null)) { true }
+    }
+
+    // Uniform rule (1.38), the phone: it reads taken for a "none" reply too.
+    @Test fun thePhoneWaitsForTakenAfterANoneReplyToo() = blocking {
+        assertEquals(LocalAnswered.NoPurchase, phone().answer(fakeWanting(sendTaken = true), null, { true }) { _, _ -> PhoneReply("none") })
+        assertEquals("device_refused", failure { phone().answer(fakeWanting(sendTaken = false), null, { true }) { _, _ -> PhoneReply("none") } }.code)
+    }
+
+    // Note: a Play period of fewer than one day is a configuration mistake, seen when the config is made.
+    @Test fun googleDaysBelowOneIsRefusedWhenTheConfigIsMade() {
+        for (d in listOf(0L, -1L)) assertThrows(IllegalArgumentException::class.java) { LocalConfig(listOf(aud), googleDays = d) }
+        assertEquals(1L, LocalConfig(listOf(aud), googleDays = 1).googleDays)
+    }
+
+    // Note: a kept record that does not read (here an iat no Instant holds) is no pass, never a crash.
+    @Test fun aMalformedKeptRecordIsNoPassNotACrash() {
+        val store = MemoryPassStore()
+        store.set(kotlinx.serialization.json.buildJsonObject {
+            put("p", "google"); put("sub", "subject-A"); put("s", "google"); put("data", playOk.p("data")); put("sig", playOk.p("sig")); put("iat", Long.MAX_VALUE)
+        }.toString())
+        assertNull(form(store = store).paidUntil())
+    }
+
+    // Note: the path is anchored only under the root the chain carries as x5c[2], not under any configured root.
+    @Test fun theAppleChainIsAnchoredOnlyUnderTheRootItCarries() {
+        val testRoot = cases["apple"]!!.jsonObject["testRoot"]!!.jsonPrimitive.content
+        val parts = appleJws.split('.')
+        fun json(s: String) = Json.parseToJsonElement(String(Base64.getUrlDecoder().decode(s))).jsonObject
+        val chain = json(parts[0])["x5c"]!!.jsonArray.map { Base64.getDecoder().decode(it.jsonPrimitive.content) }
+        val at = Instant.ofEpochMilli(json(parts[1])["signedDate"]!!.jsonPrimitive.content.toLong())
+        assertEquals(3, verifyAppleChain(chain, listOf(APPLE_ROOT_CA_G3_PEM, testRoot), at).size) // control: its own root, with another configured too
+        val appleRoot = Base64.getMimeDecoder().decode(APPLE_ROOT_CA_G3_PEM.lines().filter { !it.startsWith("-----") }.joinToString(""))
+        // the intermediate is signed by the test root, yet x5c[2] names Apple's: it must not pass under the test root
+        assertEquals("proof_invalid", assertThrows(LoginBillingException::class.java) { verifyAppleChain(chain.take(2) + appleRoot, listOf(APPLE_ROOT_CA_G3_PEM, testRoot), at) }.code)
     }
 }
