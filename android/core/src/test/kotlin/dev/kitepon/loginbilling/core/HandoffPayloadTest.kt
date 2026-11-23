@@ -148,8 +148,8 @@ class HandoffPayloadTest : ServerTest() {
         assertEquals(0, device.waitForPass()!!.size)
         assertEquals("bad_request", failure { starter().startLogin("PC", ByteArray(1025))!! }.code)
         assertEquals(2, server.requestCount)
-        // A new run with the pass kept from before asks check once for its kind (contract 1.20).
-        server.enqueue(reply(200, """{"k":"k","kind":"handoff","passId":"p","entitlements":[]}"""))
+        // A new run with a signed pass kept from before asks check once for its kind (contract 1.20); a handoff pass would refuse (1.11).
+        server.enqueue(reply(200, """{"k":"k","kind":"signed","passId":"p","entitlements":[]}"""))
         server.enqueue(reply(200, started))
         starter().startLogin("PC", ByteArray(1024))!! // the largest payload goes
         Unit

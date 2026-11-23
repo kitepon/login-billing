@@ -37,6 +37,16 @@ class WebReturnsTest {
         assertNull(AuthTabReturn(link).await(50))
     }
 
+    // Contract 1.34 (h10): a bad percent sequence in the query of this app's own address is "not ours", never a crash.
+    @Test fun aMalformedReturnAddressIsNotOursAndNeverThrows() = runBlocking {
+        assertNull(returnParams("$link?x=%zz", link))
+        assertNull(returnParams("dev.example.app:/lb?%zz=1", "dev.example.app:/lb"))
+        val r = AuthTabReturn(link)
+        assertFalse(r.complete("$link?x=%zz"))
+        assertNull("nothing completed", r.await(50))
+        assertTrue("the real return still completes it", r.complete("$link?result=R"))
+    }
+
     @Test fun aSessionSchemeReturnParses() {
         assertEquals(mapOf("error" to "signin_failed"), returnParams("dev.example.app:/lb?error=signin_failed", "dev.example.app:/lb"))
         assertNull(returnParams("other.app:/lb?result=x", "dev.example.app:/lb"))
