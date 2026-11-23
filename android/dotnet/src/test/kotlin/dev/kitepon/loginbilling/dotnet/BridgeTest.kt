@@ -1,8 +1,10 @@
 package dev.kitepon.loginbilling.dotnet
 
+import dev.kitepon.loginbilling.core.CheckAnswer
 import dev.kitepon.loginbilling.core.Credited
 import dev.kitepon.loginbilling.core.Entitlement
 import dev.kitepon.loginbilling.core.LoginBillingException
+import dev.kitepon.loginbilling.core.PassKind
 import dev.kitepon.loginbilling.core.ReceiptOutcome
 import dev.kitepon.loginbilling.core.ReceiptResult
 import dev.kitepon.loginbilling.core.SignInResult
@@ -62,4 +64,10 @@ class BridgeTest {
         assertEquals("""[{"productId":"a","kind":"one_time","store":"google","expiresAt":null}]""", listOf(Entitlement("a", "one_time", "google")).json().toString())
         assertEquals("""["x","y"]""", strings(listOf("x", "y")))
     }
+
+    // Contract 1.39: the check answer carries k and passId to .NET, as Desktop's PassCheck has them.
+    @Test fun checkAnswerCarriesKAndPassId() = assertEquals(
+        """{"k":"K1","kind":"store","passId":"P1","entitlements":[{"productId":"pro","kind":"subscription","store":"google","expiresAt":null}]}""",
+        CheckAnswer("K1", PassKind.STORE, "P1", listOf(Entitlement("pro", "subscription", "google"))).json(),
+    )
 }

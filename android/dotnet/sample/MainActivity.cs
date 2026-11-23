@@ -23,6 +23,8 @@ public class MainActivity : Activity
             var products = await lb.ProductDetailsAsync(["pro"], subscription: true);
             if (products.Length > 0 && await lb.PurchaseAsync(this, products[0].ProductId, products[0].Offers.FirstOrDefault()?.OfferToken) == ReceiptOutcome.OtherAccount) { }
             using var http = new HttpClient(lb.CreateHttpHandler());
+            var check = await lb.CheckAsync(); // 1.39: K and PassId, as Desktop's PassCheck
+            var header = lb.PassHeader("wss://app.example/pc/v1/signal"); // 1.39: for a WebSocket upgrade; null for another origin
             await http.GetAsync("https://app.example/api/me");
             await lb.AuthorizedRequestAsync("https://app.example/api/me");
             _ = lb.Entitlements.Count + lb.OtherAccountProducts.Count;
