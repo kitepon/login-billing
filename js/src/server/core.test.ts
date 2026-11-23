@@ -384,7 +384,7 @@ test("handoff guards: no entitlement, confirm by another pass, wrong takeSecret 
   assert.deepEqual(await lb.handoffTake({ slotId: s.slotId, takeSecret: s.takeSecret }), { status: "pending" });
   await assert.rejects(lb.handoffTake({ slotId: s.slotId, takeSecret: "AAAAAAAAAAAAAAAAAAAAAA" }), code("slot_gone"));
   await assert.rejects(lb.handoffTake({ slotId: s.slotId, takeSecret: s.takeSecret }), code("slot_gone"), "slot died after 5 wrong tries");
-  for (let i = 0; i < 5; i++) await assert.rejects(lb.handoffApprove(paid.pass, { shortCode: "ZZZZ-ZZZ" + i }), code("slot_gone"));
+  for (let i = 0; i < 20; i++) await assert.rejects(lb.handoffApprove(paid.pass, { shortCode: "ZZZZ-ZZ" + String(i).padStart(2, "0") }), code("slot_gone")); // 1.34 as amended: 20 tries per 5 minutes
   const s2 = await lb.handoffStart({});
   await assert.rejects(lb.handoffApprove(paid.pass, { shortCode: s2.shortCode }), code("rate_limited"));
   assert.equal(((await lb.handoffApprove(paid2.pass, { shortCode: s2.shortCode })) as Approved).slotId, s2.slotId, "other callers are not limited");

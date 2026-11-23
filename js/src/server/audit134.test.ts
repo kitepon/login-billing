@@ -175,6 +175,28 @@ test("N07: the receipt route counts receipts per pass id, 60 a minute; a call wi
   assert.ok((await lb.attachReceipt(other.pass, twenty)).pass, "another pass id has its own count");
 });
 
+test("1.34 (re-check): the receipts of one call cost one storage call in the library's own storages; a product's storage without hitMany is asked hit per receipt", async () => {
+  const lb = make();
+  const p = await apple(lb);
+  let many = 0, single = 0;
+  const hitMany = storage.hitMany.bind(storage), hit = storage.hit.bind(storage);
+  storage.hitMany = async (...a: Parameters<MemoryStorage["hitMany"]>) => { many++; return hitMany(...a); };
+  storage.hit = async (...a: Parameters<MemoryStorage["hit"]>) => { single++; return hit(...a); };
+  const twenty = Array.from({ length: 20 }, (_, i) => ({ store: "apple" as const, transactionId: String(800_000 + i) }));
+  await lb.attachReceipt(p.pass, twenty);
+  assert.deepEqual([many, single], [1, 0], "one storage call for 20 receipts");
+  // A product's own storage with hit only: the same limit, one hit per receipt.
+  const own = new MemoryStorage(now);
+  let hits = 0;
+  const plain = { get: own.get.bind(own), put: own.put.bind(own), delete: own.delete.bind(own), take: own.take.bind(own), hit: async (k: string, l: number, w: number) => { hits++; return own.hit(k, l, w); } };
+  const lb2 = make({ storage: plain });
+  let q = (await apple(lb2)).pass;
+  hits = 0;
+  for (let i = 0; i < 3; i++) q = (await lb2.attachReceipt(q, twenty)).pass;
+  assert.equal(hits, 60);
+  await assert.rejects(lb2.attachReceipt(q, [twenty[0]!]), code("rate_limited"));
+});
+
 test("N02: prove/start is limited per pass id, 10 a minute", async () => {
   const lb = make();
   const p = await apple(lb);
@@ -263,16 +285,16 @@ test("N03: a Google one-time purchase is judged as the product the store states 
 });
 
 // ---- notes 1.34 takes on the server part ----
-test("1.34 note: wrong short-code tries are counted in storage, so 5 per 5 minutes holds across the places a server part runs", async () => {
+test("1.34 note (as amended): short-code tries are counted in storage, 20 per 5 minutes per approving pass id, across the places a server part runs", async () => {
   const shared = storage;
   const lb1 = make({ storage: shared });
   const lb2 = make({ storage: shared }); // another isolate: no memory shared, the same storage
   kit.apple.transactions["1001"] = { transactionId: "1001", originalTransactionId: "1001", productId: "monthly", bundleId: BUNDLE, appAccountToken: await lb1.deriveK("apple", SUB), type: "Auto-Renewable Subscription", expiresDate: clock + 30 * 86_400_000 } as never;
   kit.apple.status["1001"] = 1;
   const p = await apple(lb1, SUB, { receipts: [{ store: "apple", transactionId: "1001" }] });
-  for (let i = 0; i < 3; i++) await assert.rejects(lb1.handoffApprove(p.pass, { shortCode: "AAAA-AAA" + i }), code("slot_gone"));
-  for (let i = 0; i < 2; i++) await assert.rejects(lb2.handoffApprove(p.pass, { shortCode: "BBBB-BBB" + i }), code("slot_gone"));
-  await assert.rejects(lb2.handoffApprove(p.pass, { shortCode: "CCCC-CCCC" }), code("rate_limited"), "the sixth miss, in another isolate");
+  for (let i = 0; i < 10; i++) await assert.rejects(lb1.handoffApprove(p.pass, { shortCode: "AAAA-AA" + String(i).padStart(2, "0") }), code("slot_gone"));
+  for (let i = 0; i < 10; i++) await assert.rejects(lb2.handoffApprove(p.pass, { shortCode: "BBBB-BB" + String(i).padStart(2, "0") }), code("slot_gone"));
+  await assert.rejects(lb2.handoffApprove(p.pass, { shortCode: "CCCC-CCCC" }), code("rate_limited"), "the 21st try, in another isolate");
 });
 
 test("1.34 note: an onPassEnded or onNone listener that fails later cannot stop a Node process (no unhandled rejection)", async () => {
@@ -301,4 +323,14 @@ test("1.34 extra (h04): a stored session-scheme return that is not a valid heade
   const back = new URL(await kit.signInAtProvider(started.providerUrl, { sub: SUB }));
   const r = await h.handle(new Request(ORIGIN + "/auth/v1/websignin/callback" + back.search));
   assert.ok(r && (r.status === 302 || r.status === 400), "an answer, not a throw");
+});
+
+test("1.34 (re-check): the Durable Object storage counts a weight in one request (hitMany, and the hit op's count over its wire)", async () => {
+  const o = new Small();
+  o.budgets = { ...DEFAULT_BUDGETS, nonce: 20_000, hit: 50_000 };
+  for (let i = 0; i < 3; i++) assert.equal(await o.hitMany("hit:r", 60, 60_000, 20), true);
+  assert.equal(await o.hitMany("hit:r", 60, 60_000, 1), false, "the 61st");
+  const answer = async (count: unknown) => (await o.fetch(new Request("https://x/", { method: "POST", body: JSON.stringify({ op: "hit", key: "hit:w", value: 60, ttlMs: 60_000, count }) })));
+  assert.deepEqual(await (await answer(20)).json(), { value: "ok" });
+  for (const bad of [0, -1, 1.5, 1001, "2"]) assert.equal((await answer(bad)).status, 400, String(bad));
 });

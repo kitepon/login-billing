@@ -34,8 +34,9 @@ const LIMITS: Record<LimitedPath, { limit: number; windowSeconds: number }> = {
   "prove/start": { limit: 10, windowSeconds: 60 },
   // 1.34 (N08): per caller, as websignin/start; each try is one call to Google's token endpoint.
   "signin:authcode": { limit: 10, windowSeconds: 60 },
-  // 1.34 (h05): short-code tries per approving pass id, counted in storage so the bound holds across isolates; right tries count too.
-  "handoff/approve:code": { limit: 5, windowSeconds: 300 },
+  // 1.34 (h05, as amended at the re-check of 0.19.2): short-code tries per approving pass id, counted in storage so the bound holds across
+  // isolates; right tries count too, so 20 (a person who approves a sixth device by code is not refused; 20 against a 40-bit code changes nothing).
+  "handoff/approve:code": { limit: 20, windowSeconds: 300 },
 };
 
 export type LoginBillingConfig = {
@@ -531,8 +532,10 @@ export function createLoginBilling(config: LoginBillingConfig) {
   async function allow(path: LimitedPath, caller: string, count = 1): Promise<boolean> {
     const l = { ...LIMITS[path], ...config.limits?.[path] };
     const tag = b64u((await hmacSha256(kKey, utf8("hit:" + path + ":" + callerKey(caller)))).slice(0, 16));
-    // shortcut: a weight is counted by repeated hits (no new call asked of a product's storage); at most 20 per call (one receipt chunk).
-    for (let i = 0; i < count; i++) if (!(await config.storage.hit("hit:" + tag, l.limit, l.windowSeconds * 1000))) return false;
+    const key = "hit:" + tag;
+    // The library's own storages count a weight in one call; a product's storage is asked hit once per request (at most 20, one receipt chunk).
+    if (count > 1 && config.storage.hitMany) return config.storage.hitMany(key, l.limit, l.windowSeconds * 1000, count);
+    for (let i = 0; i < count; i++) if (!(await config.storage.hit(key, l.limit, l.windowSeconds * 1000))) return false;
     return true;
   }
 

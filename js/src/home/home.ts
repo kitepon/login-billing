@@ -219,8 +219,9 @@ export function createHomePart(config: HomeConfig) {
       made = await newSession("account", input.kind as string, p, typeof input.ticketFor === "string" && utf8(input.ticketFor).length <= 64 ? input.ticketFor : undefined);
       await mutate((st) => {
         if (binding) {
-          // The owner is written only if the server is still as unbound as it was read; else another proof bound it first.
-          const still = st.owner === null || (viaConsole && "console" in st.owner);
+          // The owner is written only while the server is in the owner state the proof was read under (1.34, SEC-100): none only if it was
+          // read none, console-owned only if it was read console-owned; another proof that bound it, or a reset, ends this one.
+          const still = s0.owner === null ? st.owner === null : viaConsole && "console" in s0.owner && st.owner !== null && "console" in st.owner;
           if (!still) fail("NOT_OWNER_ACCOUNT");
           st.owner = { k: p.k }; st.enforced = true;
         } else if (!(st.owner && "k" in st.owner && st.owner.k === p.k)) {

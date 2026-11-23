@@ -627,6 +627,8 @@ class OtherDevice(
         try {
             while (true) {
                 if (b != null && nanoTime() - b.startedNs >= Binding.CHECKED_WAIT_NS) throw LoginBillingException("slot_gone")
+                // 1.15 (1.34 as amended): the sign-in a signed take is made under; its re-issued pass is written only while it is still the device's.
+                val at = synchronized(passStore) { signIn }
                 val t = try {
                     if (signed) authed("handoff/take", body, TakeReply.serializer()) else wire.call("handoff/take", body, TakeReply.serializer()).value
                 } catch (e: LoginBillingException) {
@@ -642,7 +644,7 @@ class OtherDevice(
                     synchronized(passStore) {
                         if (signed) {
                             // The same login re-issued with the phone's contracts (1.20): it replaces the kept pass only while that login is still here.
-                            if (passStore.get() == null) throw LoginBillingException("pass_changed")
+                            if (signIn != at || passStore.get() == null) throw LoginBillingException("pass_changed")
                             passStore.set(pass)
                             memoryEntitlements = null
                         } else {
