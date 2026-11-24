@@ -1150,6 +1150,227 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
     }
 }
 
+// 1.47 keyholes: every case of vectors/keyholes/cases.json (docs/keyholes.md): texts byte for byte, the vector's signatures, every tampered one refused, our own signature with the vector's key.
+{
+    var dir = AppContext.BaseDirectory;
+    while (!File.Exists(Path.Combine(dir, "vectors", "keyholes", "cases.json"))) dir = Path.GetDirectoryName(dir) ?? throw new FileNotFoundException("vectors/keyholes/cases.json");
+    var kc = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "vectors", "keyholes", "cases.json")))!;
+    var appId = kc["appId"]!.GetValue<string>();
+    // The vector's private scalar d with its point, as our own signer.
+    ECDsa Imported(string pub)
+    {
+        var d = kc["keys"]!.AsObject().Select(p => p.Value!).Single(k => k["pub"]!.GetValue<string>() == pub)["d"]!.GetValue<string>();
+        var q = Base64Url.DecodeFromChars(pub);
+        return ECDsa.Create(new ECParameters { Curve = ECCurve.NamedCurves.nistP256, D = Base64Url.DecodeFromChars(d), Q = new ECPoint { X = q[1..33], Y = q[33..] } });
+    }
+    foreach (var c in kc["requests"]!.AsArray())
+    {
+        var name = c!["name"]!.GetValue<string>();
+        var k = c["k"]!.GetValue<string>();
+        var body = Encoding.UTF8.GetBytes(c["body"]!.GetValue<string>());
+        var t = c["t"]!.GetValue<long>();
+        var text = Keyholes.RequestText(appId, k, c["method"]!.GetValue<string>(), c["path"]!.GetValue<string>(), body, c["origin"]!.GetValue<string>(), t, c["n"]!.GetValue<string>());
+        Check(text == c["text"]!.GetValue<string>(), "keyholes: the request text is the vector's, byte for byte (" + name + ")");
+        var s = c["s"]!.GetValue<string>();
+        Check(Keyholes.Verify(k, text, s), "keyholes: the vector's signature verifies (" + name + ")");
+        Check(Keyholes.HeaderValue(k, t, c["n"]!.GetValue<string>(), s) == c["header"]!.GetValue<string>(), "keyholes: the header is the vector's (" + name + ")");
+        var tam = c["tampered"]!;
+        Check(!Keyholes.Verify(k, text, tam["s"]!.GetValue<string>()), "keyholes: a flipped signature is refused (" + name + ")");
+        Check(!Keyholes.Verify(k, tam["otherPath"]!.GetValue<string>(), s) && !Keyholes.Verify(k, tam["otherOrigin"]!.GetValue<string>(), s), "keyholes: another path or origin is refused (" + name + ")");
+        using var own = Imported(k);
+        Check(Keyholes.PublicKey(own) == k, "keyholes: the vector's d gives the vector's point (" + name + ")");
+        var fresh = Keyholes.Sign(own, text);
+        Check(fresh.Length == 86 && Keyholes.Verify(k, text, fresh) && !Keyholes.Verify(k, tam["otherPath"]!.GetValue<string>(), fresh), "keyholes: our own signature is r||s and verifies (" + name + ")");
+    }
+    foreach (var c in kc["adds"]!.AsArray())
+    {
+        var name = c!["name"]!.GetValue<string>();
+        var key = c["key"]!.GetValue<string>();
+        var role = c["role"]!.GetValue<string>();
+        var issued = c["issued"]!.GetValue<long>();
+        var signer = c["signer"]!.GetValue<string>();
+        var text = Keyholes.AddText(appId, key, role, issued, signer);
+        Check(text == c["text"]!.GetValue<string>(), "keyholes: the add text is the vector's, byte for byte (" + name + ")");
+        var add = new Add(key, role, issued, signer, c["s"]!.GetValue<string>());
+        Check(Keyholes.VerifyAdd(appId, add), "keyholes: the vector's add verifies (" + name + ")");
+        Check(!Keyholes.VerifyAdd(appId, add with { S = c["tampered"]!["s"]!.GetValue<string>() }) && !Keyholes.VerifyAdd(appId, add with { S = c["tampered"]!["byChild"]!.GetValue<string>() }), "keyholes: a flipped signature and the child's signature are refused (" + name + ")");
+        Check(!Keyholes.VerifyAdd(appId, add with { Role = role == "parent" ? "child" : "parent" }) && !Keyholes.VerifyAdd(appId, add with { Issued = issued + 1 }) && !Keyholes.VerifyAdd("other.app", add), "keyholes: a changed role, time or app id is refused (" + name + ")");
+        using var parent = Imported(signer);
+        var mine = Keyholes.SignAdd(parent, appId, key, role, issued);
+        Check(mine.Signer == signer && mine.Key == key && mine.Role == role && mine.Issued == issued && Keyholes.VerifyAdd(appId, mine), "keyholes: SignAdd with the vector's d verifies (" + name + ")");
+        Check(Add.FromJson(JsonNode.Parse(mine.ToJson().ToJsonString())) == mine, "keyholes: the add goes to JSON and back (" + name + ")");
+    }
+    Check(!Keyholes.Verify("AAAA", "x", "AAAA") && !Keyholes.Verify("not base64!", "x", "y"), "keyholes: a malformed key or signature is a refusal, not an exception");
+    Check(Keyholes.Origin(new Uri("HTTPS://API.Example.com:443/x?y=1")) == "https://api.example.com" && Keyholes.Origin(new Uri("http://localhost:8080/a")) == "http://localhost:8080" && Keyholes.Origin(new Uri("https://api.example.com:8443/")) == "https://api.example.com:8443", "keyholes: the origin is lower case, without a default port");
+    Check((await Fails(async () => Keyholes.AddText("a\nb", "k", "child", 1, "s"))).Code == "bad_request" && (await Fails(async () => Keyholes.AddText(appId, "k", "admin", 1, "s"))).Code == "bad_request", "keyholes: an app id with a line feed and an unknown role are refused");
+}
+
+// 1.47 the device's key: one per account, the same account the same key, another account leaves first with the old key.
+{
+    var store = new MemoryDeviceKeyStore();
+    var keys = new DeviceKeys(store);
+    Check(keys.Pub is null, "device keys: none before a sign-in");
+    var a1 = await keys.ForAccountAsync("google", "sub-1");
+    var a2 = await keys.ForAccountAsync("google", "sub-1", () => throw new Exception("leave must not run for the same account"));
+    Check(a1 == a2 && a1 == keys.Pub && a1.Length == 87, "device keys: the same account goes on with the same key");
+    Check(store.Read()!.Account == DeviceKeys.AccountHash("google", "sub-1") && DeviceKeys.AccountHash("google", "sub-1") != DeviceKeys.AccountHash("apple", "sub-1") && DeviceKeys.AccountHash("google", "sub-1").Length == 64, "device keys: the account is hex SHA-256 of provider:subject");
+    string? during = null;
+    var leaves = 0;
+    var b = await keys.ForAccountAsync("apple", "sub-2", () => { leaves++; during = keys.Pub; return Task.CompletedTask; });
+    Check(leaves == 1 && during == a1, "device keys: another account runs leave first, with the old key still the signer");
+    Check(b != a1 && b == keys.Pub && store.Read()!.Account == DeviceKeys.AccountHash("apple", "sub-2"), "device keys: then a new key for the new account");
+    var c = await keys.ForAccountAsync("google", "sub-1", () => throw new LoginBillingException("unreachable"));
+    Check(c != a1 && c != b && c == keys.Pub, "device keys: a leave that fails does not hold the switch back, and the old key is never reused");
+    keys.DeleteKey();
+    Check(keys.Pub is null && store.Read() is null, "device keys: DeleteKey removes it");
+    keys.DeleteKey();
+    Check(keys.Pub is null, "device keys: DeleteKey with no key is nothing");
+}
+
+// 1.47 the file store: 0600 in a 0700 folder, kept across instances, replaced by another account, gone on delete.
+if (!OperatingSystem.IsWindows())
+{
+    var tmp = Path.Combine(Path.GetTempPath(), "lb-keyholes-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var file = Path.Combine(tmp, "app", "login-billing", "key");
+        var one = new DeviceKeys(new FileDeviceKeyStore(file));
+        var pub = await one.ForAccountAsync("google", "sub-1");
+        Check(File.GetUnixFileMode(file) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "device keys: the key file is 0600");
+        Check(File.GetUnixFileMode(Path.GetDirectoryName(file)!) == (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute), "device keys: its folder is 0700");
+        Check(!File.Exists(file + ".tmp"), "device keys: no temporary file is left");
+        var two = new DeviceKeys(new FileDeviceKeyStore(file));
+        Check(two.Pub == pub && await two.ForAccountAsync("google", "sub-1") == pub, "device keys: a new instance on the file finds the same key");
+        var sig = two.With((k, p) => Keyholes.Sign(k, "text"))!;
+        Check(Keyholes.Verify(pub, "text", sig), "device keys: the key read back from the file signs for its pub");
+        var other = await two.ForAccountAsync("google", "sub-2");
+        Check(other != pub && new DeviceKeys(new FileDeviceKeyStore(file)).Pub == other && File.GetUnixFileMode(file) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "device keys: another account replaces the file's key, still 0600");
+        two.DeleteKey();
+        Check(!File.Exists(file) && new DeviceKeys(new FileDeviceKeyStore(file)).Pub is null, "device keys: DeleteKey removes the file");
+        File.WriteAllText(file, "not json");
+        Check((await Fails(async () => _ = new DeviceKeys(new FileDeviceKeyStore(file)).Pub)).Code == "key_store_unavailable", "device keys: an unreadable file is key_store_unavailable, not 'no key'");
+    }
+    finally { Directory.Delete(tmp, true); }
+}
+
+// 1.47 the client against a fake server part: the header's fields and signature, time_off retried once, leave deleting the key without a server.
+{
+    var appId = "dev.example.app";
+    var baseUri = new Uri("https://api.example.com/auth/v1");
+    var keys = new DeviceKeys(new MemoryDeviceKeyStore());
+    var pub = await keys.ForAccountAsync("google", "sub-1");
+    var seen = new List<(string Path, string Body, string Header)>();
+    // The fake checks what a server part checks: the header parses, the signature verifies over the text rebuilt from the request, its own origin, t near now.
+    string? Judge(HttpRequestMessage r, string body, long nowMs)
+    {
+        var h = r.Headers.GetValues(Keyholes.HeaderName).Single();
+        var m = Regex.Match(h, "^v1 k=(\\S{87}) t=(\\d+) n=(\\S{22}) s=(\\S{86})$");
+        if (!m.Success || m.Groups[1].Value != pub) return "header";
+        var t = long.Parse(m.Groups[2].Value);
+        var text = Keyholes.RequestText(appId, pub, r.Method.Method, r.RequestUri!.PathAndQuery, Encoding.UTF8.GetBytes(body), "https://api.example.com", t, m.Groups[3].Value);
+        if (!Keyholes.Verify(pub, text, m.Groups[4].Value)) return "key_invalid";
+        return Math.Abs(t - nowMs) <= 120000 ? null : "time_off";
+    }
+    HttpResponseMessage Json(int status, string body) => new((HttpStatusCode)status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+    var serverNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    var skew = 0L; // the fake server's clock = ours + skew
+    var calls = 0;
+    var nonces = new List<string>();
+    var fake = new FakeHttp((r, body) =>
+    {
+        calls++;
+        var verdict = Judge(r, body, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + skew);
+        seen.Add((r.RequestUri!.AbsolutePath, body, r.Headers.GetValues(Keyholes.HeaderName).Single()));
+        nonces.Add(Regex.Match(seen[^1].Header, "n=(\\S+)").Groups[1].Value);
+        Check(r.Method == HttpMethod.Post && r.Headers.Authorization is null && r.Content!.Headers.ContentType!.MediaType == "application/json", "keyholes client: a POST of JSON with no pass");
+        if (verdict == "time_off") return Json(401, "{\"error\":\"time_off\",\"now\":" + (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + skew) + "}");
+        if (verdict is not null) return Json(401, "{\"error\":\"key_invalid\"}");
+        return r.RequestUri!.AbsolutePath switch
+        {
+            "/auth/v1/keys/start" => Json(200, "{\"entry\":\"E1\",\"role\":\"parent\"}"),
+            "/auth/v1/keys/accept" => Json(200, "{\"entry\":\"E1\",\"role\":\"child\"}"),
+            "/auth/v1/keys/others" => Json(200, "{\"removed\":2}"),
+            "/auth/v1/keys/leave" => Json(200, "{}"),
+            _ => Json(404, "{\"error\":\"bad_request\"}"),
+        };
+    });
+    var client = new KeyholeClient(baseUri, appId, keys, fake);
+
+    var started = await client.StartAsync();
+    Check(started == new KeyholeEntry("E1", "parent") && seen[0].Path == "/auth/v1/keys/start" && seen[0].Body == "{\"role\":\"parent\"}", "keyholes client: start posts the parent role and reads entry and role");
+    Check(calls == 1, "keyholes client: a good signature is accepted by the server's checks (header fields, signature, origin, time)");
+    var add = Keyholes.SignAdd(keys, appId, Keyholes.PublicKey(ECDsa.Create(ECCurve.NamedCurves.nistP256)), "child", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    Check(Keyholes.VerifyAdd(appId, add) && add.Signer == pub, "keyholes client: SignAdd with the device's key verifies under its pub");
+    var accepted = await client.SendAddAsync(add);
+    Check(accepted == new KeyholeEntry("E1", "child") && JsonNode.Parse(seen[^1].Body)!["add"]!["s"]!.GetValue<string>() == add.S && seen[^1].Path == "/auth/v1/keys/accept", "keyholes client: accept posts the add");
+    Check(await client.SignOutOthersAsync() == 2 && seen[^1].Body == "{}", "keyholes client: others says how many were removed");
+    Check(nonces.Distinct().Count() == nonces.Count, "keyholes client: every call has a new nonce");
+
+    // The product's own HTTP stack: the header for the configured origin only.
+    var own = new Uri("https://api.example.com/api/v1/items?x=1&y=%20z");
+    var hv = client.Header("post", own, Encoding.UTF8.GetBytes("{\"a\":1}"))!;
+    var hm = Regex.Match(hv, "^v1 k=(\\S{87}) t=(\\d+) n=(\\S{22}) s=(\\S{86})$");
+    Check(hm.Success && hm.Groups[1].Value == pub, "keyholes client: Header gives v1 k t n s in order");
+    Check(Keyholes.Verify(pub, Keyholes.RequestText(appId, pub, "POST", "/api/v1/items?x=1&y=%20z", Encoding.UTF8.GetBytes("{\"a\":1}"), "https://api.example.com", long.Parse(hm.Groups[2].Value), hm.Groups[3].Value), hm.Groups[4].Value), "keyholes client: Header's signature covers method, path with query, body and origin");
+    Check(client.Header("GET", new Uri("https://evil.example/api"), []) is null && client.Header("GET", new Uri("http://api.example.com/api"), []) is null && client.Header("GET", new Uri("https://api.example.com:8443/api"), []) is null && client.Header("GET", new Uri("/api", UriKind.Relative), []) is null, "keyholes client: Header is null for another origin");
+    Check(client.Header("GET", new Uri("https://API.example.com:443/ws"), []) is not null, "keyholes client: Header is given for the same origin however it is written");
+    Check(new KeyholeClient(baseUri, appId, new DeviceKeys(new MemoryDeviceKeyStore()), fake).Header("GET", own, []) is null, "keyholes client: Header is null while the device has no key");
+    Check((await Fails(() => new KeyholeClient(baseUri, appId, new DeviceKeys(new MemoryDeviceKeyStore()), fake).StartAsync())).Code == "no_key", "keyholes client: a call without a key is no_key");
+
+    // time_off: the server's clock is 10 minutes ahead; the client takes the offset and retries once with a new nonce.
+    skew = 600_000;
+    calls = 0; nonces.Clear();
+    var again = await client.StartAsync();
+    Check(again.Entry == "E1" && calls == 2 && nonces[0] != nonces[1], "keyholes client: time_off then 200, retried once with a new nonce");
+    calls = 0;
+    await client.SignOutOthersAsync();
+    Check(calls == 1, "keyholes client: the offset is kept for the next call");
+    // A server that says time_off every time: one retry, then the code.
+    var always = new KeyholeClient(baseUri, appId, keys, new FakeHttp((r, b) => { calls++; return Json(401, "{\"error\":\"time_off\",\"now\":1}"); }));
+    calls = 0;
+    var off = await Fails(() => always.StartAsync());
+    Check(off.Code == "time_off" && off.Status == 401 && calls == 2, "keyholes client: a second time_off gives up with time_off");
+    // Errors carry the server's code and status; a redirect is not followed.
+    var refusing = new KeyholeClient(baseUri, appId, keys, new FakeHttp((r, b) => Json(403, "{\"error\":\"not_parent\"}")));
+    var np = await Fails(() => refusing.SignOutOthersAsync());
+    Check(np.Code == "not_parent" && np.Status == 403, "keyholes client: an error answer is its code and status");
+    var redirecting = new KeyholeClient(baseUri, appId, keys, new FakeHttp((r, b) => new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = new Uri("https://evil.example/") } }));
+    Check((await Fails(() => redirecting.StartAsync())).Code == "bad_response", "keyholes client: a redirect is not followed");
+    Check((await Fails(async () => _ = new KeyholeClient(new Uri("http://api.example.com/auth/v1"), appId, keys))).Code == "bad_request", "keyholes client: plain http is refused for a remote host");
+
+    // leave: the server removes it, and the key is gone either way.
+    calls = 0;
+    Check(await client.LeaveAsync() == SignOutResult.Delivered && seen[^1].Path == "/auth/v1/keys/leave" && keys.Pub is null, "keyholes client: leave tells the server and deletes the key");
+    Check(await client.LeaveAsync() == SignOutResult.NotDelivered && calls == 1, "keyholes client: leave with no key makes no call");
+
+    var offline = new DeviceKeys(new MemoryDeviceKeyStore());
+    await offline.ForAccountAsync("google", "sub-1");
+    var down = new KeyholeClient(baseUri, appId, offline, new FakeTransport(null));
+    Check(await down.LeaveAsync() == SignOutResult.NotDelivered && offline.Pub is null, "keyholes client: leave deletes the key even when the server cannot be reached");
+    var broken = new DeviceKeys(new MemoryDeviceKeyStore());
+    await broken.ForAccountAsync("google", "sub-1");
+    var rejecting = new KeyholeClient(baseUri, appId, broken, new FakeHttp((r, b) => Json(500, "{\"error\":\"internal\"}")));
+    Check(await rejecting.LeaveAsync() == SignOutResult.NotDelivered && broken.Pub is null, "keyholes client: leave deletes the key when the server answers with an error");
+    var gone = new DeviceKeys(new MemoryDeviceKeyStore());
+    await gone.ForAccountAsync("google", "sub-1");
+    var notIn = new KeyholeClient(baseUri, appId, gone, new FakeHttp((r, b) => Json(401, "{\"error\":\"not_signed_in\"}")));
+    Check(await notIn.LeaveAsync() == SignOutResult.Delivered && gone.Pub is null, "keyholes client: a server that no longer has the keyhole counts as told");
+    using var cancelled = new CancellationTokenSource();
+    var held = new DeviceKeys(new MemoryDeviceKeyStore());
+    await held.ForAccountAsync("google", "sub-1");
+    var slow = new KeyholeClient(baseUri, appId, held, new FakeHttp((r, b) => { cancelled.Cancel(); throw new OperationCanceledException(cancelled.Token); }));
+    await Fails2<OperationCanceledException>(() => slow.LeaveAsync(cancelled.Token));
+    Check(held.Pub is null, "keyholes client: leave cancelled still deletes the key");
+
+    // Another account through the client's leave: the old key signs the leave, then a new key is made.
+    var sw = new DeviceKeys(new MemoryDeviceKeyStore());
+    var oldPub = await sw.ForAccountAsync("google", "sub-1");
+    string? leaveSigner = null;
+    var swClient = new KeyholeClient(baseUri, appId, sw, new FakeHttp((r, b) => { leaveSigner = Regex.Match(r.Headers.GetValues(Keyholes.HeaderName).Single(), "k=(\\S+)").Groups[1].Value; return Json(200, "{}"); }));
+    var newPub = await sw.ForAccountAsync("apple", "sub-9", () => swClient.LeaveAsync());
+    Check(leaveSigner == oldPub && newPub != oldPub && sw.Pub == newPub, "device keys: another account's sign-in leaves with the old key through the client, then has a new key");
+}
+
 Console.WriteLine("desktop checks: all passed");
 return 0;
 
