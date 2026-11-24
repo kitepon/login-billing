@@ -800,6 +800,8 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             var fresh = new DeviceKeys(new MemoryDeviceKeyStore());
             var noKey = await KhRun(new LocalKeyholes(khApp, "child", fresh), false, good.ToJson());
             Check(noKey.Hello["k"]?.GetValue<string>() == fresh.Pub && noKey.Hello["r"]?.GetValue<string>() == "child" && noKey.Req.Add is null && noKey.Outcome == "monthly", "1.48 (11.2) local form: keyholes with no key yet: the request makes the key of its sign-in's account and sends it (an add for another key is ignored)");
+            var broken = await KhRun(new LocalKeyholes(khApp, "child", new DeviceKeys(new BrokenKeyStore())), false, null);
+            Check(!broken.Hello.AsObject().ContainsKey("k") && broken.Req.Add is null && broken.Outcome == "monthly", "1.48 (11.2) local form: a key store that fails at the switch leaves the request without k; the sign-in and the paid check go on");
             var withKh = await KhRun(kh, false, good.ToJson());
             var helloT = withKh.Hello["t"]!.GetValue<string>();
             Check(withKh.Hello["v"]!.GetValue<int>() == 1 && withKh.Hello["k"]?.GetValue<string>() == myPub && withKh.Hello["r"]?.GetValue<string>() == "child" && helloT.Length > 0, "1.47 local form: with keyholes the hello carries k (own pub) and r (role) besides v and t");
@@ -1889,4 +1891,12 @@ sealed class StuckStore(StoredPass pass) : IPassStore
     public StoredPass? Read() => pass;
     public void Write(StoredPass p) => pass = p;
     public void Delete() => throw new LoginBillingException("pass_store_unavailable");
+}
+
+// A key store that cannot be read or written (1.48: the switch then leaves no key, never another account's).
+sealed class BrokenKeyStore : IDeviceKeyStore
+{
+    public StoredKey? Read() => throw new LoginBillingException("key_store_unavailable");
+    public StoredKey Create(string account) => throw new LoginBillingException("key_store_unavailable");
+    public void Delete() => throw new LoginBillingException("key_store_unavailable");
 }

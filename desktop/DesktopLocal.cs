@@ -151,7 +151,7 @@ public sealed class DesktopLocal
         if (provider == "apple") NeedApple();
         var nonce = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16));
         var (_, claims) = provider == "google" ? await GoogleTokenAsync(nonce, openBrowser, ct).ConfigureAwait(false) : await AppleTokenAsync(nonce, openBrowser, ct).ConfigureAwait(false);
-        if (keyholeSetup is { } kh) await kh.Keys.ForAccountAsync(provider, claims.Sub, kh.Leave, ct).ConfigureAwait(false); // 1.48 (11.2): the library binds the key to this sign-in
+        await SwitchKeyAsync(provider, claims.Sub, ct).ConfigureAwait(false); // 1.48 (11.2): the library binds the key to this sign-in
         lock (gate) // 1.38 (L3): serialized with Accept and SignOutLocal
         {
             var kept = Kept();
@@ -183,7 +183,7 @@ public sealed class DesktopLocal
         lock (gate) started = generation; // F6: a sign-out or a sign-in of another account during the sheet changes this
         var (token, claims) = provider == "google" ? await GoogleTokenAsync(LocalProofs.Nonce("lbl2", id), openBrowser, ct).ConfigureAwait(false) : await AppleTokenAsync(LocalProofs.Nonce("lbl2", id), openBrowser, ct).ConfigureAwait(false);
         // 1.48 (11.2): after the token verified, the key of this sign-in's account (another account leaves first); its pub is the hello's k. 1.48 K2: h covers k and r too.
-        var pub = keyholeSetup is { } kh ? await kh.Keys.ForAccountAsync(provider, claims.Sub, kh.Leave, ct).ConfigureAwait(false) : null;
+        var pub = await SwitchKeyAsync(provider, claims.Sub, ct).ConfigureAwait(false);
         var role = pub is null ? null : keyholeSetup!.Role;
         var request = new LocalRequest(id, RandomNumberGenerator.GetBytes(16), provider, token, Keyholes.HelloHash(token, pub, role), claims.Sub,
             addresses, Clock() + Lifetime, Lifetime, OpenTimeout, async (r, c) => { await KeysAsync(provider, c).ConfigureAwait(false); return Accept(r); }, Release, AcceptConnection,
@@ -261,6 +261,14 @@ public sealed class DesktopLocal
     /// 1.47: exposes the reply's add on the request when it is a valid add for this request's key and role; anything else is ignored and never fails the result.
     /// 1.48 K1: behind a pt of the request's own provider, with this device's subject and the add's nonce. A paid reply's pt was checked that way already (<paramref name="ptChecked"/>); a "none" reply's is checked here, and a pt that fails leaves no add and changes nothing else.
     /// </summary>
+    /// <summary>1.48 (11.2): this sign-in's key (kept, made, or another account's replaced). A key store that fails leaves no key: the request carries no k and the sign-in goes on, as on every part.</summary>
+    private async Task<string?> SwitchKeyAsync(string provider, string sub, CancellationToken ct)
+    {
+        if (keyholeSetup is not { } kh) return null;
+        try { return await kh.Keys.ForAccountAsync(provider, sub, kh.Leave, ct).ConfigureAwait(false); }
+        catch (LoginBillingException e) when (e.Code == "key_store_unavailable") { return null; }
+    }
+
     private void KeepAdd(LocalRequest request, LocalReply reply, DateTimeOffset now, bool ptChecked)
     {
         try
