@@ -23,6 +23,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -135,6 +136,7 @@ internal fun parseLocalConfig(text: String): LocalConfig {
         googleDays = (o["googleDays"] as? JsonPrimitive)?.longOrNull ?: 31,
         freeAccounts = (o["freeAccounts"] as? JsonArray)?.map { it.jsonPrimitive.content } ?: emptyList(), // 1.43: SHA-256 hex of provider:subject; missing or null: none
         appleWeb = (o["appleWeb"] as? JsonObject)?.let { AppleWeb(it["servicesId"]!!.jsonPrimitive.content, it["returnUrl"]!!.jsonPrimitive.content) },
+        appId = (o["appId"] as? JsonPrimitive)?.contentOrNull, // 1.49: the QR's join link
     )
 }
 

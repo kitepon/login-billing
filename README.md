@@ -110,6 +110,12 @@ For a product whose users keep no account anywhere: the device that wants in (Wi
   - List that client id in the audiences of the phone that answers the QR.
   - The JVM flow (`googleDesktopTokens`) first ran for real on Approval Box's Linux app on 2026-11-24.
 - **Google sign-in on Android:** the client of a debug build carries the SHA-1 of the machine that builds it. Google lets one package and SHA-1 pair live in only one Cloud project, so an old test project that holds the pair blocks a new one.
+- **The QR opens from the phone's own camera (0.22.0, contract 1.49 section 11.12):** the QR the library shows is `https://login-billing.kitepon.dev/join/<your app id>#<lbq4 text>`. What a product adds:
+  - Give Mint its app id, Apple Team ID and bundle ids, Android package and signing certificate fingerprints. The library's team places them in the site's `/.well-known/apple-app-site-association` and `/.well-known/assetlinks.json`.
+  - Configure the app id in the local form (Kotlin and .NET `LocalConfig.appId` / `AppId`, Swift `LocalRules.appId`, desktop `LocalConfig.AppId`). A product with keyholes may leave it out: the keyholes' app id is used.
+  - Apple: the associated domain `applinks:login-billing.kitepon.dev`. Android: an App Link intent filter (`autoVerify`) for `https://login-billing.kitepon.dev/join/<your app id>`.
+  - Pass the link the app is opened with to the library's answer (`answer(qr:)`, `answer(activity, qr, confirm)`, `AnswerAsync`), as the scanned text was before. Both the link and the bare text are taken.
+  - A phone without the app lands on the library's static `/join/` page. It has no program and keeps no log; it says the QR is read with the product's app on the parent device.
 - **Apple sign-in on a device that is not Apple's:** register https://login-billing.kitepon.dev/apple-return and its domain on the product's own Services ID. The page is the library's; a product does not host it.
 
 ## Keyholes: a product that has a server (contract 1.47 to 1.49; docs/keyholes.md)

@@ -1,0 +1,14 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["TPWX489GV4.dev.kitepon.approvalbox"],
+        "components": [{ "/": "/join/dev.kitepon.approvalbox" }, { "/": "/join/dev.kitepon.approvalbox/*" }]
+      },
+      {
+        "appIDs": ["TPWX489GV4.dev.kitepon.bellbot"],
+        "components": [{ "/": "/join/dev.kitepon.bellbot" }, { "/": "/join/dev.kitepon.bellbot/*" }]
+      }
+    ]
+  }
+}

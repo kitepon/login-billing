@@ -436,3 +436,20 @@ extension LF {
         #expect(LocalGuidance.startJa == start["ja"] && LocalGuidance.startEn == start["en"])
     }
 }
+
+@Suite struct LocalJoinLinkTests {
+    @Test func theQrIsTheJoinLinkOfTheAppIdWithTheLbq4TextInItsFragment() async throws {
+        // 1.49: the keyholes' app id when the rules name none; the bare text with neither
+        let (kh, _) = try await LF.keyholes(.child)
+        let request = try await LF.device(keyholes: kh).makeRequest(provider: "google")
+        #expect(request.qr.hasPrefix("https://login-billing.kitepon.dev/join/\(LF.appId)#lbq4:"))
+        #expect(try LocalQR.parse(request.qr, allow: { _ in true }).port > 0)
+        let bare = try await LF.device().makeRequest(provider: "google")
+        #expect(bare.qr.hasPrefix("lbq4:"))
+        #expect(LocalQR.link(appId: "dev.example.app", "lbq4:x") == "https://login-billing.kitepon.dev/join/dev.example.app#lbq4:x")
+        #expect(LocalQR.link(appId: "app id with spaces", "lbq4:x") == "lbq4:x")
+        let lbq4 = LocalQR(id: Binding.b64u(Data(repeating: 1, count: 16)), key: Data(repeating: 2, count: 16), addresses: ["192.168.1.20"], port: 51234, hash: nil).encoded()
+        #expect(scannerAccepts(LocalQR.link(appId: "dev.example.app", lbq4)) && scannerAccepts(lbq4))
+        #expect(!scannerAccepts("https://login-billing.kitepon.dev/join/dev.example.app"))
+    }
+}

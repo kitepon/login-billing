@@ -78,6 +78,13 @@ internal static class LocalWire
     private static byte[] Aad(string id, string dir) => Encoding.UTF8.GetBytes("lbl2|" + id + "|" + dir);
 
     /// <summary>The QR text: "lbq4:" and base64url of the JSON {v, id, k, a, p, h?}.</summary>
+    /// <summary>1.49 (11.12): the QR is the library's link, so the phone's own camera opens the product's app; the lbq4 text is in the fragment and never reaches a server.</summary>
+    internal const string JoinPrefix = "https://login-billing.kitepon.dev/join/";
+    private static readonly System.Text.RegularExpressions.Regex JoinAppId = new("^[A-Za-z0-9._-]{1,128}\\z");
+
+    /// <summary>The join link when the app id fits a path segment, else the bare lbq4 text.</summary>
+    internal static string JoinLink(string? appId, string lbq4) => appId is not null && JoinAppId.IsMatch(appId) ? JoinPrefix + appId + "#" + lbq4 : lbq4;
+
     internal static string MakeQr(string id, byte[] key, IEnumerable<IPAddress> addresses, int port, string? hash)
     {
         var o = new JsonObject { ["v"] = 1, ["id"] = id, ["k"] = Base64Url.EncodeToString(key), ["a"] = new JsonArray(addresses.Select(a => (JsonNode)a.ToString()).ToArray()), ["p"] = port };
@@ -90,6 +97,13 @@ internal static class LocalWire
     {
         try
         {
+            if (qr.StartsWith(JoinPrefix, StringComparison.Ordinal)) // 1.49: the join link's fragment is the lbq4 text; the bare text is still taken
+            {
+                var rest = qr[JoinPrefix.Length..];
+                var cut = rest.IndexOf('#');
+                if (cut < 0 || !JoinAppId.IsMatch(rest[..cut])) throw new FormatException();
+                qr = rest[(cut + 1)..];
+            }
             if (!qr.StartsWith(QrPrefix, StringComparison.Ordinal)) throw new FormatException();
             var o = JsonNode.Parse(Base64Url.DecodeFromChars(qr.AsSpan(QrPrefix.Length)))!.AsObject();
             var id = o["id"]!.GetValue<string>();

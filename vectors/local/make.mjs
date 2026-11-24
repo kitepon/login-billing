@@ -208,6 +208,7 @@ const frames = {
 };
 
 // ---- the QR: lbq4: + base64url(JSON { v, id, k, a, p, h? }); the phone connects only to private addresses (1.36, rulings before the build, 5) ----
+const JOIN = "https://login-billing.kitepon.dev/join/";
 const qrOf = (o) => "lbq4:" + b64u(JSON.stringify({ v: 1, id: REQ, k: KEY.toString("base64url"), a: ["192.168.1.20"], p: 51234, ...o }));
 const tokenHash = b64u(createHash("sha256").update(tokens.cases[0].token).digest());
 const qr = {
@@ -229,10 +230,23 @@ const qr = {
     { name: "an id of 8 bytes", qr: qrOf({ id: b64u(Buffer.alloc(8, 1)) }), expect: { error: "qr_invalid" } },
     { name: "port 0", qr: qrOf({ p: 0 }), expect: { error: "qr_invalid" } },
     { name: "the 1.35 QR", qr: "lbq3:" + REQ + ".abc", expect: { error: "qr_invalid" } },
+    // 1.49 (11.12): the QR is the library's link, the lbq4 text in its fragment; the bare text is still taken
+    { name: "the join link", qr: JOIN + "dev.example.app#" + qrOf({}), expect: { ok: true, id: REQ, addresses: ["192.168.1.20"], port: 51234, hash: null } },
+    { name: "the join link with a token hash", qr: JOIN + "dev.example.app#" + qrOf({ h: tokenHash }), expect: { ok: true, id: REQ, addresses: ["192.168.1.20"], port: 51234, hash: tokenHash } },
+    { name: "a join link on another host", qr: "https://login-billing.example.com/join/dev.example.app#" + qrOf({}), expect: { error: "qr_invalid" } },
+    { name: "a join link over http", qr: "http://login-billing.kitepon.dev/join/dev.example.app#" + qrOf({}), expect: { error: "qr_invalid" } },
+    { name: "a join link with no fragment", qr: JOIN + "dev.example.app", expect: { error: "qr_invalid" } },
+    { name: "a join link with a query", qr: JOIN + "dev.example.app?x=1#" + qrOf({}), expect: { error: "qr_invalid" } },
+    { name: "a join link with no app id", qr: JOIN + "#" + qrOf({}), expect: { error: "qr_invalid" } },
+    { name: "a join link with a deeper path", qr: JOIN + "dev.example.app/x#" + qrOf({}), expect: { error: "qr_invalid" } },
+    { name: "a join link whose fragment is not lbq4", qr: JOIN + "dev.example.app#lbq3:" + REQ, expect: { error: "qr_invalid" } },
+    { name: "a join link whose fragment carries a public address", qr: JOIN + "dev.example.app#" + qrOf({ a: ["8.8.8.8"] }), expect: { error: "qr_invalid" } },
   ],
 };
+// 1.49: how a part makes the link: JOIN + the app id (only [A-Za-z0-9._-], 1 to 128 characters; anything else gives the bare lbq4 text) + "#" + the lbq4 text
+const link = { prefix: JOIN, appIdPattern: "^[A-Za-z0-9._-]{1,128}$", example: { appId: "dev.example.app", qr: JOIN + "dev.example.app#" + qrOf({}) } };
 
-const out = { about: "contract 1.36 section 10; made by vectors/local/make.mjs; the test root stands in for Apple Root CA - G3 (apple-root-ca-g3.pem), which no test can sign under", apple, play: playCases, tokens, frames, qr };
+const out = { about: "contract 1.36 section 10; made by vectors/local/make.mjs; the test root stands in for Apple Root CA - G3 (apple-root-ca-g3.pem), which no test can sign under", apple, play: playCases, tokens, frames, qr, link };
 writeFileSync(join(here, "cases.json"), JSON.stringify(out, null, 2) + "\n");
 rmSync(tmp, { recursive: true, force: true });
 console.log("vectors/local/cases.json:", apple.cases.length + 1, "apple,", playCases.cases.length, "play,", tokens.cases.length, "token,", frames.cases.length, "frame,", qr.cases.length, "qr cases");

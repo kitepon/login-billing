@@ -28,7 +28,7 @@ import java.time.Instant
  * checked against this device's own kept sign-in only (paidUntil); a reply's token is never used for it.
  * [appleWeb] (1.46): Apple's web sign-in for a device that is not Apple's; its Services ID must be one of [audiences].
  */
-class LocalConfig(val audiences: List<String>, val apple: AppleRules? = null, val play: PlayRules? = null, val googleDays: Long = 31, val freeAccounts: List<String> = emptyList(), val appleWeb: AppleWeb? = null) {
+class LocalConfig(val audiences: List<String>, val apple: AppleRules? = null, val play: PlayRules? = null, val googleDays: Long = 31, val freeAccounts: List<String> = emptyList(), val appleWeb: AppleWeb? = null, val appId: String? = null) {
     init {
         require(appleWeb == null || appleWeb.servicesId in audiences) { "appleWeb.servicesId must be one of audiences" }
         require(googleDays >= 1) { "googleDays must be at least 1" } // 1.38: a Play period of no whole day never passes accept
@@ -223,7 +223,8 @@ class LocalForm(
                 current?.listener?.close(); current = open
             }
             listener.serve(buildJsonObject { put("v", 1); put("t", token); open.k?.let { put("k", it); put("r", open.role!!) } }.toString()) { accept(it) }
-            val qr = makeQr(id, key, listener.addresses, listener.port, Keyholes.helloHash(token, open.k, open.role))
+            // 1.49: the join link of the product's app id (config, else the keyholes' one), the lbq4 text in its fragment
+            val qr = joinLink(config.appId ?: keyholes?.appId, makeQr(id, key, listener.addresses, listener.port, Keyholes.helloHash(token, open.k, open.role)))
             return LocalRequest(qr, listener.expiresAt, { listener.await(); open.paid ?: throw LoginBillingException("request_gone") }, listener::close) { open.add }
         } catch (e: Throwable) {
             listener.close(); throw e

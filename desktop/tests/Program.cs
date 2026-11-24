@@ -661,6 +661,7 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
         // The QR as the phone reads it; here by hand, since the loopback address would be refused by a real phone's check.
         (string Id, byte[] Key, int Port, string? Hash) QrOf(string qr)
         {
+            if (qr.StartsWith(LocalWire.JoinPrefix, StringComparison.Ordinal)) qr = qr[(qr.IndexOf('#') + 1)..]; // 1.49: the join link's fragment is the lbq4 text
             var o = JsonNode.Parse(Base64Url.DecodeFromChars(qr.AsSpan(5)))!;
             return (o["id"]!.GetValue<string>(), Base64Url.DecodeFromChars(o["k"]!.GetValue<string>()), o["p"]!.GetValue<int>(), o["h"]?.GetValue<string>());
         }
@@ -862,6 +863,9 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                     Check(r.Outcome == (none ? "not_paid" : "monthly") && r.Req.Add is null, "1.47 local form: " + what + " is ignored (" + (none ? "none" : "paid") + " result unchanged, Add null)");
                 }
             Check(new LocalReply("i", "apple", Add: good).ToString() == "LocalReply(apple)" && LocalReply.Parse(ReplyJson("i", "none", add: good.ToJson())).Add == good && LocalReply.Parse(ReplyJson("i", "none", add: JsonValue.Create("x"))).Add is null, "1.47 local form: the reply parses its add (a bad one as none) and never prints it");
+            // 1.49: the QR is the join link of the keyholes' app id, the lbq4 text in its fragment
+            Check(handedQrIsLink(await NewLocal(kh: kh).MakeRequestAsync("google", OpenBrowser)) && LocalWire.JoinLink("dev.example.app", "lbq4:x") == "https://login-billing.kitepon.dev/join/dev.example.app#lbq4:x" && LocalWire.JoinLink("app id with spaces", "lbq4:x") == "lbq4:x" && LocalWire.JoinLink(null, "lbq4:x") == "lbq4:x", "1.49 local form: the QR is the join link of the app id, the lbq4 text in its fragment");
+            static bool handedQrIsLink(LocalRequest r) { using (r) return r.Qr.StartsWith("https://login-billing.kitepon.dev/join/dev.example.app#lbq4:", StringComparison.Ordinal); }
             // 1.49: the hello asks for child; parent only with handOver (the person's choice), and h covers it
             var handed = await KhRun(kh, false, null, handOver: true);
             Check(handed.Hello["r"]?.GetValue<string>() == "parent" && handed.Hash == Keyholes.HelloHash(handed.Hello["t"]!.GetValue<string>(), myPub, "parent"), "1.49 local form: a hand-over request's hello asks for parent (h covers it)");

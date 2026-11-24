@@ -82,6 +82,18 @@ struct LocalQR: Equatable, Sendable {
     let hash: String?
 
     static let prefix = "lbq4:"
+    /// 1.49 (11.12): the QR is the library's link, so the phone's own camera opens the product's app; the lbq4 text is in the fragment and never reaches a server.
+    static let joinPrefix = "https://login-billing.kitepon.dev/join/"
+
+    static func appIdFits(_ s: Substring) -> Bool {
+        (1...128).contains(s.count) && s.unicodeScalars.allSatisfy { ($0.isASCII && (CharacterSet.alphanumerics.contains($0))) || $0 == "." || $0 == "_" || $0 == "-" }
+    }
+
+    /// The join link when the app id fits a path segment, else the bare lbq4 text.
+    static func link(appId: String?, _ lbq4: String) -> String {
+        guard let appId, appIdFits(Substring(appId)) else { return lbq4 }
+        return joinPrefix + appId + "#" + lbq4
+    }
 
     func encoded() -> String {
         var o: [String: Any] = ["v": 1, "id": id, "k": Binding.b64u(key), "a": addresses, "p": Int(port)]
@@ -92,6 +104,12 @@ struct LocalQR: Equatable, Sendable {
     /// `allow` is the address rule (tests widen it to 127.0.0.1 only).
     static func parse(_ text: String, allow: (String) -> Bool = LocalAddress.isPrivate) throws -> LocalQR {
         let bad = LoginBillingError(code: "qr_invalid")
+        var text = Substring(text)
+        if text.hasPrefix(joinPrefix) { // 1.49: the join link's fragment is the lbq4 text; the bare text is still taken
+            let rest = text.dropFirst(joinPrefix.count)
+            guard let hash = rest.firstIndex(of: "#"), appIdFits(rest[..<hash]) else { throw bad }
+            text = rest[rest.index(after: hash)...]
+        }
         guard text.hasPrefix(prefix), let json = Binding.fromB64u(String(text.dropFirst(prefix.count))),
               let o = try? JSONSerialization.jsonObject(with: json) as? [String: Any], o["v"] as? Int == 1,
               let id = o["id"] as? String, Binding.fromCanonicalB64u(id)?.count == 16, // 1.48: canonical base64url

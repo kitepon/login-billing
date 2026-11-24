@@ -14,7 +14,8 @@ public sealed record LocalPlayRules(string PackageName, IReadOnlyList<string> Pr
 /// <summary>Apple's web sign-in for a device that is not Apple's (1.46): the product's Services ID (it must be in the config's audiences) and the https Return URL registered on it, where the library's static return page runs.</summary>
 public sealed record LocalAppleWeb(string ServicesId, string ReturnUrl);
 /// <summary>What the product names: its Google client ids (the web client id given to <see cref="LocalForm"/> must be one), the store rules it uses, the days a Play proof counts from its token (31), and the accounts outside billing (1.43): each the lowercase hex SHA-256 of "provider:subject" (hashes, never raw subjects); a signed-in account listed counts as paid with no purchase (store "free"); and the Apple web sign-in (1.46) that lets "apple" be chosen here.</summary>
-public sealed record LocalConfig(IReadOnlyList<string> Audiences, LocalAppleRules? Apple = null, LocalPlayRules? Play = null, int GoogleDays = 31, IReadOnlyList<string>? FreeAccounts = null, LocalAppleWeb? AppleWeb = null);
+/// <param name="AppId">1.49: the product's app id for the QR's join link (https://login-billing.kitepon.dev/join/&lt;AppId&gt;); null takes the keyholes' app id.</param>
+public sealed record LocalConfig(IReadOnlyList<string> Audiences, LocalAppleRules? Apple = null, LocalPlayRules? Play = null, int GoogleDays = 31, IReadOnlyList<string>? FreeAccounts = null, LocalAppleWeb? AppleWeb = null, string? AppId = null);
 /// <summary>The keyholes of the QR exchange (contract 1.47): the product's app id (as its server is configured with it) and this device's role, "parent" (signed in with its own store's provider) or "child". The device key is the one <see cref="Keyholes"/> keeps under the same storage name.</summary>
 public sealed record LocalKeyholes(string AppId);
 

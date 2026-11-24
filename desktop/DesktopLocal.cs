@@ -18,9 +18,10 @@ namespace Kitepon.LoginBilling.Desktop;
 /// <paramref name="FreeAccounts"/> (1.43): lowercase hex SHA-256 of provider + ":" + subject; a signed-in account listed here counts as paid with no purchase and no reply (store "free", no end).
 /// <paramref name="AppleServicesId"/>, <paramref name="AppleReturnUrl"/> (1.46): the product's Apple Services ID (it must be among <paramref name="Audiences"/>) and the https address of the library's static return page registered on it;
 /// with them this device signs in with Apple itself (Apple's web sign-in); without them "apple" is not offered here (NotSupportedException). A part built with an Apple Services ID that is not among the audiences, or with a return address that is not https, throws an ArgumentException.
+/// <paramref name="AppId"/> (1.49): the product's app id for the QR's join link (https://login-billing.kitepon.dev/join/&lt;AppId&gt;); null takes the keyholes' app id; neither gives the bare lbq4 text.
 /// </summary>
 public sealed record LocalConfig(IReadOnlyList<string> Audiences, string GoogleClientId, AppleRules? Apple = null, PlayRules? Play = null, int GoogleDays = 31, string? GoogleClientSecret = null, IReadOnlyList<string>? FreeAccounts = null,
-    string? AppleServicesId = null, string? AppleReturnUrl = null)
+    string? AppleServicesId = null, string? AppleReturnUrl = null, string? AppId = null)
 {
     // The secret is product configuration, not a person's, but it still never goes into a log or a ToString.
     public override string ToString() => "LocalConfig(" + GoogleClientId + ")";
@@ -211,6 +212,7 @@ public sealed class DesktopLocal
         var request = new LocalRequest(id, RandomNumberGenerator.GetBytes(16), provider, token, Keyholes.HelloHash(token, pub, role), claims.Sub,
             addresses, Clock() + Lifetime, Lifetime, OpenTimeout, async (r, c) => { await KeysAsync(provider, c).ConfigureAwait(false); return Accept(r); }, Release, AcceptConnection,
             pub, role);
+        request.Qr = LocalWire.JoinLink(config.AppId ?? keyholeSetup?.AppId, request.Qr); // 1.49: the join link of the product's app id (config, else the keyholes' one)
         bool gone;
         lock (gate) { gone = generation != started; if (!gone) open[id] = request; }
         if (gone) { request.Dispose(); throw new LoginBillingException("request_gone"); } // never begun: only its listeners stop

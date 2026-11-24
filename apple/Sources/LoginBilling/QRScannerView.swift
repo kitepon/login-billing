@@ -2,7 +2,7 @@
 func scannerAccepts(_ payload: String) -> Bool {
     payload.hasPrefix("lbq1:")
         || (payload.hasPrefix("lbq2:") && (try? LoginBillingClient.parseHandoffInput(payload)) != nil)
-        || (payload.hasPrefix(LocalQR.prefix) && (try? LocalQR.parse(payload)) != nil)
+        || ((payload.hasPrefix(LocalQR.prefix) || payload.hasPrefix(LocalQR.joinPrefix)) && (try? LocalQR.parse(payload)) != nil)
 }
 
 // VisionKit's DataScannerViewController does not exist on Mac Catalyst. A Mac approves a handoff by the typed code (contract 1.17) and never answers a local-form QR (1.44 F8).

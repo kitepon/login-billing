@@ -841,6 +841,19 @@ class LocalDirectTest {
         assertEquals(otherChild.pub(), req.add!!.signer)
     }
 
+    @Test fun theQrIsTheJoinLinkOfTheAppIdWithTheLbq4TextInItsFragment() = blocking {
+        // 1.49: the keyholes' app id when the config names none; the bare text with neither
+        val withKh = form(keyholes = kh("child", jca())).makeRequest("google")
+        assertTrue(withKh.qr.startsWith("https://login-billing.kitepon.dev/join/$appId#lbq4:"))
+        assertEquals(withKh.qr.substringAfter('#'), withKh.qr.substringAfter('#').also { readQr(withKh) }.let { it })
+        withKh.close()
+        val bare = form().makeRequest("google")
+        assertTrue(bare.qr.startsWith("lbq4:"))
+        bare.close()
+        assertEquals("https://login-billing.kitepon.dev/join/dev.example.app#lbq4:x", joinLink("dev.example.app", "lbq4:x"))
+        assertEquals("lbq4:x", joinLink("app id with spaces", "lbq4:x"))
+    }
+
     @Test fun theGuidanceTextsAreTheVectorsWordForWord() {
         var dir: java.io.File? = java.io.File("").absoluteFile
         while (dir != null && !java.io.File(dir, "vectors/guidance.json").exists()) dir = dir.parentFile

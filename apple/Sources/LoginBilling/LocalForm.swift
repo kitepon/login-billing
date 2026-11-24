@@ -19,9 +19,11 @@ public struct LocalRules: Sendable {
     public var playDays: Int
     /// 1.43: accounts that count as paid on this device with no purchase, by its own kept sign-in only: lowercase hex SHA-256 of provider + ":" + subject (hashes, never raw subjects); compared in lowercase.
     public var freeAccounts: [String]
-    public init(apple: AppleRules, play: PlayRules? = nil, audiences: [String], googleClientId: String? = nil, playDays: Int = 31, freeAccounts: [String] = []) {
+    /// 1.49: the product's app id for the QR's join link (https://login-billing.kitepon.dev/join/<appId>); nil takes the keyholes' app id.
+    public var appId: String?
+    public init(apple: AppleRules, play: PlayRules? = nil, audiences: [String], googleClientId: String? = nil, playDays: Int = 31, freeAccounts: [String] = [], appId: String? = nil) {
         precondition(playDays >= 1, "playDays must be at least 1") // 1.38: product configuration, never attacker input
-        self.apple = apple; self.play = play; self.audiences = audiences; self.googleClientId = googleClientId; self.playDays = playDays; self.freeAccounts = freeAccounts
+        self.apple = apple; self.play = play; self.audiences = audiences; self.googleClientId = googleClientId; self.playDays = playDays; self.freeAccounts = freeAccounts; self.appId = appId
     }
 }
 
@@ -260,7 +262,8 @@ public actor LocalForm {
         book.add(id, .init(provider: provider, subject: own.subject, server: server, k: ownKey, r: ownRole))
         // 1.48 K2: h covers token | k | r when the hello has a key
         let hash = Keyholes.helloHash(t: own.token, k: ownKey, r: ownRole?.rawValue)!
-        let qr = LocalQR(id: id, key: key, addresses: Array(bound.prefix(4)), port: port, hash: hash).encoded()
+        // 1.49: the join link of the product's app id (rules, else the keyholes' one), the lbq4 text in its fragment
+        let qr = LocalQR.link(appId: rules.appId ?? keyholes?.appId, LocalQR(id: id, key: key, addresses: Array(bound.prefix(4)), port: port, hash: hash).encoded())
         return LocalRequest(qr: qr, expiresAt: seams.now().addingTimeInterval(seams.lifetime), id: id, key: key, server: server, form: self)
     }
 
