@@ -9,7 +9,7 @@
     <PackageId>Kitepon.LoginBilling.Android</PackageId>
     <Version>0.22.5</Version>
     <Authors>kitepon</Authors>
-    <Description>login-billing for .NET Android: Google sign-in, the pass, Play purchases and receipts through the library's Kotlin android part.</Description>
+    <Description>login-billing for .NET Android: the local form (Google and Apple sign-in, Play purchases checked between the person's own devices) and the keyholes, through the library's Kotlin android part.</Description>
     <LibVersion>$(Version)</LibVersion>
     <!-- BG8605/8606 report the facade's Kotlin-internal helpers (public in bytecode) being dropped before Transforms/Metadata.xml runs.
          The bound surface is checked elsewhere: LoginBilling.cs calls every member it needs, and the sample's R8 run has warnings on. -->
@@ -23,14 +23,9 @@
     <AndroidMavenLibrary Include="com.android.billingclient:billing-ktx" Version="9.1.0" Repository="Google" Bind="false" />
   </ItemGroup>
   <ItemGroup>
-    <!-- One file with the desktop part: the home calls (docs/function-diagram.md "Home calls of the client parts"). -->
-    <Compile Include="../../../desktop/HomeConnection.cs" Link="HomeConnection.cs" />
-  </ItemGroup>
-  <ItemGroup>
     <PackageReference Include="Xamarin.AndroidX.Credentials" Version="1.6.0.1" />
     <PackageReference Include="Xamarin.AndroidX.Credentials.PlayServicesAuth" Version="1.6.0.2" />
     <PackageReference Include="Xamarin.Google.Android.Libraries.Identity.GoogleId" Version="1.1.0.16" />
-    <PackageReference Include="Xamarin.GooglePlayServices.Auth" Version="122.0.0" />
     <PackageReference Include="Xamarin.Android.Google.BillingClient" Version="9.1.0.2" />
     <PackageReference Include="Xamarin.GooglePlayServices.Code.Scanner" Version="116.1.0.17" />
     <PackageReference Include="Xamarin.KotlinX.Serialization.Json" Version="1.11.0.1" />

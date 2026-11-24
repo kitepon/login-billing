@@ -59,10 +59,10 @@ internal interface KeyProvider {
 }
 
 /**
- * The pass, sealed with a key that never leaves the key provider, in one file.
- * The pass is deleted only when its key is really missing or the ciphertext fails authentication (AEADBadTagException):
+ * The kept record, sealed with a key that never leaves the key provider, in one file.
+ * The record is deleted only when its key is really missing or the ciphertext fails authentication (AEADBadTagException):
  * then nobody can open it any more and the user signs in again. Any other security error is a fault of the moment,
- * so it is thrown (pass_store_unavailable) and the pass stays. The key is created once, under the lock.
+ * so it is thrown (pass_store_unavailable) and the record stays. The key is created once, under the lock.
  */
 internal class SealedPassStore(private val files: LibraryFiles, private val keys: KeyProvider) : PassStore {
     @Synchronized override fun get(): String? {
@@ -110,15 +110,11 @@ internal class AndroidKeys(private val alias: String) : KeyProvider {
 }
 
 /**
- * The pass, sealed with an AES/GCM key that lives in AndroidKeyStore and never leaves it; the ciphertext is a file under noBackupFilesDir.
+ * The kept record, sealed with an AES/GCM key that lives in AndroidKeyStore and never leaves it; the ciphertext is a file under noBackupFilesDir.
  * [storageName] (contract 1.24): the instance's folder and, unless [alias] is given, its key alias "<storageName>_pass_key".
  * Not unit-testable (needs a device); the sealing is tested through AesGcmBox and the keep/delete rules through SealedPassStore.
  */
-class KeystorePassStore internal constructor(private val folder: File, keys: KeyProvider) : PassStore by SealedPassStore(LibraryFiles(folder), keys) {
+class KeystorePassStore internal constructor(folder: File, keys: KeyProvider) : PassStore by SealedPassStore(LibraryFiles(folder), keys) {
     constructor(context: Context, alias: String? = null, storageName: String = DEFAULT_STORAGE) :
         this(storageFolder(context.applicationContext.noBackupFilesDir, storageName), AndroidKeys(alias ?: keyAlias(storageName)))
-
-    // Contract 1.29: two stores on one folder are one store, so a second instance of another origin on it is refused (StoreClaims).
-    override fun equals(other: Any?) = other is KeystorePassStore && other.folder.absoluteFile == folder.absoluteFile
-    override fun hashCode() = folder.absoluteFile.hashCode()
 }

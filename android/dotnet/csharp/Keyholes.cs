@@ -34,24 +34,24 @@ public sealed class Keyholes(Context context, string baseUrl, string appId, stri
     public void UseServerTime(long nowMs) => kh.UseServerTime(nowMs);
 
     /// <summary>keys/start: this device becomes the first keyhole of a new entry, its one parent. 1.49: call it only when the person chooses "start here" on the first device; the library never calls it.</summary>
-    public async Task<KeyholeEntry> StartAsync() => Entry(await LoginBilling.Call(kh.Start));
+    public async Task<KeyholeEntry> StartAsync() => Entry(await Calls.Call(kh.Start));
 
     /// <summary>keys/accept: the parent's add (the reply's "add") puts this device's key into the parent's entry.</summary>
     public async Task<KeyholeEntry> SendAddAsync(KeyholeAdd add) =>
-        Entry(await LoginBilling.Call(cb => kh.SendAdd(JsonSerializer.Serialize(add, Wire.Default.KeyholeAdd), cb)));
+        Entry(await Calls.Call(cb => kh.SendAdd(JsonSerializer.Serialize(add, Wire.Default.KeyholeAdd), cb)));
 
     /// <summary>keys/others (a parent only): removes every other keyhole of this device's entry; how many.</summary>
     public async Task<int> SignOutOthersAsync() =>
-        JsonSerializer.Deserialize((await LoginBilling.Call(kh.SignOutOthers))!, Wire.Default.RemovedAnswer)!.Removed;
+        JsonSerializer.Deserialize((await Calls.Call(kh.SignOutOthers))!, Wire.Default.RemovedAnswer)!.Removed;
 
     /// <summary>keys/leave, then this device's key is deleted, also when the server cannot be reached. True when the server took the keyhole out.</summary>
-    public async Task<bool> LeaveAsync() => await LoginBilling.Call(kh.Leave) == "removed";
+    public async Task<bool> LeaveAsync() => await Calls.Call(kh.Leave) == "removed";
 
     /// <summary>The kept key's public point (87 characters), or null when none is kept.</summary>
     public string? PublicKey() => kh.PublicKey();
 
     /// <summary>The public key for this account (provider and subject). When another account's key is kept it leaves first (keys/leave), the key is deleted and a new one made.</summary>
-    public async Task<string> SwitchToAsync(string provider, string subject) => (await LoginBilling.Call(cb => kh.SwitchTo(provider, subject, cb)))!;
+    public async Task<string> SwitchToAsync(string provider, string subject) => (await Calls.Call(cb => kh.SwitchTo(provider, subject, cb)))!;
 
     /// <summary>The product's account deletion calls this after <see cref="LeaveAsync"/>.</summary>
     public void DeleteKey() => kh.DeleteKey();

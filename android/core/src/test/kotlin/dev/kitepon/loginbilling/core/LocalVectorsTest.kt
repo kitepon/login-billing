@@ -107,12 +107,12 @@ class LocalVectorsTest {
     }
 
     @Test fun qrCodes() {
-        // 1.53: isLibraryQR is true for exactly the cases the parse takes (link and bare text), and for a handoff QR; false for a foreign text
+        // 1.53: isLibraryQR is true for exactly the cases the parse takes (link and bare text), false for a foreign text and for the older form's lbq1 and lbq2 texts
         for (c in cases["qr"]!!.jsonObject["cases"]!!.jsonArray.map { it.jsonObject }) {
             val ok = c["expect"]!!.jsonObject["ok"] != null
             assertEquals(c["name"]!!.jsonPrimitive.content, ok, isLibraryQR(c["qr"]!!.jsonPrimitive.content))
         }
-        assertTrue(isLibraryQR("lbq1:AAAAAAAAAAAAAAAAAAAAAA")); assertTrue(isLibraryQR("lbq2:AAAAAAAAAAAAAAAAAAAAAA.0123456789ABCDEF"))
+        assertFalse(isLibraryQR("lbq1:AAAAAAAAAAAAAAAAAAAAAA")); assertFalse(isLibraryQR("lbq2:AAAAAAAAAAAAAAAAAAAAAA.0123456789ABCDEF"))
         assertFalse(isLibraryQR("https://example.com/")); assertFalse(isLibraryQR("WIFI:S:home;;"))
         val q = cases["qr"]!!.jsonObject
         check(q, { c ->

@@ -7,40 +7,11 @@ namespace Sample;
 [Activity(Label = "login-billing sample", MainLauncher = true)]
 public class MainActivity : Activity
 {
-    private static LoginBilling? lb;
-
     protected override async void OnCreate(Android.OS.Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
-        lb ??= new LoginBilling(this, "web-client-id.apps.googleusercontent.com", "https://app.example/auth/v1");
         try
         {
-            await lb.StartAsync();
-            if (lb.PassKind == PassKind.None) await lb.SignInAsync(this);
-            if (lb.PassKind == PassKind.None) await lb.SignInForTestingAsync("google", nonce => Task.FromResult("dev-id-token-for-" + nonce)); // 1.25: a dev server only
-            await lb.AttachReceiptForTestingAsync("monthly", "dev-purchase-token"); // 1.25: a dev server only
-            await lb.SignInForTestingAsync("google", nonce => Task.FromResult("dev-id-token-for-" + nonce), stopOthers: true); // 1.25: a dev server only
-            var products = await lb.ProductDetailsAsync(["pro"], subscription: true);
-            if (products.Length > 0 && await lb.PurchaseAsync(this, products[0].ProductId, products[0].Offers.FirstOrDefault()?.OfferToken) == ReceiptOutcome.OtherAccount) { }
-            using var http = new HttpClient(lb.CreateHttpHandler());
-            var check = await lb.CheckAsync(); // 1.39: K and PassId, as Desktop's PassCheck
-            var header = lb.PassHeader("wss://app.example/pc/v1/signal"); // 1.39: for a WebSocket upgrade; null for another origin
-            await http.GetAsync("https://app.example/api/me");
-            await lb.AuthorizedRequestAsync("https://app.example/api/me");
-            _ = lb.Entitlements.Count + lb.OtherAccountProducts.Count;
-            await lb.RefreshAsync();
-            await lb.StopAllOthersAsync(this);
-            // 1.20 and the handoff
-            if (await lb.StartLoginAsync() is { } start) { Android.Util.Log.Info("sample", start.CheckNumber); await lb.WaitForPassAsync(); }
-            var approved = await lb.ApproveAsync("lbq1:AAAAAAAAAAAAAAAAAAAAAA", (label, number) => Task.FromResult(true));
-            if (approved.Outcome == ApproveOutcome.NotNeeded) { }
-            foreach (var d in lb.LinkedDevices) await lb.StopAsync(d.PassId);
-            _ = await lb.ProveStartAsync("https://home.example", "nonce-123");
-            _ = (await lb.CheckAsync()).Kind == PassKind.Signed;
-            _ = await lb.SignInWebAsync(this);
-            _ = lb.OnWebReturn(Intent);
-            await lb.SignOutAsync();
-            // 1.36, the local form
             var local = new LocalForm(this, "web-client-id.apps.googleusercontent.com", new LocalConfig(["web-client-id.apps.googleusercontent.com"], new LocalAppleRules(["dev.example.app"], ["monthly"]), new LocalPlayRules("dev.example.app", ["monthly"], "MIIB")));
             local.RegisterLocalNetwork(this);
             await local.SignInLocalAsync(this);

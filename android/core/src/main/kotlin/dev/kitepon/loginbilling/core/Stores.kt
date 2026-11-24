@@ -1,54 +1,14 @@
 package dev.kitepon.loginbilling.core
 
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
-/** Holds the one current pass in the platform's protected storage. */
+/** Holds the one current record in the platform's protected storage (the local form's sealed record). */
 interface PassStore {
     fun get(): String?
     fun set(pass: String)
     fun delete()
-}
-
-/** A device this store device logged in; kept on the store device only (never on the server). */
-@Serializable
-data class LinkedDevice(val passId: String, val label: String, val linkedAt: String) {
-    // A pass id is never printed (a product that logs this object logs no pass id).
-    override fun toString() = "LinkedDevice(label=$label, linkedAt=$linkedAt)"
-}
-
-interface LinkedDevicesStore {
-    fun list(): List<LinkedDevice>
-    fun add(device: LinkedDevice)
-    fun remove(passId: String)
-    fun clear()
-}
-
-/**
- * What sign-in handed out for this account: [purchaseMark] goes on every purchase. Neither is a secret, but both are removed at sign-out.
- * [kind] (1.20): "signed" after a web sign-in; null for a native sign-in and for an install from before 1.20 (read as store, as before).
- * [origin] (1.29): the base origin of the instance that wrote it; null in a record from before 0.18.6 (read as the instance's own).
- */
-@Serializable
-data class Account(val k: String, val purchaseMark: String, val kind: String? = null, val origin: String? = null) {
-    // K is the account number: never printed (contract 1.14).
-    override fun toString() = "Account(…)"
-}
-
-interface AccountStore {
-    fun get(): Account?
-    fun set(account: Account)
-    fun delete()
-}
-
-class MemoryAccountStore : AccountStore {
-    private var account: Account? = null
-    override fun get() = account
-    override fun set(account: Account) { this.account = account }
-    override fun delete() { account = null }
 }
 
 class MemoryPassStore : PassStore {
@@ -56,21 +16,6 @@ class MemoryPassStore : PassStore {
     override fun get() = pass
     override fun set(pass: String) { this.pass = pass }
     override fun delete() { pass = null }
-}
-
-class MemoryLinkedDevicesStore : LinkedDevicesStore {
-    private var devices = emptyList<LinkedDevice>()
-    override fun list() = devices
-    override fun add(device: LinkedDevice) { devices = devices.filter { it.passId != device.passId } + device }
-    override fun remove(passId: String) { devices = devices.filter { it.passId != passId } }
-    override fun clear() { devices = emptyList() }
-}
-
-/** For stores that keep one string (a file). A damaged string reads as an empty list. */
-object LinkedDevices {
-    fun encode(devices: List<LinkedDevice>): String = wireJson.encodeToString(ListSerializer(LinkedDevice.serializer()), devices)
-    fun decode(text: String?): List<LinkedDevice> =
-        if (text == null) emptyList() else try { wireJson.decodeFromString(ListSerializer(LinkedDevice.serializer()), text) } catch (_: IllegalArgumentException) { emptyList() }
 }
 
 /** Small files in one directory; a write replaces the file whole (write aside, then rename). On Android the directory is under noBackupFilesDir. */
@@ -88,76 +33,5 @@ class LibraryFiles(private val dir: File) {
     @Synchronized fun delete(name: String) {
         val f = File(dir, name)
         if (!f.delete() && f.exists()) throw LoginBillingException("pass_store_unavailable")
-    }
-}
-
-class FileAccountStore(private val files: LibraryFiles) : AccountStore {
-    override fun get(): Account? = files.read(NAME)?.let {
-        try { wireJson.decodeFromString(Account.serializer(), String(it, Charsets.UTF_8)) } catch (_: IllegalArgumentException) { null }
-    }
-    override fun set(account: Account) = files.write(NAME, wireJson.encodeToString(Account.serializer(), account).toByteArray(Charsets.UTF_8))
-    override fun delete() = files.delete(NAME)
-    private companion object { const val NAME = "account.json" }
-}
-
-class FileLinkedDevicesStore(private val files: LibraryFiles) : LinkedDevicesStore {
-    @Synchronized override fun list() = LinkedDevices.decode(files.read(NAME)?.toString(Charsets.UTF_8))
-    @Synchronized override fun add(device: LinkedDevice) = save(list().filter { it.passId != device.passId } + device)
-    @Synchronized override fun remove(passId: String) = save(list().filter { it.passId != passId })
-    override fun clear() = files.delete(NAME)
-    private fun save(devices: List<LinkedDevice>) = files.write(NAME, LinkedDevices.encode(devices).toByteArray(Charsets.UTF_8))
-    private companion object { const val NAME = "linked.json" }
-}
-
-/**
- * Contract 1.29 and 1.30: what an instance keeps carries its base origin ("o1 <origin> <pass>"). A record of another origin is never sent:
- * to this instance it is no pass (1.30), its next sign-in replaces it whole with its own, and a sign-out removes it without a server call.
- * A record from before 0.18.6 has no origin: it is read as before and gets the origin at its next write.
- */
-internal class OriginPassStore private constructor(val inner: PassStore, val origin: String) : PassStore {
-    override fun get(): String? {
-        val raw = inner.get() ?: return null
-        if (!raw.startsWith(PREFIX)) return raw
-        val rest = raw.substring(PREFIX.length)
-        val at = rest.indexOf(' ')
-        if (at < 0) throw LoginBillingException("pass_store_unavailable")
-        return if (rest.substring(0, at) == origin) rest.substring(at + 1) else null
-    }
-
-    override fun set(pass: String) = inner.set("$PREFIX$origin $pass")
-    override fun delete() = inner.delete()
-
-    companion object {
-        private const val PREFIX = "o1 "
-        fun of(store: PassStore, origin: String): PassStore = if (store is OriginPassStore && store.origin == origin) store else OriginPassStore(innerOf(store), origin)
-        fun innerOf(store: PassStore): PassStore = if (store is OriginPassStore) store.inner else store
-    }
-}
-
-/** Contract 1.29 and 1.30: K, the purchase mark and the kind carry the origin too; another origin's account is none to this instance. */
-internal class OriginAccountStore private constructor(private val inner: AccountStore, private val origin: String) : AccountStore {
-    override fun get(): Account? = inner.get()?.takeIf { it.origin == null || it.origin == origin }
-    override fun set(account: Account) = inner.set(account.copy(origin = origin))
-    override fun delete() = inner.delete()
-
-    companion object {
-        fun of(store: AccountStore, origin: String): AccountStore = if (store is OriginAccountStore && store.origin == origin) store else OriginAccountStore(store, origin)
-    }
-}
-
-/**
- * Contract 1.29: in one process, an instance on a store that a live instance of another origin uses is refused when it is made (store_in_use,
- * a programming error). The same origin may make it again (an app that re-creates its instance). Owners are held weakly: a dropped instance
- * frees its store. Stores are told apart by equals: the library's own stores by their place, a product's store object by itself.
- */
-internal object StoreClaims {
-    private class Claim(val origin: String, owner: Any) { val owner = java.lang.ref.WeakReference(owner) }
-    private val claims = java.util.WeakHashMap<Any, MutableList<Claim>>()
-
-    @Synchronized fun claim(store: Any, origin: String, owner: Any) {
-        val list = claims.getOrPut(store) { mutableListOf() }
-        list.removeAll { it.owner.get() == null }
-        if (list.any { it.origin != origin }) throw IllegalStateException("store_in_use")
-        list += Claim(origin, owner)
     }
 }

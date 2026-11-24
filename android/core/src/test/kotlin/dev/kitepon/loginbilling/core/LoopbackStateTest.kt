@@ -60,7 +60,7 @@ class LoopbackStateTest {
         assertTrue(firstAnswer, firstAnswer.startsWith("HTTP/1.1 404 "))
     }
 
-    // The operator form's return (contract 1.20) carries no state of ours: with none awaited a GET is the return as before.
+    // With no state awaited, a plain GET is the return.
     @Test fun aReturnThatAwaitsNoStateTakesAPlainGet() = runBlocking {
         val ret = LoopbackReturn()
         val waiting = async(Dispatchers.IO) { ret.await(20_000) }

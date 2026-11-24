@@ -52,24 +52,3 @@ class StorageNameTest {
         for (bad in listOf("", "../x", "Login", "a/b", "x".repeat(41))) assertThrows(bad, IllegalArgumentException::class.java) { storageFolder(base, bad) }
     }
 }
-
-/** Contract 1.29 on android: two instances of different origins on one storage name are refused when the second is made. */
-class StoreInUseTest {
-    private val base = java.nio.file.Files.createTempDirectory("nobackup").toFile()
-    private class Keys : KeyProvider {
-        override fun find(): javax.crypto.SecretKey? = null
-        override fun create(): javax.crypto.SecretKey = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-    }
-    private fun store(name: String) = KeystorePassStore(storageFolder(base, name), Keys())
-    private fun device(origin: String, s: dev.kitepon.loginbilling.core.PassStore) =
-        dev.kitepon.loginbilling.core.StoreDevice(dev.kitepon.loginbilling.core.WireClient("$origin/auth/v1"), s, dev.kitepon.loginbilling.core.MemoryLinkedDevicesStore())
-
-    @Test fun theDefaultNameTwiceForTwoOriginsIsRefusedAndOwnNamesWork() {
-        val home = device("https://home.example", store(DEFAULT_STORAGE)) // held: a live instance
-        val e = assertThrows(IllegalStateException::class.java) { device("https://approval.example", store(DEFAULT_STORAGE)) }
-        assertEquals("store_in_use", e.message)
-        device("https://approval.example", store("approval_box"))
-        device("https://home.example", store(DEFAULT_STORAGE)) // the same origin again: allowed
-        assertEquals(dev.kitepon.loginbilling.core.PassKind.NONE, home.passKind)
-    }
-}
