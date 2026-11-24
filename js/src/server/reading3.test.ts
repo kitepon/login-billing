@@ -630,6 +630,19 @@ test("1.32 endAllLogins: a pass begun in the same millisecond dies too; a notBef
   await assert.rejects(lb.check(ahead.pass), code("pass_refused"), "the caller started ahead of this clock and still dies");
 });
 
+test("1.32 endAllLogins (0.21.3): another device's sign-in in the same millisecond as the call dies; one 1 ms later stands", async () => {
+  const lb = make(webConfig());
+  const caller = await paidPhone(lb);
+  clock += 10; // the clock stands still from here: the other device's sign-in and the call share one millisecond
+  const sameMs = await paidPhone(lb);
+  assert.equal((await lb.check(sameMs.pass)).k, caller.k);
+  await lb.endAllLogins(caller.pass);
+  await assert.rejects(lb.check(sameMs.pass), code("pass_refused"), "a login of K begun in the call's millisecond");
+  clock += 1;
+  const after = await paidPhone(lb);
+  assert.equal((await lb.check(after.pass)).k, caller.k, "a sign-in 1 ms after the call stands");
+});
+
 const valuesOf = (s: MemoryStorage) => [...(s as unknown as { items: Map<string, { value: string; until: number }> }).items].map(([k, v]) => k + "=" + v.value + "@" + v.until).sort();
 
 test("1.32 endAllLogins: an invalid, refused or expired pass answers pass_* and writes nothing; no wire route reaches it", async () => {

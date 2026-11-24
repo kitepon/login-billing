@@ -1,4 +1,4 @@
-# Function diagram (library 0.21.2, contract 1.48)
+# Function diagram (library 0.21.3, contract 1.48)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -48,7 +48,7 @@ Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/librar
 | handoffTake | slotId, takeSecret, carrier?, accept? | pending, or pass with the approver's payload? and tag?; a checked cookie take: held (tags, no pass) until accept true (pass) or false (dropped) | slot_gone |
 | refuse | store pass, passId | ok | pass_*, not_store_device, bad_request (other K) |
 | signOut | any pass | ok (own pass id refused) | pass_* |
-| endAllLogins (1.32; not on the wire, no client call: the product's own account-deletion code) | any pass | ok and no pass: notbefore:<K> = max(now, the caller's start + 1 ms) (never below a kept notBefore: a valid caller started at or after it) for the pass lifetime, so every pass of K begun before the call dies at its next check, the caller's included; nothing issued or renewed; onPassEnded { k, all: true } once | pass_* (nothing written) |
+| endAllLogins (1.32; not on the wire, no client call: the product's own account-deletion code) | any pass | ok and no pass: notbefore:<K> = max(now + 1 ms, the caller's start + 1 ms) (0.21.3: a login of K begun in the call's millisecond dies too) (never below a kept notBefore: a valid caller started at or after it) for the pass lifetime, so every pass of K begun before the call dies at its next check, the caller's included; nothing issued or renewed; onPassEnded { k, all: true } once | pass_* (nothing written) |
 | deriveK | provider, subject | K | - |
 | known | K | active, none, unknown | - |
 | onNone | callback(K) | - | - |
