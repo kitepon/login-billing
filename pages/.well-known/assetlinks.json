@@ -30,5 +30,16 @@
         "20:9B:C3:2F:84:A9:7D:B9:F2:85:1B:43:1F:57:AA:B0:73:D2:C3:29:94:80:74:D2:43:BA:71:BB:7C:28:80:8F"
       ]
     }
+  },
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "dev.kitepon.olremotewindow",
+      "sha256_cert_fingerprints": [
+        "EF:D8:0B:9D:1B:F4:1E:73:9F:2E:A5:8B:3A:0D:D2:C7:D1:48:7D:1B:65:AE:D1:E6:BD:8D:5A:22:61:13:18:A8",
+        "34:C7:93:A2:C0:C2:84:F5:F4:8F:81:6A:68:CF:23:E5:97:4B:C7:A1:24:25:BE:AF:E1:45:14:B1:B1:FB:5A:B4"
+      ]
+    }
   }
 ]

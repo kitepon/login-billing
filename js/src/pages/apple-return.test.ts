@@ -58,7 +58,10 @@ test("1.49 site files: the association files name each product's app and its /jo
   const aasa = JSON.parse(site(".well-known/apple-app-site-association"));
   for (const d of aasa.applinks.details) {
     const appId = (d.appIDs[0] as string).replace(/^[A-Z0-9]{10}\./, "");
-    assert.deepEqual(d.components, [{ "/": `/join/${appId}` }, { "/": `/join/${appId}/*` }], appId);
+    // the join path is the app id the product gives the library: the bundle id, or its last word (olremotewindow)
+    const join = [appId, appId.split(".").at(-1)!].find((x) => d.components[0]["/"] === `/join/${x}`);
+    assert.ok(join, appId);
+    assert.deepEqual(d.components, [{ "/": `/join/${join}` }, { "/": `/join/${join}/*` }], appId);
   }
   const links = JSON.parse(site(".well-known/assetlinks.json"));
   for (const l of links) {
