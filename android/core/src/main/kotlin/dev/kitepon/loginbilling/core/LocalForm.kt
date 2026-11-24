@@ -28,7 +28,7 @@ import java.time.Instant
  * checked against this device's own kept sign-in only (paidUntil); a reply's token is never used for it.
  * [appleWeb] (1.46): Apple's web sign-in for a device that is not Apple's; its Services ID must be one of [audiences].
  */
-class LocalConfig(val audiences: List<String>, val apple: AppleRules? = null, val play: PlayRules? = null, val googleDays: Long = 31, val freeAccounts: List<String> = emptyList(), val appleWeb: AppleWeb? = null) {
+class LocalConfig(val audiences: List<String>, val apple: AppleRules? = null, val play: PlayRules? = null, val googleDays: Long = 31, val freeAccounts: List<String> = emptyList(), val appleWeb: AppleWeb? = null, val appId: String? = null) {
     init {
         require(appleWeb == null || appleWeb.servicesId in audiences) { "appleWeb.servicesId must be one of audiences" }
         require(googleDays >= 1) { "googleDays must be at least 1" } // 1.38: a Play period of no whole day never passes accept
@@ -88,17 +88,22 @@ class LocalSignIn(val provider: String, val account: String) {
 /** Paid until [until] (null for a one-time purchase), in [store] ("apple" or "google"; "free" for an account of [LocalConfig.freeAccounts], with no product). */
 class LocalPaid(val productId: String, val until: Instant?, val store: String)
 
+/** 1.49 (11.12): the guidance after sign-in, word for word (vectors/guidance.json); a product shows [QR_JA] / [QR_EN] beside its QR and [START_JA] / [START_EN] as the first device's one choice. */
+object LocalGuidance {
+    const val QR_JA = "親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。"
+    const val QR_EN = "Scan this QR code with the camera of your parent device (we recommend the smartphone you use for purchases)."
+    const val START_JA = "この端末を親にする（はじめて使う）"
+    const val START_EN = "Make this device the parent (first use)"
+}
+
 /**
- * Contract 1.47 (docs/keyholes.md) in the local form: this device's keyholes setting. [appId] is the product's app id, [role] ("parent" or "child") what the device's own app
- * states, [keys] the part's own store of the device key. 1.48: the local form itself binds the key to each sign-in it makes (switchTo: another account's key leaves
+ * Contract 1.47 (docs/keyholes.md) in the local form: this device's keyholes setting. [appId] is the product's app id, [keys] the part's own store of the device key.
+ * 1.49: no role here: the hello asks for child, or parent with makeRequest(handOver = true); the server knows the one parent of an entry. 1.48: the local form itself binds the key to each sign-in it makes (switchTo: another account's key leaves
  * with [leave], the product's KeyholeClient leave, then is deleted; with no [leave] the key is deleted with no server call), so the hello's k is the key of its own account.
  */
-class LocalKeyholes(val appId: String, val role: String, val keys: DeviceKeys, val leave: (suspend (DeviceKey) -> Unit)? = null) {
-    init {
-        Keyholes.checkAppId(appId)
-        require(role == "parent" || role == "child") { "role must be parent or child" }
-    }
-    override fun toString() = "LocalKeyholes($role)"
+class LocalKeyholes(val appId: String, val keys: DeviceKeys, val leave: (suspend (DeviceKey) -> Unit)? = null) {
+    init { Keyholes.checkAppId(appId) }
+    override fun toString() = "LocalKeyholes"
 }
 
 /**
@@ -200,7 +205,7 @@ class LocalForm(
      * without [appleTokens]); a subject other than the kept one replaces it when the reply is accepted. The hello carries the token, the QR its hash.
      * No private address: unreachable_same_wifi, before any sign-in sheet.
      */
-    suspend fun makeRequest(provider: String): LocalRequest {
+    suspend fun makeRequest(provider: String, handOver: Boolean = false): LocalRequest {
         if (provider != "google" && provider != "apple") throw LoginBillingException("bad_request")
         if (provider == "apple" && (appleTokens == null || config.appleWeb == null)) throw LoginBillingException("provider_unsupported")
         val id = Binding.b64u(randomBytes(16))
@@ -211,13 +216,15 @@ class LocalForm(
             val token = ownToken(provider, localNonce("lbl2", id))
             val sub = withContext(Dispatchers.IO) { verifyIdentityToken(token, provider, jwks.keys(provider), ownAudiences(provider), localNonce("lbl2", id), clock.instant()) }.sub
             val own = keyFor(provider, sub)?.pub() // 1.48 K2: the token first, then the key of its account, then the hash that covers both
-            val open = Open(id, provider, sub, listener, own, keyholes?.role?.takeIf { own != null })
+            // 1.49: the hello asks for child; parent only on the person's choice to hand the parent role to this device
+            val open = Open(id, provider, sub, listener, own, (if (handOver) "parent" else "child").takeIf { own != null })
             synchronized(lock) {
                 if (epoch != seen) throw LoginBillingException("request_gone") // the catch below closes the listener; nothing is registered
                 current?.listener?.close(); current = open
             }
             listener.serve(buildJsonObject { put("v", 1); put("t", token); open.k?.let { put("k", it); put("r", open.role!!) } }.toString()) { accept(it) }
-            val qr = makeQr(id, key, listener.addresses, listener.port, Keyholes.helloHash(token, open.k, open.role))
+            // 1.49: the join link of the product's app id (config, else the keyholes' one), the lbq4 text in its fragment
+            val qr = joinLink(config.appId ?: keyholes?.appId, makeQr(id, key, listener.addresses, listener.port, Keyholes.helloHash(token, open.k, open.role)))
             return LocalRequest(qr, listener.expiresAt, { listener.await(); open.paid ?: throw LoginBillingException("request_gone") }, listener::close) { open.add }
         } catch (e: Throwable) {
             listener.close(); throw e

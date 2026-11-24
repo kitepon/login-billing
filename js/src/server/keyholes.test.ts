@@ -302,16 +302,39 @@ test("accept: an add older (or newer) than 10 minutes is time_off with now; at t
   assert.equal((await call(child, "accept", { add: makeAdd(parent, child.pub, "child", clock.t - 600_000) })).status, 200);
 });
 
-test("accept: a key already in the entry changes nothing but its role; no event", async () => {
+test("accept (1.49): a child added again changes nothing; a parent cannot add itself (add_invalid); no event", async () => {
   const { call, store, events, clock } = await twoEntries();
   const entry = store.keyhole(parent.pub)!.entry;
   await call(child, "accept", { add: makeAdd(parent, child.pub, "child", clock.t) });
   events.length = 0;
-  assert.deepEqual(await call(child, "accept", { add: makeAdd(parent, child.pub, "parent", clock.t + 1) }), { status: 200, body: { entry, role: "parent" } });
-  assert.deepEqual(store.keyhole(child.pub), { entry, role: "parent" });
-  assert.deepEqual(await call(child, "accept", { add: makeAdd(parent, child.pub, "parent", clock.t + 2) }), { status: 200, body: { entry, role: "parent" } });
+  assert.deepEqual(await call(child, "accept", { add: makeAdd(parent, child.pub, "child", clock.t + 1) }), { status: 200, body: { entry, role: "child" } });
+  for (const role of ["parent", "child"] as const) {
+    assert.deepEqual(await call(parent, "accept", { add: makeAdd(parent, parent.pub, role, clock.t + 2) }), { status: 403, body: { error: "add_invalid" } }, role);
+  }
   assert.deepEqual(events, []);
-  assert.equal(store.keys(entry).length, 2);
+  assert.deepEqual(store.keys(entry).map((h) => `${h.key}:${h.role}`).sort(), [`${parent.pub}:parent`, `${child.pub}:child`].sort());
+});
+
+const parentsOf = (store: MemoryKeyholeStore, entry: string) => store.keys(entry).filter((h) => h.role === "parent").map((h) => h.key);
+
+test("accept (1.49): an add with role parent hands the role over; the old parent is a child and can no longer add or sign out others", async () => {
+  const { call, store, events, clock } = await twoEntries();
+  const E = store.keyhole(parent.pub)!.entry;
+  await call(child, "accept", { add: makeAdd(parent, child.pub, "child", clock.t) });
+  events.length = 0;
+  // a child of the entry takes the parent role: no event, two roles change
+  assert.deepEqual(await call(child, "accept", { add: makeAdd(parent, child.pub, "parent", clock.t + 1) }), { status: 200, body: { entry: E, role: "parent" } });
+  assert.deepEqual(events, []);
+  assert.deepEqual(parentsOf(store, E), [child.pub]);
+  assert.deepEqual(store.keyhole(parent.pub), { entry: E, role: "child" });
+  // the old parent is a child now: a second parent is never made by it
+  assert.deepEqual(await call(stranger, "accept", { add: makeAdd(parent, stranger.pub, "parent", clock.t + 2) }), { status: 403, body: { error: "signer_not_parent" } });
+  assert.deepEqual(await call(parent, "others"), { status: 403, body: { error: "not_parent" } });
+  // a new device (in no entry) taking the role over: added as the parent, the signer a child
+  assert.deepEqual(await call(stranger, "accept", { add: makeAdd(child, stranger.pub, "parent", clock.t + 3) }), { status: 200, body: { entry: E, role: "parent" } });
+  assert.deepEqual(events, [{ type: "added", entry: E, key: stranger.pub, role: "parent" }]);
+  assert.deepEqual(parentsOf(store, E), [stranger.pub]);
+  assert.deepEqual(store.keyhole(child.pub), { entry: E, role: "child" });
 });
 
 test("accept: a child moves alone (removed, added); emptied when it was the last", async () => {
@@ -337,7 +360,7 @@ test("accept: a child moves alone (removed, added); emptied when it was the last
   assert.deepEqual(events, [{ type: "removed", entry: "LONE", key: lone.pub, role: "child" }, { type: "added", entry: E1, key: lone.pub, role: "child" }, { type: "emptied", entry: "LONE" }]);
 });
 
-test("accept: a parent brings its whole entry in one write (joined); the old entry is gone", async () => {
+test("accept (1.49): a parent of another entry added as a child brings its devices along as children in one write (joined); the old entry is gone", async () => {
   const { call, store, events, clock } = await twoEntries();
   const E1 = store.keyhole(parent.pub)!.entry;
   const p2 = fresh(), c2 = fresh(), c3 = fresh();
@@ -349,11 +372,35 @@ test("accept: a parent brings its whole entry in one write (joined); the old ent
   let writes = 0;
   const orig = store.write.bind(store);
   store.write = (ops) => { writes++; orig(ops); };
-  assert.deepEqual(await call(p2, "accept", { add: makeAdd(parent, p2.pub, "parent", clock.t) }), { status: 200, body: { entry: E1, role: "parent" } });
+  assert.deepEqual(await call(p2, "accept", { add: makeAdd(parent, p2.pub, "child", clock.t) }), { status: 200, body: { entry: E1, role: "child" } });
   assert.equal(writes, 1);
   assert.deepEqual(events, [{ type: "joined", from: E2, into: E1 }]);
   assert.deepEqual(store.keys(E2), []);
-  assert.deepEqual(store.keys(E1).map((h) => `${h.key}:${h.role}`).sort(), [`${parent.pub}:parent`, `${p2.pub}:parent`, `${c2.pub}:child`, `${c3.pub}:child`].sort());
+  assert.deepEqual(store.keys(E1).map((h) => `${h.key}:${h.role}`).sort(), [`${parent.pub}:parent`, `${p2.pub}:child`, `${c2.pub}:child`, `${c3.pub}:child`].sort());
+  // p2 is a child now: its adds are refused
+  assert.deepEqual(await call(stranger, "accept", { add: makeAdd(p2, stranger.pub, "child", clock.t + 1) }), { status: 403, body: { error: "signer_not_parent" } });
+});
+
+test("accept (1.49): a parent of another entry taking the role over brings its devices as children and is the one parent", async () => {
+  const { call, store, events, clock } = await twoEntries();
+  const E1 = store.keyhole(parent.pub)!.entry;
+  const p2 = fresh(), c2 = fresh();
+  await call(p2, "start", { role: "parent" });
+  const E2 = store.keyhole(p2.pub)!.entry;
+  await call(c2, "accept", { add: makeAdd(p2, c2.pub, "child", clock.t) });
+  events.length = 0;
+  assert.deepEqual(await call(p2, "accept", { add: makeAdd(parent, p2.pub, "parent", clock.t) }), { status: 200, body: { entry: E1, role: "parent" } });
+  assert.deepEqual(events, [{ type: "joined", from: E2, into: E1 }]);
+  assert.deepEqual(parentsOf(store, E1), [p2.pub]);
+  assert.deepEqual(store.keys(E1).map((h) => `${h.key}:${h.role}`).sort(), [`${parent.pub}:child`, `${p2.pub}:parent`, `${c2.pub}:child`].sort());
+});
+
+test("accept (1.49): an entry kept from 0.21.x with two parents: a hand-over to the other parent leaves one", async () => {
+  const { call, store, clock } = await twoEntries();
+  const E = store.keyhole(parent.pub)!.entry;
+  store.write({ set: [[child.pub, { entry: E, role: "parent" }]], delete: [] });
+  assert.equal((await call(child, "accept", { add: makeAdd(parent, child.pub, "parent", clock.t) })).status, 200);
+  assert.deepEqual(parentsOf(store, E), [child.pub]);
 });
 
 test("others: a parent removes every other keyhole (removed for each); a child is not_parent", async () => {
@@ -361,7 +408,7 @@ test("others: a parent removes every other keyhole (removed for each); a child i
   const entry = store.keyhole(parent.pub)!.entry;
   const p2 = fresh();
   await call(child, "accept", { add: makeAdd(parent, child.pub, "child", clock.t) });
-  await call(p2, "accept", { add: makeAdd(parent, p2.pub, "parent", clock.t) });
+  await call(p2, "accept", { add: makeAdd(parent, p2.pub, "child", clock.t) });
   events.length = 0;
   assert.deepEqual(await call(child, "others"), { status: 403, body: { error: "not_parent" } });
   assert.equal(store.keys(entry).length, 3);

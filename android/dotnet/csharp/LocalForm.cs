@@ -14,9 +14,19 @@ public sealed record LocalPlayRules(string PackageName, IReadOnlyList<string> Pr
 /// <summary>Apple's web sign-in for a device that is not Apple's (1.46): the product's Services ID (it must be in the config's audiences) and the https Return URL registered on it, where the library's static return page runs.</summary>
 public sealed record LocalAppleWeb(string ServicesId, string ReturnUrl);
 /// <summary>What the product names: its Google client ids (the web client id given to <see cref="LocalForm"/> must be one), the store rules it uses, the days a Play proof counts from its token (31), and the accounts outside billing (1.43): each the lowercase hex SHA-256 of "provider:subject" (hashes, never raw subjects); a signed-in account listed counts as paid with no purchase (store "free"); and the Apple web sign-in (1.46) that lets "apple" be chosen here.</summary>
-public sealed record LocalConfig(IReadOnlyList<string> Audiences, LocalAppleRules? Apple = null, LocalPlayRules? Play = null, int GoogleDays = 31, IReadOnlyList<string>? FreeAccounts = null, LocalAppleWeb? AppleWeb = null);
+/// <param name="AppId">1.49: the product's app id for the QR's join link (https://login-billing.kitepon.dev/join/&lt;AppId&gt;); null takes the keyholes' app id.</param>
+public sealed record LocalConfig(IReadOnlyList<string> Audiences, LocalAppleRules? Apple = null, LocalPlayRules? Play = null, int GoogleDays = 31, IReadOnlyList<string>? FreeAccounts = null, LocalAppleWeb? AppleWeb = null, string? AppId = null);
 /// <summary>The keyholes of the QR exchange (contract 1.47): the product's app id (as its server is configured with it) and this device's role, "parent" (signed in with its own store's provider) or "child". The device key is the one <see cref="Keyholes"/> keeps under the same storage name.</summary>
-public sealed record LocalKeyholes(string AppId, string Role);
+public sealed record LocalKeyholes(string AppId);
+
+/// <summary>1.49 (11.12): the guidance after sign-in, word for word (vectors/guidance.json). Show <see cref="QrJa"/> / <see cref="QrEn"/> beside the QR and <see cref="StartJa"/> / <see cref="StartEn"/> as the first device's one choice.</summary>
+public static class LocalGuidance
+{
+    public const string QrJa = "親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。";
+    public const string QrEn = "Scan this QR code with the camera of your parent device (we recommend the smartphone you use for purchases).";
+    public const string StartJa = "この端末を親にする（はじめて使う）";
+    public const string StartEn = "Make this device the parent (first use)";
+}
 /// <summary>Paid until <paramref name="Until"/> (null for a one-time purchase), in <paramref name="Store"/> ("apple" or "google"; "free" with an empty product id for a listed account, 1.43).</summary>
 public sealed record LocalPaid(string ProductId, DateTimeOffset? Until, string Store);
 
@@ -69,7 +79,7 @@ public sealed class LocalRequest : IDisposable
 public sealed class LocalForm(Context context, string serverClientId, LocalConfig config, string? storageName = null, Action<string>? log = null, LocalKeyholes? keyholes = null)
 {
     private readonly DotnetLocalForm lf = new(context.ApplicationContext ?? context, serverClientId, JsonSerializer.Serialize(config, Wire.Default.LocalConfig), storageName,
-        log is null ? null : new LogBridge(log), keyholes?.AppId, keyholes?.Role);
+        log is null ? null : new LogBridge(log), keyholes?.AppId);
 
     /// <summary>A product duty: call in the activity's OnCreate (before it starts), so the library can ask for local network access where Android requires it.</summary>
     public void RegisterLocalNetwork(Activity activity) => lf.RegisterLocalNetwork(activity);
@@ -81,8 +91,8 @@ public sealed class LocalForm(Context context, string serverClientId, LocalConfi
     /// Listens on this device's private addresses and returns the request to show. "google" (or "apple", 1.46) signs in itself (a fresh token made for this request, also with
     /// nothing kept: never signin_required) and a subject other than the kept one replaces it when the reply is accepted (1.38). No private address: unreachable_same_wifi.
     /// </summary>
-    public async Task<LocalRequest> MakeRequestAsync(Activity activity, string provider = "google") =>
-        new(lf, JsonSerializer.Deserialize((await LoginBilling.Call(cb => lf.MakeRequest(activity, provider, cb)))!, Wire.Default.MadeRequest)!);
+    public async Task<LocalRequest> MakeRequestAsync(Activity activity, string provider = "google", bool handOver = false) =>
+        new(lf, JsonSerializer.Deserialize((await LoginBilling.Call(cb => lf.MakeRequest(activity, provider, handOver, cb)))!, Wire.Default.MadeRequest)!);
 
     /// <summary>The kept reply checked again against now (call at every app opening); null when none or ended: make a new request.</summary>
     public LocalPaid? PaidUntil() => lf.PaidUntilJson() is { } json ? JsonSerializer.Deserialize(json, Wire.Default.LocalPaid) : null;

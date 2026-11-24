@@ -9,7 +9,7 @@ extension LF {
     static func keyholes(_ role: KeyholeRole, makeKey: Bool = true) async throws -> (LocalKeyholes, pub: String) {
         let keys = DeviceKeys(store: InMemoryPassStore())
         let pub = makeKey ? try await keys.use(provider: "google", subject: "acct-1", leave: {}) : ""
-        return (try LocalKeyholes(appId: appId, role: role, keys: keys), pub)
+        return (try LocalKeyholes(appId: appId, keys: keys), pub)
     }
 
     /// A raw peer of a request that has done its open and read the hello.
@@ -28,7 +28,8 @@ extension LF {
         let (wantingKH, wantingPub) = try await LF.keyholes(role), (phoneKH, phonePub) = try await LF.keyholes(.parent)
         let wanting = LF.device(keyholes: wantingKH), phone = LF.device(purchases: LF.purchase(), keyholes: phoneKH)
         try await phone.signInLocal("google")
-        let request = try await wanting.makeRequest(provider: "google")
+        // 1.49: the hello asks for child; parent only on a hand-over the person chose
+        let request = try await wanting.makeRequest(provider: "google", handOver: role == .parent)
         #expect(request.add == nil)
         let waiting = Task { try await request.awaitPaid() }
         #expect(try await phone.answer(qr: request.qr, confirm: { true }) == .sent)
@@ -83,11 +84,10 @@ extension LF {
 
     // MARK: who sends no add
 
-    @Test(arguments: ["no keyholes", "child phone", "parent phone with no key"]) func thesePhonesSendNoAdd(_ kind: String) async throws {
+    @Test(arguments: ["no keyholes", "parent phone with no key"]) func thesePhonesSendNoAdd(_ kind: String) async throws {
         let (wantingKH, _) = try await LF.keyholes(.child)
         let phoneKH: LocalKeyholes? = switch kind {
         case "no keyholes": nil
-        case "child phone": try await LF.keyholes(.child).0
         default: try await LF.keyholes(.parent, makeKey: false).0
         }
         let wanting = LF.device(keyholes: wantingKH), phone = LF.device(purchases: LF.purchase(), keyholes: phoneKH)
@@ -192,10 +192,9 @@ extension LF {
         }
     }
 
-    /// Only a phone that would sign checks k: the others carry on as before.
+    /// Only a phone that would sign checks k: the others carry on as before. (1.49: every phone of this account with a key signs, so only one with no keyholes is left.)
     @Test func aPhoneThatSignsNothingIgnoresTheHellosKey() async throws {
-        let (childKH, _) = try await LF.keyholes(.child)
-        for kh in [nil, childKH] as [LocalKeyholes?] {
+        for kh in [nil] as [LocalKeyholes?] {
             let (qr, server) = try await helloServer(k: "AAAA", r: "child")
             let phone = LF.device(purchases: LF.purchase(), keyholes: kh)
             try await phone.signInLocal("google")
@@ -274,7 +273,9 @@ extension LF {
     @Test func aNoneReplyWithAnAddMakesThePhoneShowItsSheetAndOneWithoutDoesNot() async throws {
         let sheets = Locked(0)
         let (wantingKH, _) = try await LF.keyholes(.child), (phoneKH, _) = try await LF.keyholes(.parent), (childKH, _) = try await LF.keyholes(.child)
-        for (kh, expected) in [(phoneKH, 1), (childKH, 0)] {
+        // 1.49: any phone of this account with a key signs (the server takes it only from the parent); one with no keyholes does not
+        _ = childKH
+        for (kh, expected) in [(phoneKH, 1), (nil, 0)] as [(LocalKeyholes?, Int)] {
             sheets.value = 0
             let phone = LF.device(keyholes: kh, sheet: { _ in sheets.value += 1 })
             try await phone.signInLocal("google")
@@ -334,7 +335,7 @@ extension LF {
 
     @Test func aRequestAfterAnotherAccountsSignInCarriesTheNewKeyAndLeaveRanOnce() async throws {
         let keys = DeviceKeys(store: InMemoryPassStore()), left = Locked(0)
-        let kh = try LocalKeyholes(appId: LF.appId, role: .child, keys: keys, leave: { left.value += 1 })
+        let kh = try LocalKeyholes(appId: LF.appId, keys: keys, leave: { left.value += 1 })
         let sub = Locked("acct-1"), wanting = LF.device(sub: sub, keyholes: kh)
         try await wanting.signInLocal("google")
         let first = try #require(try keys.publicKey())
@@ -422,5 +423,33 @@ extension LF {
         #expect(back == reply)
         let hello = String(decoding: try JSONEncoder().encode(LocalHello(t: "tok")), as: UTF8.self)
         #expect(!hello.contains("\"k\"") && !hello.contains("\"r\""))
+    }
+}
+
+@Suite struct LocalGuidanceTests {
+    @Test func theTextsAreTheVectorsWordForWord() throws {
+        var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        while !FileManager.default.fileExists(atPath: dir.appendingPathComponent("vectors/guidance.json").path) { dir.deleteLastPathComponent() }
+        let v = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("vectors/guidance.json"))) as! [String: Any]
+        let qr = v["qr"] as! [String: String], start = v["start"] as! [String: String]
+        #expect(LocalGuidance.qrJa == qr["ja"] && LocalGuidance.qrEn == qr["en"])
+        #expect(LocalGuidance.startJa == start["ja"] && LocalGuidance.startEn == start["en"])
+    }
+}
+
+@Suite struct LocalJoinLinkTests {
+    @Test func theQrIsTheJoinLinkOfTheAppIdWithTheLbq4TextInItsFragment() async throws {
+        // 1.49: the keyholes' app id when the rules name none; the bare text with neither
+        let (kh, _) = try await LF.keyholes(.child)
+        let request = try await LF.device(keyholes: kh).makeRequest(provider: "google")
+        #expect(request.qr.hasPrefix("https://login-billing.kitepon.dev/join/\(LF.appId)#lbq4:"))
+        #expect(try LocalQR.parse(request.qr, allow: { _ in true }).port > 0)
+        let bare = try await LF.device().makeRequest(provider: "google")
+        #expect(bare.qr.hasPrefix("lbq4:"))
+        #expect(LocalQR.link(appId: "dev.example.app", "lbq4:x") == "https://login-billing.kitepon.dev/join/dev.example.app#lbq4:x")
+        #expect(LocalQR.link(appId: "app id with spaces", "lbq4:x") == "lbq4:x")
+        let lbq4 = LocalQR(id: Binding.b64u(Data(repeating: 1, count: 16)), key: Data(repeating: 2, count: 16), addresses: ["192.168.1.20"], port: 51234, hash: nil).encoded()
+        #expect(scannerAccepts(LocalQR.link(appId: "dev.example.app", lbq4)) && scannerAccepts(lbq4))
+        #expect(!scannerAccepts("https://login-billing.kitepon.dev/join/dev.example.app"))
     }
 }

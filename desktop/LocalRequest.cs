@@ -26,7 +26,7 @@ public sealed class LocalRequest : IDisposable
     private int active, claimed, settled;
 
     /// <summary>The text to show as a QR code ("lbq4:..."): the request id, the one-time key, this device's private addresses, the port, and the hash of the device's own token (Google's, or from 1.46 Apple's).</summary>
-    public string Qr { get; }
+    public string Qr { get; internal set; }
 
     /// <summary>When this request closes by itself (10 minutes after it was made).</summary>
     public DateTimeOffset ExpiresAt { get; }

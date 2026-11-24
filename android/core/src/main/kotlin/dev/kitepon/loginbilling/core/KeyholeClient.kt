@@ -48,7 +48,7 @@ class KeyholeClient(origin: String, private val appId: String, private val keys:
      */
     fun useServerTime(nowMs: Long) { offsetMs = nowMs - clock.millis() }
 
-    /** keys/start: this device's key becomes the first keyhole of a new entry (a parent only). */
+    /** keys/start: this device's key becomes the first keyhole of a new entry, its one parent. 1.49: call it only when the person chooses "start here" ([LocalGuidance.START_JA]) on the first device; the library never calls it. */
     suspend fun start(): KeyholeEntry = entry(post("start", buildJsonObject { put("role", "parent") }))
 
     /** keys/accept: the parent's [add] of this device's key into the parent's entry. */

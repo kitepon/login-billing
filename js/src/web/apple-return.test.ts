@@ -52,3 +52,22 @@ test("1.48 apple-return: the page carries its own CSP: no source but its one scr
   assert.equal(csp, `default-src 'none'; script-src 'sha256-${hash}'; form-action http://127.0.0.1:*; base-uri 'none'`);
   assert.equal(html.match(/<script/g)!.length, 1);
 });
+
+test("1.49 site files: the association files name each product's app and its /join/<app id> path; the join page has no program and no form", () => {
+  const site = (p: string) => readFileSync(new URL("../../../pages/" + p, import.meta.url), "utf8");
+  const aasa = JSON.parse(site(".well-known/apple-app-site-association"));
+  for (const d of aasa.applinks.details) {
+    const appId = (d.appIDs[0] as string).replace(/^[A-Z0-9]{10}\./, "");
+    assert.deepEqual(d.components, [{ "/": `/join/${appId}` }, { "/": `/join/${appId}/*` }], appId);
+  }
+  const links = JSON.parse(site(".well-known/assetlinks.json"));
+  for (const l of links) {
+    assert.deepEqual(l.relation, ["delegate_permission/common.handle_all_urls"]);
+    for (const f of l.target.sha256_cert_fingerprints) assert.match(f, /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/);
+  }
+  assert.match(site("_headers"), /^\/\.well-known\/apple-app-site-association\n  Content-Type: application\/json\n$/);
+  assert.equal(site("_redirects"), "/join/* /join/ 200\n");
+  const join = site("join/index.html");
+  assert.doesNotMatch(join, /<script|<form|<img|<link|https?:\/\//i);
+  assert.match(join, /親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。/);
+});

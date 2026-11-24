@@ -120,6 +120,13 @@ class LocalQr(val id: String, val key: ByteArray, val addresses: List<String>, v
     override fun toString() = "LocalQr"
 }
 
+/** 1.49 (11.12): the QR is the library's link, so the phone's own camera opens the product's app; the lbq4 text is in the fragment and never reaches a server. */
+const val JOIN_PREFIX = "https://login-billing.kitepon.dev/join/"
+private val JOIN_APP_ID = Regex("[A-Za-z0-9._-]{1,128}")
+
+/** The QR text for [appId]: the join link when the app id fits a path segment, else the bare lbq4 text. */
+internal fun joinLink(appId: String?, lbq4: String): String = if (appId != null && JOIN_APP_ID.matches(appId)) "$JOIN_PREFIX$appId#$lbq4" else lbq4
+
 fun makeQr(id: String, key: ByteArray, addresses: List<String>, port: Int, hash: String?): String {
     val json = buildJsonObject {
         put("v", 1); put("id", id); put("k", Binding.b64u(key))
@@ -136,9 +143,15 @@ fun parseQr(text: String): LocalQr = parseQr(text, ::isPrivateAddress)
 // [addressOk] is for tests that listen on 127.0.0.1; the public function always applies the private rule.
 internal fun parseQr(text: String, addressOk: (InetAddress) -> Boolean): LocalQr {
     fun bad(): Nothing = throw LoginBillingException("qr_invalid")
-    if (!text.startsWith("lbq4:")) bad()
+    // 1.49: the join link carries the lbq4 text in its fragment; the bare text is still taken
+    val lbq4 = if (text.startsWith(JOIN_PREFIX)) {
+        val (path, fragment) = text.removePrefix(JOIN_PREFIX).split('#', limit = 2).takeIf { it.size == 2 } ?: bad()
+        if (!JOIN_APP_ID.matches(path)) bad()
+        fragment
+    } else text
+    if (!lbq4.startsWith("lbq4:")) bad()
     try {
-        val o = localJsonOf(String(Binding.fromB64u(text.removePrefix("lbq4:")) ?: bad(), Charsets.UTF_8))
+        val o = localJsonOf(String(Binding.fromB64u(lbq4.removePrefix("lbq4:")) ?: bad(), Charsets.UTF_8))
         if (o.num("v") != 1L) bad()
         val id = o.str("id") ?: bad()
         // 1.48: id, k and h are read only in their canonical spelling (a spare bit set is another text for the same bytes).
@@ -378,7 +391,7 @@ class LocalPhone(
             }
             val checked = own()?.takeIf { it.first == "google" } ?: throw LoginBillingException("signin_required")
             if (claims.sub != checked.second) throw LoginBillingException("other_account")
-            val parent = keyholes?.takeIf { it.role == "parent" }
+            val parent = keyholes // 1.49: any phone of this account signs; the server takes the add only from the entry's parent
             if (parent != null && parent.keys.keptFor(checked.first, checked.second) != null && k != null) {
                 if (!Keyholes.isPoint(k) || (role != "parent" && role != "child")) throw LoginBillingException("request_invalid")
             }
