@@ -228,9 +228,11 @@ public actor LocalForm {
         // The kept sign-in may be another account's: this request's token replaces it (1.37), the other open requests end.
         guard epoch == started else { throw LoginBillingError(code: "request_gone") }
         // 1.44 F2: the request must still be open at the write: its 10 minutes, a close() or a drop that came while this was checked leave nothing written.
-        if let ended = open.server.endedBy { throw ended }
-        try keep(open.provider, open.subject)
-        try store.write(Self.paidAccount, JSONEncoder().encode(kept))
+        let record = try JSONEncoder().encode(kept)
+        try open.server.settle {
+            try keep(open.provider, open.subject)
+            try store.write(Self.paidAccount, record)
+        }
         return paid
     }
 

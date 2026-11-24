@@ -213,10 +213,15 @@ final class LocalServer: @unchecked Sendable {
         waiting?.resume(returning: (reply, channel))
     }
 
-    /// The error that first ended this request (its lifetime, close, a sign-out), also when a reply had already been delivered: accept writes nothing then (1.44 F2).
-    var endedBy: LoginBillingError? { lock.withLock { ended } }
+    /// 1.44 F2: the first error that ended this request (its lifetime, close, a sign-out) is kept also after a reply was delivered; settle runs write only while the request has not ended, under the same lock as finish, so the check and the write are one step.
+    func settle(_ write: () throws -> Void) throws {
+        try lock.withLock {
+            if let ended { throw ended }
+            try write()
+        }
+    }
 
-    /// The request ends with this error unless it already ended (a taken reply ended it: nothing then); the first error is kept in endedBy either way.
+    /// The request ends with this error unless it already ended (a taken reply ended it: nothing then); the first error is kept for settle either way.
     func finish(_ error: LoginBillingError, notify: Bool = true) {
         let (first, waiting): (Bool, CheckedContinuation<(LocalReply, LocalChannel), Error>?) = lock.withLock {
             if ended == nil { ended = error }
