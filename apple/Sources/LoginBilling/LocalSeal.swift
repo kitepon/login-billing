@@ -94,12 +94,12 @@ struct LocalQR: Equatable, Sendable {
         let bad = LoginBillingError(code: "qr_invalid")
         guard text.hasPrefix(prefix), let json = Binding.fromB64u(String(text.dropFirst(prefix.count))),
               let o = try? JSONSerialization.jsonObject(with: json) as? [String: Any], o["v"] as? Int == 1,
-              let id = o["id"] as? String, Binding.fromB64u(id)?.count == 16,
-              let k = (o["k"] as? String).flatMap(Binding.fromB64u), k.count == 16,
+              let id = o["id"] as? String, Binding.fromCanonicalB64u(id)?.count == 16, // 1.48: canonical base64url
+              let k = (o["k"] as? String).flatMap(Binding.fromCanonicalB64u), k.count == 16,
               let a = o["a"] as? [String], (1...4).contains(a.count), a.allSatisfy(allow),
               let p = o["p"] as? Int, (1...65535).contains(p) else { throw bad }
         let hash = o["h"] as? String
-        guard o["h"] == nil || (hash.flatMap(Binding.fromB64u)?.count == 32) else { throw bad }
+        guard o["h"] == nil || (hash.flatMap(Binding.fromCanonicalB64u)?.count == 32) else { throw bad }
         return LocalQR(id: id, key: k, addresses: a, port: UInt16(p), hash: hash)
     }
 }

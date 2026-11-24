@@ -124,6 +124,69 @@ struct KeyholeVectors {
     }
 }
 
+// MARK: 1.48 vectors and rules
+
+@Suite struct Keyholes148Tests {
+    private static var section: (String) -> [[String: Any]] { { KeyholeVectors.root[$0] as! [[String: Any]] } }
+
+    @Test func refusedCasesAreRefused() {
+        let cases = Self.section("refused")
+        #expect(!cases.isEmpty)
+        for c in cases {
+            let key = c["key"] as! String, text = c["text"] as! String, s = c["s"] as! String
+            #expect(!Keyholes.verify(key: key, text: text, signature: s), "\(c["name"] as! String)")
+        }
+    }
+
+    @Test func helloHashesAreByteExact() {
+        for c in Self.section("helloHash") {
+            #expect(Keyholes.helloHash(t: c["t"] as! String, k: c["k"] as? String, r: c["r"] as? String) == c["h"] as? String, "\(c["name"] as! String)")
+        }
+        #expect(Keyholes.helloHash(t: "t", k: "k", r: nil) == nil && Keyholes.helloHash(t: "t", k: nil, r: "child") == nil)
+    }
+
+    @Test func addNoncesAreByteExact() {
+        for c in Self.section("addNonce") {
+            let signer = Binding.fromB64u(c["signer"] as! String)!
+            #expect(Keyholes.addNonce(id: c["id"] as! String, signer: signer) == c["nonce"] as? String, "\(c["name"] as! String)")
+            #expect(localNonce(prefix: "lbp2", id: c["id"] as! String) == c["plain"] as? String)
+        }
+    }
+
+    /// Signing is low s whatever the key and text: about half of the raw CryptoKit signatures are high.
+    @Test func everySignatureIsLowS() throws {
+        let key = P256.Signing.PrivateKey()
+        var turned = 0
+        for i in 0..<64 {
+            let text = "text \(i)"
+            let raw = try key.signature(for: Data(text.utf8)).rawRepresentation
+            if !Keyholes.isLowS(raw) { turned += 1 }
+            let s = try Keyholes.sign(text, with: key)
+            #expect(Keyholes.isLowS(Binding.fromB64u(s)!))
+            #expect(Keyholes.verify(key: Keyholes.publicKey(of: key), text: text, signature: s))
+        }
+        #expect(turned > 0)                     // the check had something to turn
+    }
+
+    @Test func aHighSTwinTurnsIntoTheLowSOne() {
+        let r = KeyholeVectors.requests[0]
+        let high = Binding.fromB64u(Self.section("refused")[0]["s"] as! String)!
+        #expect(!Keyholes.isLowS(high) && Binding.b64u(Keyholes.lowS(high)) == r.s)
+    }
+
+    @Test func nonCanonicalTextsAreRefused() {
+        let r = KeyholeVectors.requests[0]
+        #expect(Binding.fromCanonicalB64u(r.k) != nil && Binding.fromCanonicalB64u(r.k + "=") == nil)
+        let spare = Self.section("refused")[1]["s"] as! String      // the vector's spare-bit spelling of a signature
+        #expect(Binding.fromB64u(spare) != nil && Binding.fromCanonicalB64u(spare) == nil)
+    }
+
+    @Test func theAppIdIsCountedInUTF16CodeUnits() throws {
+        try Keyholes.validate(appId: String(repeating: "😀", count: 64))                // 128 units
+        #expect(throws: LoginBillingError(code: "bad_request")) { try Keyholes.validate(appId: String(repeating: "😀", count: 65)) }   // 65 characters, 130 units
+    }
+}
+
 @Suite struct DeviceKeysTests {
     @Test func theAccountIsTheHexHashOfProviderColonSubject() {
         #expect(DeviceKeys.accountHash(provider: "apple", subject: "001234.abcd") == "d81e6dcfdbefb4f2ce3228800565ff9cabdb2872ad33881def2383fbd1371279")

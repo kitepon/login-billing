@@ -30,10 +30,17 @@ public struct LocalKeyholes: Sendable {
     public let appId: String
     public let role: KeyholeRole
     public let keys: DeviceKeys
-    /// bad_request when appId is not 1 to 128 characters without a newline, as KeyholeClient.
-    public init(appId: String, role: KeyholeRole, keys: DeviceKeys) throws {
+    /// 1.48: the product's KeyholeClient leave, run when a sign-in of another account replaces the key; nil: the key is deleted with no server call.
+    public let leave: (@Sendable () async throws -> Void)?
+    /// bad_request when appId is not 1 to 128 UTF-16 code units without a newline, as KeyholeClient.
+    public init(appId: String, role: KeyholeRole, keys: DeviceKeys, leave: (@Sendable () async throws -> Void)? = nil) throws {
         try Keyholes.validate(appId: appId)
-        self.appId = appId; self.role = role; self.keys = keys
+        self.appId = appId; self.role = role; self.keys = keys; self.leave = leave
+    }
+
+    /// 1.48: this device's key for the account just signed in to (made, kept or replaced). A key store that fails leaves no key: nothing signs under another account's key, and the hello carries none.
+    func switchTo(provider: String, subject: String) async -> String? {
+        try? await keys.use(provider: provider, subject: subject, leave: leave ?? {})
     }
 }
 
@@ -95,7 +102,8 @@ actor JWKSCache {
 
 /// The wanting device's open requests: a reply is taken against one of these, once.
 final class RequestBook: @unchecked Sendable {
-    struct Open { let provider: String; let subject: String; let server: LocalServer }
+    /// k and r: the key and role this request's hello carried (nil: none).
+    struct Open { let provider: String; let subject: String; let server: LocalServer; var k: String? = nil; var r: KeyholeRole? = nil }
     private let lock = NSLock()
     private var open: [String: Open] = [:]
     func add(_ id: String, _ o: Open) { lock.withLock { open[id] = o } }
@@ -127,8 +135,7 @@ public final class LocalRequest: @unchecked Sendable {
     public func awaitPaid() async throws -> LocalPaid? {
         let (reply, channel) = try await server.firstReply()
         defer { channel.cancel() }
-        let paid = try await form.accept(reply)
-        let add = await form.checkedAdd(reply.add)
+        let (paid, add) = try await form.acceptChecked(reply)
         lock.withLock { kept = add }
         try await channel.send(LocalSeal.seal(JSONEncoder().encode(LocalTaken()), key: key, id: id, direction: "taken"))
         return paid
@@ -166,6 +173,9 @@ public actor LocalForm {
         _ = try await signIn(provider, nonce: localNonce(prefix: "lbl2", id: Binding.b64u(seams.ids().id)))
     }
 
+    /// 1.48: the sign-in's account decides the key, not the product.
+    private func switchKey(_ provider: String, _ subject: String) async -> String? { await keyholes?.switchTo(provider: provider, subject: subject) }
+
     /// The sheet and the check of its token; writes nothing.
     private func identify(_ provider: String, nonce: String) async throws -> (token: String, subject: String) {
         guard provider == "apple" || provider == "google" else { throw LoginBillingError(code: "bad_request") }
@@ -175,6 +185,7 @@ public actor LocalForm {
 
     private func signIn(_ provider: String, nonce: String) async throws -> (token: String, subject: String) {
         let own = try await identify(provider, nonce: nonce)
+        _ = await switchKey(provider, own.subject)
         try keep(provider, own.subject)
         return own
     }
@@ -224,26 +235,33 @@ public actor LocalForm {
         // 1.37: this request's token is made and checked, nothing is kept: the kept sign-in changes at accept.
         let started = epoch
         let own = try await identify(provider, nonce: localNonce(prefix: "lbl2", id: id))
-        // 1.47: with keyholes and a key the hello carries them; a device with no key sends none.
-        let ownKey = try? keyholes?.keys.publicKey()
-        let server = LocalServer(id: id, key: key, hello: LocalHello(t: own.token, k: ownKey, r: ownKey == nil ? nil : keyholes?.role.rawValue), openWait: seams.openWait)
+        // 1.48: this request's account decides the key (the switch, leave included); the hello carries the key it answers, and a device with no key sends none.
+        let ownKey = await switchKey(provider, own.subject)
+        let ownRole = ownKey == nil ? nil : keyholes?.role
+        let server = LocalServer(id: id, key: key, hello: LocalHello(t: own.token, k: ownKey, r: ownRole?.rawValue), openWait: seams.openWait)
         server.onClose = { [book] in book.remove(id) }
         let (port, bound) = try await server.start(addresses: addresses, lifetime: seams.lifetime)
         // Signed out, or the account changed, while the sheet and the listener ran: no request (1.38, L3).
         guard epoch == started else { server.finish(LoginBillingError(code: "request_gone"), notify: false); throw LoginBillingError(code: "request_gone") }
-        book.add(id, .init(provider: provider, subject: own.subject, server: server))
-        let hash = Binding.b64u(Data(SHA256.hash(data: Data(own.token.utf8))))
+        book.add(id, .init(provider: provider, subject: own.subject, server: server, k: ownKey, r: ownRole))
+        // 1.48 K2: h covers token | k | r when the hello has a key
+        let hash = Keyholes.helloHash(t: own.token, k: ownKey, r: ownRole?.rawValue)!
         let qr = LocalQR(id: id, key: key, addresses: Array(bound.prefix(4)), port: port, hash: hash).encoded()
         return LocalRequest(qr: qr, expiresAt: seams.now().addingTimeInterval(seams.lifetime), id: id, key: key, server: server, form: self)
     }
 
     /// Checks a reply against its open request, once. nil: the phone holds no purchase.
-    public func accept(_ reply: LocalReply) async throws -> LocalPaid? {
+    public func accept(_ reply: LocalReply) async throws -> LocalPaid? { try await acceptChecked(reply).paid }
+
+    /// accept, and the reply's add when it counts (1.48 K1: behind a pt made with the add's nonce; nil otherwise, never an error). A refused reply exposes no add.
+    func acceptChecked(_ reply: LocalReply) async throws -> (paid: LocalPaid?, add: Add?) {
         guard let open = book.take(reply.id) else { throw LoginBillingError(code: "request_gone") }
-        if reply.s == "none" { return nil }
+        // 1.48: a Play proof answers only a Google request
+        if reply.s == "google", open.provider != "google" { throw LoginBillingError(code: "request_invalid") }
+        if reply.s == "none" { return (nil, await noneAdd(reply, open)) }
         let started = epoch
         guard let pt = reply.pt else { throw LoginBillingError(code: "proof_invalid") }
-        let token = try await verify(pt, provider: open.provider, nonce: localNonce(prefix: "lbp2", id: reply.id))
+        let token = try await verify(pt, provider: open.provider, nonce: Self.ptNonce(reply))
         guard token.sub == open.subject else { throw LoginBillingError(code: "other_account") }
         let kept = Kept(s: reply.s, jws: reply.jws, data: reply.data, sig: reply.sig, since: token.iat.timeIntervalSince1970)
         let paid = try evaluate(kept, now: seams.now())
@@ -256,12 +274,25 @@ public actor LocalForm {
             try keep(open.provider, open.subject)
             try store.write(Self.paidAccount, record)
         }
-        return paid
+        return (paid, checkedAdd(reply.add, open))
     }
 
-    /// 1.47: a reply's add counts only when it names this device's own key and role and its signature verifies; anything else is nil (never an error).
-    func checkedAdd(_ add: Add?) -> Add? {
-        guard let add, let keyholes, let own = try? keyholes.keys.publicKey(), add.key == own, add.role == keyholes.role,
+    /// 1.48 K1: the nonce of the reply's pt: the add's when the add's signer is a canonical 65-byte point, else the plain one.
+    private static func ptNonce(_ reply: LocalReply) -> String {
+        guard let signer = reply.add?.signer, let point = Binding.fromCanonicalB64u(signer), point.count == 65 else { return localNonce(prefix: "lbp2", id: reply.id) }
+        return Keyholes.addNonce(id: reply.id, signer: point)
+    }
+
+    /// 1.48 K1: a none reply's add counts only behind a pt of the request's own provider, with the add's nonce, for this device's own subject. Any failure is nil, never an error.
+    private func noneAdd(_ reply: LocalReply, _ open: RequestBook.Open) async -> Add? {
+        guard open.k != nil, reply.add != nil, let pt = reply.pt,
+              let token = try? await verify(pt, provider: open.provider, nonce: Self.ptNonce(reply)), token.sub == open.subject else { return nil }
+        return checkedAdd(reply.add, open)
+    }
+
+    /// 1.47: a reply's add counts only when it names the key and role this request's hello carried and its signature verifies for the app id; anything else is nil (never an error).
+    func checkedAdd(_ add: Add?, _ open: RequestBook.Open) -> Add? {
+        guard let add, let keyholes, let k = open.k, let r = open.r, add.key == k, add.role == r,
               Keyholes.verifyAdd(appId: keyholes.appId, add) else { return nil }
         return add
     }
@@ -315,36 +346,43 @@ public actor LocalForm {
         guard let hello = try? JSONDecoder().decode(LocalHello.self, from: plain), hello.v == 1 else { throw LoginBillingError(code: "sealed_invalid") }
 
         // 1.46: every wanting device signs in by itself, so a hello without its token (or a QR without its hash) is no request of this form.
-        guard let t = hello.t, q.hash != nil else { throw LoginBillingError(code: "request_invalid") }
-        let provider: String
-        // 1.47: a parent phone with keyholes and a key signs the wanting device's key after the confirm; a hello whose k is no point (or has no role) is no request.
-        let signer: (keyholes: LocalKeyholes, key: String, role: KeyholeRole)?
-        do {
-            guard Binding.b64u(Data(SHA256.hash(data: Data(t.utf8)))) == q.hash else { throw LoginBillingError(code: "request_invalid") }
-            guard let p = Self.provider(of: t) else { throw LoginBillingError(code: "request_invalid") }
-            let sub = try await verify(t, provider: p, nonce: localNonce(prefix: "lbl2", id: q.id)).sub
-            // 1.44 F7: no sign-in is signin_required (no sheet opens here); another provider's or subject's is other_account.
-            guard let own = signedIn else { throw LoginBillingError(code: "signin_required") }
-            guard own.provider == p, own.subject == sub else { throw LoginBillingError(code: "other_account") }
-            provider = p
-            if let kh = keyholes, kh.role == .parent, (try? kh.keys.publicKey()) != nil, hello.k != nil || hello.r != nil {
-                guard let k = hello.k, let point = Binding.fromB64u(k), point.count == 65, (try? P256.Signing.PublicKey(x963Representation: point)) != nil,
-                      let role = hello.r.flatMap(KeyholeRole.init(rawValue:)) else { throw LoginBillingError(code: "request_invalid") }
-                signer = (kh, k, role)
-            } else { signer = nil }
+        guard let t = hello.t, let qrHash = q.hash else { throw LoginBillingError(code: "request_invalid") }
+        // 1.48 K2: h covers token | k | r; checked over the hello as received, whether or not this phone will sign, and a hello with only one of k and r is no request.
+        guard Keyholes.helloHash(t: t, k: hello.k, r: hello.r) == qrHash else { throw LoginBillingError(code: "request_invalid") }
+        guard let provider = Self.provider(of: t) else { throw LoginBillingError(code: "request_invalid") }
+        let sub = try await verify(t, provider: provider, nonce: localNonce(prefix: "lbl2", id: q.id)).sub
+        // 1.44 F7: no sign-in is signin_required (no sheet opens here); another provider's or subject's is other_account.
+        guard let me = signedIn else { throw LoginBillingError(code: "signin_required") }
+        guard me.provider == provider, me.subject == sub else { throw LoginBillingError(code: "other_account") }
+        // 1.47/1.48: a parent phone whose kept key belongs to its own sign-in's account signs the wanting device's key after the confirm; a hello whose k is no point (or has no known role) is no request.
+        // Any other phone (no keyholes, a child, no key of this account) ignores k and r beyond the hash.
+        var signer: (keyholes: LocalKeyholes, key: String, role: KeyholeRole)?
+        if let kh = keyholes, kh.role == .parent, (try? kh.keys.privateKey(provider: provider, subject: sub)) != nil, let k = hello.k {
+            guard let point = Binding.fromCanonicalB64u(k), point.count == 65, (try? P256.Signing.PublicKey(x963Representation: point)) != nil,
+                  let role = hello.r.flatMap(KeyholeRole.init(rawValue:)) else { throw LoginBillingError(code: "request_invalid") }
+            signer = (kh, k, role)
         }
 
         guard await confirm() else { return .declined }
 
+        // 1.48: the sign-in is read again after the confirm: signed out meanwhile, or another account, sends nothing.
+        guard let still = signedIn else { throw LoginBillingError(code: "signin_required") }
+        guard still.provider == provider, still.subject == sub else { throw LoginBillingError(code: "other_account") }
+
         let now = seams.now()
         let own = await seams.purchases().first { (try? verifyAppleTransaction($0.jws, rules: rules.apple, now: now)) != nil }
         var reply = LocalReply(id: q.id, s: "none")
-        if let own {
-            reply.s = "apple"; reply.jws = own.jws
-            // The phone's own fresh token of the hello's provider; the wanting device checks its subject is its own (1.46).
-            reply.pt = try await seams.identity(provider, localNonce(prefix: "lbp2", id: q.id))
+        // The signer key is the kept key of this account only; none (a key changed meanwhile) signs nothing.
+        if let signer, let key = try? signer.keyholes.keys.privateKey(provider: provider, subject: sub) {
+            reply.add = try? Keyholes.signAdd(appId: signer.keyholes.appId, key: signer.key, role: signer.role, issued: Int64(now.timeIntervalSince1970 * 1000), signer: key)
         }
-        if let signer { reply.add = try? Keyholes.signAdd(appId: signer.keyholes.appId, key: signer.key, role: signer.role, issued: now, keys: signer.keyholes.keys) }
+        if let own { reply.s = "apple"; reply.jws = own.jws }
+        if own != nil || reply.add != nil {
+            // The phone's own fresh token of the hello's provider; the wanting device checks its subject is its own (1.46). 1.48 K1: an add binds it to the signer's key.
+            let nonce = reply.add.flatMap { Binding.fromCanonicalB64u($0.signer) }.map { Keyholes.addNonce(id: q.id, signer: $0) } ?? localNonce(prefix: "lbp2", id: q.id)
+            do { reply.pt = try await seams.identity(provider, nonce) }
+            catch where own == nil { reply.add = nil } // a none reply stays a plain none when the sheet gives no token
+        }
         try await channel.send(LocalSeal.seal(JSONEncoder().encode(reply), key: q.key, id: q.id, direction: "reply"))
 
         let late = channel.deadline(seams.takenWait)
