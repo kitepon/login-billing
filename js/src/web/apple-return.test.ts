@@ -27,22 +27,21 @@ test("1.46 apple-return: a good state posts id_token and state to 127.0.0.1:port
   assert.equal(r.replaced, "/apple-return.html");
 });
 
-test("1.46 apple-return: Apple's error is shown and passed on; the code is never posted", () => {
-  const r = open(`error=user_cancelled_authorize&state=${tok}.47123`);
-  assert.equal(r.posted!.fields.error, "user_cancelled_authorize");
-  assert.ok(!("code" in r.posted!.fields));
-  assert.match(r.shown, /Apple: user_cancelled_authorize/);
+test("1.46 apple-return: Apple's error is handed to the app, never shown by the page; Apple's code is never posted", () => {
+  const r = open(`code=c1&error=user_cancelled_authorize&state=${tok}.47123`);
+  assert.deepEqual(r.posted!.fields, { state: `${tok}.47123`, error: "user_cancelled_authorize" });
+  assert.equal(r.shown, "");
 });
 
-test("1.46 apple-return: a state that does not fit posts nothing (no other host, no low port, no odd path)", () => {
+test("1.46 apple-return: a state that does not fit posts nothing and the page stays blank (no other host, no low port, no odd path)", () => {
   for (const state of ["", "short.47123", `${tok}.80`, `${tok}.70000`, `${tok}.47123/x`, `../${tok}.47123`, `${tok}@evil.example.47123`]) {
     const r = open(`id_token=T.T.T&error=invalid_request&state=${encodeURIComponent(state)}`);
     assert.equal(r.posted, null, state);
-    assert.match(r.shown, /Apple: invalid_request\. This page only returns a sign-in/);
+    assert.equal(r.shown, "", state);
   }
 });
 
-test("1.46 apple-return: an error that is not Apple's word is shown as unknown, never as given", () => {
-  const r = open(`error=${encodeURIComponent("<b>x</b>")}&state=bad`);
-  assert.match(r.shown, /Apple: unknown/);
+test("1.46 apple-return: the page holds no visible text, only its script", () => {
+  const body = html.match(/<body>([\s\S]*)<\/body>/)![1]!;
+  assert.equal(body.replace(/<script>[\s\S]*<\/script>/, "").trim(), "");
 });

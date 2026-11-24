@@ -1,23 +1,15 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex">
 <title>Sign in with Apple</title></head>
-<body><p id="m">Returning to the app on this device…</p>
-<script>
+<body><script>
 // login-billing local form (contract 1.46). Apple returns here with the identity token in the fragment, which never reaches this page's host.
-// The page hands it only to the app on this same device: 127.0.0.1, the port and path named in state. It keeps and sends nothing else.
+// The page shows nothing and keeps nothing: it hands id_token, state and error only to the app on this device (127.0.0.1, the port and path in state).
 (function () {
   var h = new URLSearchParams(location.hash.slice(1));
   history.replaceState(null, "", location.pathname); // the token leaves the address bar and the history
-  var say = document.getElementById("m");
-  var error = h.get("error");
-  var code = error && /^[a-z_]{1,64}$/.test(error) ? error : error ? "unknown" : null;
   var m = /^([A-Za-z0-9_-]{16,64})\.(\d{4,5})$/.exec(h.get("state") || "");
   var port = m ? Number(m[2]) : 0;
-  if (port < 1024 || port > 65535) {
-    say.textContent = (code ? "Apple: " + code + ". " : "") + "This page only returns a sign-in to an app on this device. Start the sign-in from the app.";
-    return;
-  }
-  if (code) say.textContent = "Apple: " + code + ". Returning to the app…";
+  if (port < 1024 || port > 65535) return; // opened directly: nothing to hand on, the page stays blank
   var f = document.createElement("form");
   f.method = "POST";
   f.action = "http://127.0.0.1:" + port + "/" + m[1];
