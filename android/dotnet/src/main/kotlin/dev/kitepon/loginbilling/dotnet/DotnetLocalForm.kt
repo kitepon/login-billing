@@ -98,15 +98,26 @@ class DotnetLocalForm(context: Context, serverClientId: String, configJson: Stri
 
     /** "taken", "no_purchase" or "declined". [confirm] is the product's screen; it answers through ConfirmAnswer. */
     fun answer(activity: Activity, qr: String, confirm: LocalConfirm, cb: Callback) = bridge.run(cb) {
-        when (local.answer(activity, qr) {
+        answered(local.answer(activity, qr) {
             val answer = CompletableDeferred<Boolean>()
             confirm.confirm(ConfirmAnswer(answer))
             answer.await()
-        }) {
-            LocalAnswered.Taken -> "taken"
-            LocalAnswered.NoPurchase -> "no_purchase"
-            LocalAnswered.Declined -> "declined"
-        }
+        })
+    }
+
+    /** 1.54: [answer] whose screen is told the hello's role, "parent" (a hand-over) or "child"; null when the hello carried none. */
+    fun answerWithRole(activity: Activity, qr: String, confirm: LocalRoleConfirm, cb: Callback) = bridge.run(cb) {
+        answered(local.answerWithRole(activity, qr) { role ->
+            val answer = CompletableDeferred<Boolean>()
+            confirm.confirm(role, ConfirmAnswer(answer))
+            answer.await()
+        })
+    }
+
+    private fun answered(r: LocalAnswered) = when (r) {
+        LocalAnswered.Taken -> "taken"
+        LocalAnswered.NoPurchase -> "no_purchase"
+        LocalAnswered.Declined -> "declined"
     }
 
     /** [{ products }] of what Play holds for this device; tokens and signatures stay here. */
@@ -154,6 +165,11 @@ interface LocalLog {
 /** The product's confirm screen: ask the person, then call [ConfirmAnswer.answer] once with the choice. */
 interface LocalConfirm {
     fun confirm(answer: ConfirmAnswer)
+}
+
+/** 1.54: the confirm screen that is told the role the wanting device asks for ("parent": a hand-over; "child"; null: none in the hello). Call [ConfirmAnswer.answer] once. */
+interface LocalRoleConfirm {
+    fun confirm(role: String?, answer: ConfirmAnswer)
 }
 
 /** 1.53: the library's own reading of a scanned text (core isLibraryQR), for a .NET Android in-app reader. */

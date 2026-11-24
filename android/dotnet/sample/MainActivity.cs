@@ -54,6 +54,7 @@ public class MainActivity : Activity
             keyholes.UseServerTime(1_795_000_000_000); // 1.48 11.10: the "now" of a time_off answer to the product's own call
             _ = keyholes.Header("GET", "https://api.example.com/auth/v1/x");
             _ = await local.AnswerAsync(this, "lbq4:AAAA", () => Task.FromResult(true)) == LocalAnswered.Taken;
+            _ = await local.AnswerAsync(this, "lbq4:AAAA", role => Task.FromResult(role == "child")) == LocalAnswered.Taken; // 1.54: the confirm is told "parent" for a hand-over
             _ = (await local.OwnPurchasesAsync()).Count;
             var lp = await local.ProductDetailsAsync(["monthly"], subscription: true);
             _ = await local.PurchaseAsync(this, lp[0].ProductId, lp[0].Offers.FirstOrDefault()?.OfferToken);

@@ -143,11 +143,14 @@ class AndroidLocal(
      * asks [confirm], then sends this phone's Play purchase with a fresh Google token (a silent sign-in) or says none. A request with no token
      * (no hash in the QR, no t in the hello) is request_invalid; one with an Apple token is other_account.
      */
-    suspend fun answer(activity: Activity, qr: String, confirm: suspend () -> Boolean): LocalAnswered {
+    suspend fun answer(activity: Activity, qr: String, confirm: suspend () -> Boolean): LocalAnswered = answerWithRole(activity, qr) { confirm() }
+
+    /** 1.54: [answer] whose confirm receives the hello's role, "parent" (a hand-over of the parent role) or "child"; null when the hello carried none. */
+    suspend fun answerWithRole(activity: Activity, qr: String, confirm: suspend (role: String?) -> Boolean): LocalAnswered {
         this.activity = WeakReference(activity)
         val parsed = parseQr(qr)
         permission.ensure(activity)
-        return form.answer(parsed, confirm) { nonce, ptNeeded ->
+        return form.answerWithRole(parsed, confirm) { nonce, ptNeeded ->
             val own = forRequest(ownPurchases(), config.play?.products)
             // 1.48 K1: a reply that will carry an add carries a fresh token (made with the add's nonce) also when it says none.
             // A none reply whose token cannot be made goes as a plain none (no add), as on apple.

@@ -860,6 +860,23 @@ class LocalDirectTest {
         assertEquals(otherChild.pub(), req.add!!.signer)
     }
 
+    // 1.54 (0.22.5): the phone's confirm is told the role the hello asks for, so a hand-over is told from a child's add
+    @Test fun theConfirmIsToldTheHellosRole() = blocking {
+        for ((handOver, withKeys, expected) in listOf(Triple(false, true, "child"), Triple(true, true, "parent"), Triple(false, false, null))) {
+            val req = form(keyholes = if (withKeys) kh("child", jca()) else null).makeRequest("google", handOver)
+            val paid = async { runCatching { req.awaitPaid() } }
+            var told: String? = "never asked"
+            assertEquals(LocalAnswered.Taken, phone().answerWithRole(readQr(req), own("subject-A"), { r -> told = r; true }) { n, _ -> playReply(n) })
+            paid.await()
+            assertEquals(expected, told)
+        }
+        // the existing no-input confirm is unchanged
+        val req = form().makeRequest("google")
+        val paid = async { req.awaitPaid() }
+        assertEquals(LocalAnswered.Taken, phone().answer(readQr(req), own("subject-A"), { true }) { n, _ -> playReply(n) })
+        paid.await()
+    }
+
     @Test fun theQrIsTheJoinLinkOfTheAppIdWithTheLbq4TextInItsFragment() = blocking {
         // 1.49: the keyholes' app id when the config names none; the bare text with neither
         val withKh = form(keyholes = kh("child", jca())).makeRequest("google")
