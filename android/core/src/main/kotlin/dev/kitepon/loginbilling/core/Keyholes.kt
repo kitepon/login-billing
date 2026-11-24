@@ -52,6 +52,10 @@ object Keyholes {
     private const val TAG = "lbk1"
     private const val MAX_APP_ID = 128
 
+    // 1.48: the order of P-256 and its half; a signature is one text, so only s <= n/2 is made and taken.
+    private val ORDER = BigInteger("FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551", 16)
+    private val HALF_ORDER = ORDER.shiftRight(1)
+
     private val curve: ECParameterSpec by lazy {
         AlgorithmParameters.getInstance("EC").apply { init(ECGenParameterSpec("secp256r1")) }.getParameterSpec(ECParameterSpec::class.java)
     }
@@ -67,7 +71,16 @@ object Keyholes {
     /** The account of a key: lowercase hex SHA-256 of "provider:subject". */
     fun account(provider: String, subject: String): String = sha256("$provider:$subject".toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
-    /** The app id is a string the product configures: at most 128 characters, no newline. */
+    /** 1.48 K2: the QR's h: the token alone for a hello with no k, else the token, k and r joined by "|". */
+    fun helloHash(t: String, k: String?, r: String?): String = b64u(sha256((if (k == null) t else "$t|$k|$r").toByteArray(Charsets.UTF_8)))
+
+    /** 1.48 K1: the nonce of the pt in a reply that carries an add, naming the request and the signer's point; null when [signer] is not a canonical 65-byte point. */
+    fun addNonce(id: String, signer: String): String? {
+        val point = unb64u(signer)?.takeIf { it.size == 65 && it[0] == 4.toByte() } ?: return null
+        return b64u(sha256("lbp2|$id|${b64u(sha256(point))}".toByteArray(Charsets.UTF_8)))
+    }
+
+    /** The app id is a string the product configures: 1 to 128 UTF-16 code units (String.length counts them), no newline. */
     fun checkAppId(appId: String) {
         if (appId.isEmpty() || appId.length > MAX_APP_ID || '\n' in appId) throw LoginBillingException("bad_request")
     }
@@ -122,10 +135,11 @@ object Keyholes {
         return y.modPow(BigInteger.TWO, p) == x.modPow(BigInteger.valueOf(3), p).add(curve.curve.a.multiply(x)).add(curve.curve.b).mod(p)
     }
 
-    /** True when [sig] (b64u r||s, 64 bytes) is [pub]'s ECDSA P-256 / SHA-256 signature of [text]. Any malformed input is false. */
+    /** True when [sig] (b64u r||s, 64 bytes, canonical text, low s) is [pub]'s ECDSA P-256 / SHA-256 signature of [text]. Any malformed input is false. */
     fun verify(pub: String, text: String, sig: String): Boolean {
         val point = unb64u(pub)?.takeIf { it.size == 65 && it[0] == 4.toByte() } ?: return false
         val rs = unb64u(sig)?.takeIf { it.size == 64 } ?: return false
+        if (BigInteger(1, rs.copyOfRange(32, 64)) > HALF_ORDER) return false // 1.48: the high-s twin is no signature of ours
         return try {
             val w = ECPoint(BigInteger(1, point.copyOfRange(1, 33)), BigInteger(1, point.copyOfRange(33, 65)))
             val key = KeyFactory.getInstance("EC").generatePublic(ECPublicKeySpec(w, curve))
@@ -203,6 +217,9 @@ object Keyholes {
             System.arraycopy(der, from, out, part * 32 + 32 - m, m)
             i += n
         }
+        // 1.48: the one place a signature becomes r||s: a high s is replaced by n - s (a value that is no scalar, s >= n, is left as it is).
+        val s = BigInteger(1, out.copyOfRange(32, 64))
+        if (s > HALF_ORDER && s < ORDER) System.arraycopy(fixed(ORDER.subtract(s)), 0, out, 32, 32)
         return out
     }
 }

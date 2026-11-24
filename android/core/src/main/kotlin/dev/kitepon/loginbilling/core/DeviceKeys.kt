@@ -20,6 +20,9 @@ interface DeviceKeys {
     /** The kept key whatever its account, or null (signed out keeps it; the library does not sign while there is none). */
     fun current(): DeviceKey?
 
+    /** The kept key only when its account is this one (1.48: the phone signs with no other, and never makes a key while answering); else null. */
+    fun keptFor(provider: String, subject: String): DeviceKey?
+
     /** The key of this account: the kept one, or a new one when none is kept. Another account's key is kept: account_changed, use [switchTo]. */
     fun keyFor(provider: String, subject: String): DeviceKey
 
@@ -44,6 +47,9 @@ abstract class SlotDeviceKeys : DeviceKeys {
     private val switching = Mutex()
 
     @Synchronized override fun current(): DeviceKey? = read()?.key
+
+    @Synchronized override fun keptFor(provider: String, subject: String): DeviceKey? =
+        read()?.takeIf { it.account == Keyholes.account(provider, subject) }?.key
 
     @Synchronized override fun keyFor(provider: String, subject: String): DeviceKey {
         val account = Keyholes.account(provider, subject)
@@ -78,19 +84,23 @@ class MemoryDeviceKeys : SlotDeviceKeys() {
 /**
  * JVM and desktop on Linux: one file in [dir] that only its user can read (0600; a folder made here is 0700).
  * The file is three lines: the account, the public point and the PKCS8 private key (base64). Written aside, then renamed over the old one.
- * A file that cannot be read back is no key (a new one is made at the next sign-in). A file that cannot be written or removed: key_store_unavailable.
+ * No file is no key. A file that is there but cannot be read back, is short or is malformed, one that cannot be written, one that cannot be removed: key_store_unavailable
+ * (1.48; [deleteKey] never reads, so it is the way out of a damaged file).
  */
 class FileDeviceKeys(private val dir: File) : SlotDeviceKeys() {
     override fun read(): Slot? {
-        val lines = try { File(dir, NAME).takeIf { it.exists() }?.readLines() } catch (_: IOException) { null } ?: return null
-        if (lines.size < 3) return null
+        val file = File(dir, NAME)
+        if (!file.exists()) return null
+        // 1.48: a file that is there but cannot be read, is short or is malformed is key_store_unavailable, never "no key" (a new key over it would leave the old keyhole on the server).
+        val lines = try { file.readLines() } catch (_: IOException) { throw LoginBillingException("key_store_unavailable") }
+        if (lines.size < 3 || !Keyholes.isPoint(lines[1])) throw LoginBillingException("key_store_unavailable")
         return try {
             val priv = KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(Base64.getDecoder().decode(lines[2])))
             Slot(lines[0], JcaDeviceKey(priv, lines[1]))
         } catch (_: InvalidKeySpecException) {
-            null
+            throw LoginBillingException("key_store_unavailable")
         } catch (_: IllegalArgumentException) {
-            null
+            throw LoginBillingException("key_store_unavailable")
         }
     }
 

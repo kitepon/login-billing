@@ -31,7 +31,7 @@ fun appleWebTokens(web: AppleWeb, openBrowser: (String) -> Unit, timeout: Durati
         fun enc(s: String) = URLEncoder.encode(s, Charsets.UTF_8).replace("+", "%20")
         val state = u.path.substringAfterLast('/') + "." + u.port
         openBrowser("https://appleid.apple.com/auth/authorize?client_id=${enc(web.servicesId)}&redirect_uri=${enc(web.returnUrl)}&response_type=code%20id_token&response_mode=fragment&state=${enc(state)}&nonce=${enc(nonce)}")
-        val back = ret.await(timeout.toMillis()) ?: throw LoginBillingException("return_not_received")
+        val back = ret.await(timeout.toMillis(), state) ?: throw LoginBillingException("return_not_received")
         log(appleReturnLine(clock.instant(), back))
         back["error"]?.takeIf { it.isNotEmpty() }?.let { e ->
             if (e == "user_cancelled_authorize") throw LoginBillingException("signin_cancelled")

@@ -96,7 +96,7 @@ class AndroidLocal(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     /** 1.46: the app's own log on this device; each Apple return writes one line (time, fields, Apple's code), never a token or subject. */
     log: (String) -> Unit = {},
-    /** 1.47 (docs/keyholes.md): the keyholes of the QR exchange; null for none. As the wanting device the hello carries the key and role, and [LocalRequest.add] holds the parent's add; as a parent phone the reply carries one. */
+    /** 1.47 (docs/keyholes.md): the keyholes of the QR exchange; null for none. As the wanting device the hello carries the key and role (1.48: the key of the sign-in's account, bound by the library), and [LocalRequest.add] holds the parent's add; as a parent phone the reply carries one. */
     keyholes: LocalKeyholes? = null,
 ) {
     init { require(serverClientId in config.audiences) { "serverClientId must be one of config.audiences" } }
@@ -143,9 +143,10 @@ class AndroidLocal(
         this.activity = WeakReference(activity)
         val parsed = parseQr(qr)
         permission.ensure(activity)
-        return form.answer(parsed, confirm) { nonce, _ ->
+        return form.answer(parsed, confirm) { nonce, ptNeeded ->
             val own = forRequest(ownPurchases(), config.play?.products)
-            if (own == null) PhoneReply("none")
+            // 1.48 K1: a reply that will carry an add carries a fresh token (made with the add's nonce) also when it says none.
+            if (own == null) PhoneReply("none", pt = if (ptNeeded) GoogleSignIn.idToken(activity, serverClientId, nonce, silent = true) else null)
             else PhoneReply("google", data = own.originalJson, sig = own.signature, pt = GoogleSignIn.idToken(activity, serverClientId, nonce, silent = true))
         }
     }

@@ -85,6 +85,72 @@ class KeyholesTest {
         }
     }
 
+    // ---- 1.48 ----
+
+    @Test fun everyRefusedCaseIsRefusedByVerifyAndVerifyAdd() {
+        val refused = cases["refused"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(6, refused.size)
+        for (c in refused) {
+            val name = str(c, "name")
+            assertFalse(name, Keyholes.verify(str(c, "key"), str(c, "text"), str(c, "s")))
+            if (str(c, "kind") == "add") {
+                val l = str(c, "text").split("\n") // lbk1, add, appId, key, role, issued, signer
+                assertFalse(name, Keyholes.verifyAdd(appId, Add(l[3], l[4], l[5].toLong(), l[6], str(c, "s"))))
+            }
+        }
+    }
+
+    @Test fun everyHelloHashCaseIsTheSameHash() {
+        val list = cases["helloHash"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(3, list.size)
+        for (c in list) assertEquals(str(c, "name"), str(c, "h"), Keyholes.helloHash(str(c, "t"), c["k"]?.jsonPrimitive?.content, c["r"]?.jsonPrimitive?.content))
+    }
+
+    @Test fun everyAddNonceCaseIsTheSameNonce() {
+        val list = cases["addNonce"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(2, list.size)
+        for (c in list) {
+            assertEquals(str(c, "name"), str(c, "nonce"), Keyholes.addNonce(str(c, "id"), str(c, "signer")))
+            assertEquals(str(c, "name"), str(c, "plain"), localNonce("lbp2", str(c, "id")))
+        }
+        assertNull(Keyholes.addNonce("AAECAwQFBgcICQoLDA0ODw", "AAAA")) // not a 65-byte point: the plain nonce is expected instead
+    }
+
+    private val n = BigInteger("FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551", 16)
+
+    // 1.48: every signature the part makes has s <= n/2 (a high s would be one signed text with two signatures).
+    @Test fun everySignatureHasALowS() {
+        val (priv, pub) = Keyholes.newSoftwareKey()
+        val key = JcaDeviceKey(priv, pub)
+        repeat(200) {
+            val s = BigInteger(1, Keyholes.unb64u(key.sign("text $it"))!!.copyOfRange(32, 64))
+            assertTrue("s of signature $it is above n/2", s <= n.shiftRight(1))
+        }
+    }
+
+    private fun fixed32(v: BigInteger) = v.toByteArray().let { b -> ByteArray(32).also { out -> val src = b.dropWhile { it == 0.toByte() }.toByteArray(); System.arraycopy(src, 0, out, 32 - src.size, src.size) } }
+
+    @Test fun theDerToRsConversionTurnsAHighSIntoNMinusS() {
+        val r = ByteArray(32) { 7 }
+        val rs = Keyholes.derToRs(Keyholes.rsToDer(r + fixed32(n.subtract(BigInteger.valueOf(5)))))
+        assertEquals(BigInteger.valueOf(5), BigInteger(1, rs.copyOfRange(32, 64)))
+        assertTrue(r.contentEquals(rs.copyOfRange(0, 32)))
+    }
+
+    // The twin (r, n - s) of a valid signature verifies under a lenient verifier; this part refuses it.
+    @Test fun theHighSTwinOfAValidSignatureIsRefused() {
+        val (priv, pub) = Keyholes.newSoftwareKey()
+        val sig = Keyholes.unb64u(JcaDeviceKey(priv, pub).sign("text"))!!
+        assertTrue(Keyholes.verify(pub, "text", Keyholes.b64u(sig)))
+        val twin = fixed32(n.subtract(BigInteger(1, sig.copyOfRange(32, 64))))
+        assertFalse(Keyholes.verify(pub, "text", Keyholes.b64u(sig.copyOfRange(0, 32) + twin)))
+    }
+
+    @Test fun theAppIdIsCountedInUtf16CodeUnits() {
+        Keyholes.checkAppId("\uD83D\uDE00".repeat(64)) // 64 emoji = 128 code units
+        assertEquals("bad_request", failureOf { Keyholes.checkAppId("\uD83D\uDE00".repeat(65)) })
+    }
+
     @Test fun anAddChangedInAnyFieldDoesNotVerify() {
         val a = cases["adds"]!!.jsonArray[0].jsonObject.let { Add(str(it, "key"), str(it, "role"), it["issued"]!!.jsonPrimitive.long, str(it, "signer"), str(it, "s")) }
         assertTrue(Keyholes.verifyAdd(appId, a))
@@ -120,7 +186,8 @@ class KeyholesTest {
             ByteArray(64) { 1 },
             ByteArray(64) { 0xff.toByte() },
             ByteArray(32) + ByteArray(32) { 0x7f },              // r is zero-ish: all leading zeros
-            ByteArray(31) + byteArrayOf(5) + ByteArray(31) { 0x80.toByte() } + byteArrayOf(9),
+            ByteArray(31) + byteArrayOf(5) + ByteArray(31) { 0x40 } + byteArrayOf(9), // (a high s is made low, tested apart)
+            ByteArray(31) + byteArrayOf(0x90.toByte()) + ByteArray(32) { 0x20 },     // a high-bit r needs the DER sign byte
             byteArrayOf(0, 0, 0x80.toByte()) + ByteArray(29) { 3 } + ByteArray(32) { 0 }.also { it[31] = 1 },
         )
         for (rs in rsList) {

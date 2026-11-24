@@ -83,9 +83,10 @@ class LocalPaid(val productId: String, val until: Instant?, val store: String)
 
 /**
  * Contract 1.47 (docs/keyholes.md) in the local form: this device's keyholes setting. [appId] is the product's app id, [role] ("parent" or "child") what the device's own app
- * states, [key] the device's own key now (null while none is kept: then the hello carries no k and a phone signs no add).
+ * states, [keys] the part's own store of the device key. 1.48: the local form itself binds the key to each sign-in it makes (switchTo: another account's key leaves
+ * with [leave], the product's KeyholeClient leave, then is deleted; with no [leave] the key is deleted with no server call), so the hello's k is the key of its own account.
  */
-class LocalKeyholes(val appId: String, val role: String, val key: () -> DeviceKey?) {
+class LocalKeyholes(val appId: String, val role: String, val keys: DeviceKeys, val leave: (suspend (DeviceKey) -> Unit)? = null) {
     init {
         Keyholes.checkAppId(appId)
         require(role == "parent" || role == "child") { "role must be parent or child" }
@@ -141,8 +142,6 @@ class LocalForm(
     // What this device keeps: provider "p" and subject "sub", and the accepted reply ("s", the proof, and for Google the pt's "iat").
     private fun kept(): JsonObject? = store.get()?.let { try { json.parseToJsonElement(it).jsonObject } catch (_: Exception) { null } }
 
-    private fun sha256(text: String) = Binding.b64u(MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)))
-
     /** This device's own token of [provider] for [nonce]: Google's, or (1.46) Apple's by web sign-in where [appleTokens] is given (Apple is native on Apple's devices). */
     private suspend fun ownToken(provider: String, nonce: String): String = when (provider) {
         "google" -> (tokens ?: throw LoginBillingException("signin_failed")).token(nonce)
@@ -150,11 +149,29 @@ class LocalForm(
         else -> throw LoginBillingException("provider_unsupported")
     }
 
+    // 1.48: this device's own Apple web token is for the Services ID alone, not for the other configured audiences (they are for the phones' tokens).
+    // shortcut: a LocalForm built with its own AppleTokenSource and no appleWeb names no Services ID, so it keeps all audiences; give appleWeb to get the stricter check.
+    private fun ownAudiences(provider: String): List<String> = if (provider == "apple") config.appleWeb?.let { listOf(it.servicesId) } ?: config.audiences else config.audiences
+
+    /**
+     * 1.48 (11.2): the device's key for the account of a sign-in this device made itself; another account's key leaves first (the product's leave, or none: deleted with no server call).
+     * Null without keyholes, and when the key store fails (key_store_unavailable): the sign-in and the paid check go on with no key, so the hello carries no k and r. A failing leave never holds the switch back.
+     */
+    private suspend fun keyFor(provider: String, sub: String): DeviceKey? {
+        val kh = keyholes ?: return null
+        return try {
+            kh.keys.switchTo(provider, sub) { old -> try { kh.leave?.invoke(old) } catch (_: LoginBillingException) {} }
+        } catch (e: LoginBillingException) {
+            if (e.code == "key_store_unavailable") null else throw e
+        }
+    }
+
     /** Signs in with Google, or with Apple where [appleTokens] is given (else provider_unsupported). Keeps provider and subject. */
     suspend fun signInLocal(provider: String) {
         if (provider != "google" && provider != "apple") throw LoginBillingException("provider_unsupported")
         val nonce = Binding.b64u(randomBytes(16))
-        val claims = withContext(Dispatchers.IO) { verifyIdentityToken(ownToken(provider, nonce), provider, jwks.keys(provider), config.audiences, nonce, clock.instant()) }
+        val claims = withContext(Dispatchers.IO) { verifyIdentityToken(ownToken(provider, nonce), provider, jwks.keys(provider), ownAudiences(provider), nonce, clock.instant()) }
+        keyFor(provider, claims.sub)
         synchronized(lock) {
             val old = kept()
             // The same account again keeps what it was paid for; another account starts clean and ends the open request.
@@ -186,15 +203,15 @@ class LocalForm(
         val seen = synchronized(lock) { epoch } // 1.44 F6: a sign-out or another account's sign-in while the sheet is open ends this request
         try {
             val token = ownToken(provider, localNonce("lbl2", id))
-            val sub = withContext(Dispatchers.IO) { verifyIdentityToken(token, provider, jwks.keys(provider), config.audiences, localNonce("lbl2", id), clock.instant()) }.sub
-            val own = keyholes?.key?.invoke()?.pub()
+            val sub = withContext(Dispatchers.IO) { verifyIdentityToken(token, provider, jwks.keys(provider), ownAudiences(provider), localNonce("lbl2", id), clock.instant()) }.sub
+            val own = keyFor(provider, sub)?.pub() // 1.48 K2: the token first, then the key of its account, then the hash that covers both
             val open = Open(id, provider, sub, listener, own, keyholes?.role?.takeIf { own != null })
             synchronized(lock) {
                 if (epoch != seen) throw LoginBillingException("request_gone") // the catch below closes the listener; nothing is registered
                 current?.listener?.close(); current = open
             }
             listener.serve(buildJsonObject { put("v", 1); put("t", token); open.k?.let { put("k", it); put("r", open.role!!) } }.toString()) { accept(it) }
-            val qr = makeQr(id, key, listener.addresses, listener.port, sha256(token))
+            val qr = makeQr(id, key, listener.addresses, listener.port, Keyholes.helloHash(token, open.k, open.role))
             return LocalRequest(qr, listener.expiresAt, { listener.await(); open.paid ?: throw LoginBillingException("request_gone") }, listener::close) { open.add }
         } catch (e: Throwable) {
             listener.close(); throw e
@@ -215,11 +232,13 @@ class LocalForm(
         }
         val now = clock.instant()
         val s = r.str("s")
-        if (s == "none") { open.add = replyAdd(open, r); throw LoginBillingException("not_paid") } // 1.47: the add is readable on the request before it ends not_paid
+        if (s == "none") { open.add = noneAdd(open, r, now); throw LoginBillingException("not_paid") } // 1.47: the add is readable on the request before it ends not_paid
         if (s != "apple" && s != "google") throw LoginBillingException("request_invalid")
         // 1.46: pt is required, of this request's own provider and subject; the kept sign-in is replaced by it below (1.37 as ruled).
         val provider = open.provider
-        val claims = verifyIdentityToken(r.str("pt") ?: throw LoginBillingException("proof_invalid"), provider, jwks.keys(provider), config.audiences, localNonce("lbp2", open.id), now)
+        // 1.48 K1: a reply that carries an add has a pt made with that add's nonce (its signer a canonical point), else the plain one.
+        val ptNonce = (r["add"] as? JsonObject)?.str("signer")?.let { Keyholes.addNonce(open.id, it) } ?: localNonce("lbp2", open.id)
+        val claims = verifyIdentityToken(r.str("pt") ?: throw LoginBillingException("proof_invalid"), provider, jwks.keys(provider), config.audiences, ptNonce, now)
         if (claims.sub != open.sub) throw LoginBillingException("other_account")
         val paid: LocalPaid
         val record = buildJsonObject {
@@ -255,6 +274,19 @@ class LocalForm(
         return add.takeIf { Keyholes.verifyAdd(kh.appId, it) }
     }
 
+    /**
+     * 1.48 K1: the add of a "none" reply, kept only when keyholes are configured and the hello carried k, the add checks of [replyAdd] pass, and the reply's pt is a token of the
+     * request's own provider with that add's nonce whose subject is this request's own. Anything else (no pt, a failing pt, keys that cannot be fetched) is no add, never an error.
+     */
+    private fun noneAdd(open: Open, r: JsonObject, now: Instant): Add? {
+        val add = replyAdd(open, r) ?: return null
+        val pt = r.str("pt") ?: return null
+        return try {
+            val nonce = Keyholes.addNonce(open.id, add.signer) ?: return null
+            add.takeIf { verifyIdentityToken(pt, open.provider, jwks.keys(open.provider), config.audiences, nonce, now).sub == open.sub }
+        } catch (_: Exception) { null }
+    }
+
     private fun applePaid(jws: String, now: Instant): LocalPaid {
         val p = verifyAppleTransaction(jws, config.apple ?: throw LoginBillingException("not_this_app"), now)
         return LocalPaid(p.productId, p.until, "apple")
@@ -285,8 +317,8 @@ class LocalForm(
     }
 
     /** The phone's role (see [LocalPhone]): this device's own Google subject is the one signInLocal kept. */
-    suspend fun answer(qr: LocalQr, confirm: suspend () -> Boolean, reply: suspend (nonce: String, helloHadToken: Boolean) -> PhoneReply): LocalAnswered =
-        LocalPhone(config.audiences, jwks, clock, connector, keyholes).answer(qr, kept()?.takeIf { it.str("p") == "google" }?.str("sub"), confirm, reply)
+    suspend fun answer(qr: LocalQr, confirm: suspend () -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered =
+        LocalPhone(config.audiences, jwks, clock, connector, keyholes).answer(qr, { kept()?.let { k -> k.str("p")?.let { p -> k.str("sub")?.let { p to it } } } }, confirm, reply)
 
     /** Removes provider, subject and the accepted reply; nothing to tell anyone. */
     fun signOutLocal() {
