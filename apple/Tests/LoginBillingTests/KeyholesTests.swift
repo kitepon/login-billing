@@ -395,4 +395,11 @@ struct KeyholeVectors {
         #expect(throws: LoginBillingError(code: "bad_request")) { _ = try KeyholeClient(origin: URL(string: "https://a.example")!, appId: "a\nb", keys: keys) }
         #expect(throws: LoginBillingError(code: "bad_request")) { _ = try KeyholeClient(origin: URL(string: "ftp://a.example")!, appId: "app", keys: keys) }
     }
+
+    @Test func theAudienceIsSchemeHostAndNonDefaultPort() {
+        #expect(homeAudience(of: URL(string: "https://Home.Example:8443/home/v1")!) == "https://home.example:8443")
+        #expect(homeAudience(of: URL(string: "https://home.example:443/x")!) == "https://home.example")
+        #expect(homeAudience(of: URL(string: "http://192.168.1.5:4180/")!) == "http://192.168.1.5:4180")
+        #expect(homeAudience(of: URL(string: "ftp://home.example")!) == nil)
+    }
 }

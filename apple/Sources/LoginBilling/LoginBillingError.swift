@@ -8,10 +8,7 @@ public struct LoginBillingError: Error, Equatable, Sendable, LocalizedError, Cus
     public let code: String
     public let status: Int
     public let reason: Int?
-    /// The web way (1.21): why a web sign-in failed, from the server's fixed list (provider_denied, exchange_failed:<OAuth code>,
-    /// token_invalid:<check>, internal). Words only.
-    public let detail: String?
-    public init(code: String, status: Int = 0, reason: Int? = nil, detail: String? = nil) { self.code = code; self.status = status; self.reason = reason; self.detail = detail }
+    public init(code: String, status: Int = 0, reason: Int? = nil) { self.code = code; self.status = status; self.reason = reason }
     public var description: String { code }
     public var errorDescription: String? { code }
 }

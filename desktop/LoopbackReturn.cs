@@ -29,7 +29,7 @@ internal sealed class LoopbackReturn : IDisposable
         Address = "http://127.0.0.1:" + ((IPEndPoint)listener.LocalEndpoint).Port + path;
     }
 
-    /// <summary>The return's query parameters (a POST's form fields, 1.46), or null when nothing came within <paramref name="timeout"/>. With <paramref name="state"/> (1.38, 1.46, 1.48), a return, GET or POST, that does not carry exactly it is not the return: it gets 404 and the wait goes on. Without one (the operator's web sign-in, whose return has no state, only its random path) any return to the path counts.</summary>
+    /// <summary>The return's query parameters (a POST's form fields, 1.46), or null when nothing came within <paramref name="timeout"/>. With <paramref name="state"/> (1.38, 1.46, 1.48), a return, GET or POST, that does not carry exactly it is not the return: it gets 404 and the wait goes on. Without one, any return to the path counts.</summary>
     public async Task<Dictionary<string, string>?> AwaitAsync(TimeSpan timeout, CancellationToken ct, string? state = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);

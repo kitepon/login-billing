@@ -164,10 +164,10 @@ enum LocalVectors {
         #expect(throws: LoginBillingError(code: "frame_too_long")) { try LocalSeal.seal(Data(count: LocalSeal.maxFrame), key: key, id: "id", direction: "reply") }
     }
 
-    /// 1.53: isLibraryQR is true for exactly what the scanner takes: every QR case the parse takes (link and bare text), a handoff QR; false for a foreign text.
+    /// 1.53: isLibraryQR is true for exactly what the scanner takes: every QR case the parse takes (link and bare text); false for a foreign text and for the older lbq1/lbq2 forms.
     @Test func isLibraryQRMatchesTheScanner() {
         for c in LocalVectors.qrCases { #expect(isLibraryQR(c.qr) == (c.expect.error == nil), "\(c.name)") }
-        #expect(isLibraryQR("lbq1:AAAAAAAAAAAAAAAAAAAAAA"))
+        #expect(!isLibraryQR("lbq1:AAAAAAAAAAAAAAAAAAAAAA") && !isLibraryQR("lbq2:AAAAAAAAAAAAAAAAAAAAAA"))
         #expect(!isLibraryQR("https://example.com/") && !isLibraryQR("WIFI:S:home;;"))
     }
 

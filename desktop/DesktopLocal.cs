@@ -65,7 +65,7 @@ public sealed record LocalReply(string Id, string Store, string? Jws = null, str
 /// <summary>Where the local form keeps its record (provider, subject and the accepted reply).</summary>
 public static class LocalStore
 {
-    /// <summary>The usual place, beside the hosted form's pass file: %LOCALAPPDATA%\app\login-billing\local, or $XDG_DATA_HOME (~/.local/share)/app/login-billing/local. Sealed with DPAPI on Windows, a 0600 file elsewhere.</summary>
+    /// <summary>The usual place, beside the app's store file: %LOCALAPPDATA%\app\login-billing\local, or $XDG_DATA_HOME (~/.local/share)/app/login-billing/local. Sealed with DPAPI on Windows, a 0600 file elsewhere.</summary>
     public static IPassStore ForApp(string app) => new FilePassStore(Path.Combine(Path.GetDirectoryName(FilePassStore.ForApp(app).FullPath)!, "local"));
 }
 
@@ -191,18 +191,20 @@ public sealed class DesktopLocal
         request.Dispose();
     }
 
-    private static readonly System.Text.RegularExpressions.Regex HandoffQr = new("lbq1:[A-Za-z0-9_-]{22}(?![A-Za-z0-9_-])");
-    private static readonly System.Text.RegularExpressions.Regex CheckedHandoffQr = new("^lbq2:[A-Za-z0-9_-]{22}\\.[0-9A-HJKMNP-TV-Z]{16}\\z");
-
     /// <summary>
-    /// 1.53 (11.12): true for exactly what the library's scanners accept: the join link, the bare lbq4 text (as the phone's parse takes them), and the older form's handoff QR
-    /// (lbq1: anywhere in the text, or a checked lbq2: as the whole text) while it lasts. A product's own reader hands every scanned text here first; it never matches the library's forms itself.
+    /// 1.53 (11.12): true for exactly what the library's scanners accept: the join link, the bare lbq4 text (as the phone's parse takes them); lbq1 and lbq2 are not the library's. A product's own reader hands every scanned text here first; it never matches the library's forms itself.
     /// </summary>
     public static bool IsLibraryQR(string text)
     {
-        if (CheckedHandoffQr.IsMatch(text.Trim()) || (!text.Contains("lbq2:", StringComparison.Ordinal) && HandoffQr.IsMatch(text))) return true;
         if (!text.StartsWith("lbq4:", StringComparison.Ordinal) && !text.StartsWith(LocalWire.JoinPrefix, StringComparison.Ordinal)) return false;
         try { _ = LocalWire.ParseQr(text); return true; } catch (LoginBillingException) { return false; }
+    }
+
+    /// <summary>Opens the provider page in the system browser, never in an embedded view.</summary>
+    public static Task OpenSystemBrowser(Uri url)
+    {
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true })?.Dispose();
+        return Task.CompletedTask;
     }
 
     private void NeedApple()
@@ -419,7 +421,7 @@ public sealed class DesktopLocal
             ["code_challenge"] = Base64Url.EncodeToString(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))), ["code_challenge_method"] = "S256",
         }.Select(p => p.Key + "=" + Uri.EscapeDataString(p.Value))));
         var waiting = ret.AwaitAsync(ReturnTimeout, ct, state);
-        await (openBrowser ?? DesktopLoginBilling.OpenSystemBrowser)(url).ConfigureAwait(false);
+        await (openBrowser ?? OpenSystemBrowser)(url).ConfigureAwait(false);
         var back = await waiting.ConfigureAwait(false) ?? throw new LoginBillingException("return_not_received");
         if (back.TryGetValue("error", out var error)) throw new LoginBillingException(error == "access_denied" ? "signin_cancelled" : "signin_failed");
         if (!back.TryGetValue("code", out var code)) throw new LoginBillingException("signin_failed"); // 1.48: the loopback took this return only with its own state
@@ -458,7 +460,7 @@ public sealed class DesktopLocal
             ["client_id"] = services, ["redirect_uri"] = config.AppleReturnUrl!, ["response_type"] = "code id_token", ["response_mode"] = "fragment", ["state"] = state, ["nonce"] = nonce,
         }.Select(p => p.Key + "=" + Uri.EscapeDataString(p.Value))));
         var waiting = ret.AwaitAsync(ReturnTimeout, ct, state);
-        await (openBrowser ?? DesktopLoginBilling.OpenSystemBrowser)(url).ConfigureAwait(false);
+        await (openBrowser ?? OpenSystemBrowser)(url).ConfigureAwait(false);
         var back = await waiting.ConfigureAwait(false) ?? throw new LoginBillingException("return_not_received");
         Log?.Invoke(AppleReturnLine(Clock(), back));
         if (back.TryGetValue("error", out var error))
@@ -505,7 +507,7 @@ public sealed class DesktopLocal
         using (response)
         {
             var status = (int)response.StatusCode;
-            if (status is >= 300 and < 400 || !PassHandler.SameOrigin(sent, response.RequestMessage?.RequestUri)) throw new LoginBillingException("bad_response", status);
+            if (status is >= 300 and < 400 || !Wire.SameOrigin(sent, response.RequestMessage?.RequestUri)) throw new LoginBillingException("bad_response", status);
             await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             var buffer = new MemoryStream();
             var chunk = new byte[8192];

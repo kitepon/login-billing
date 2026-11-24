@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Self-check of the desktop part against the real server part (tests/server.mjs), run by desktop/build.sh. -->
+  <!-- Self-check of the desktop part, run by desktop/build.sh. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <OutputType>Exe</OutputType>

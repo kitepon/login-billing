@@ -157,11 +157,11 @@ fun makeQr(id: String, key: ByteArray, addresses: List<String>, port: Int, hash:
 }
 
 /**
- * 1.53 (11.12): true for exactly what the library's own scanners accept: the join link, the bare lbq4 text, and the older form's handoff QR while it lasts.
+ * 1.53 (11.12, 1.55): true for exactly what the library's own scanners accept: the join link and the bare lbq4 text.
  * An in-app reader hands every scanned text here first and, when true, to answer; it never matches the library's forms itself. The scanners use this very function.
  */
 fun isLibraryQR(text: String): Boolean =
-    Handoff.isQr(text) || ((text.startsWith("lbq4:") || text.startsWith(JOIN_PREFIX)) && runCatching { parseQr(text) }.isSuccess)
+    (text.startsWith("lbq4:") || text.startsWith(JOIN_PREFIX)) && runCatching { parseQr(text) }.isSuccess
 
 /** The phone's reading of a QR; anything that is not a 1.36 QR is qr_invalid. */
 fun parseQr(text: String): LocalQr = parseQr(text, ::isPrivateAddress)

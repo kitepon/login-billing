@@ -40,7 +40,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * The local form for a .NET Android app (contract 1.36): translation only, as [DotnetLoginBilling]; every rule stays in [AndroidLocal].
+ * The local form for a .NET Android app (contract 1.36): translation only; every rule stays in [AndroidLocal].
  * [configJson]: { audiences, apple?: { bundleIds, products, sandbox }, play?: { packageName, products, publicKey }, googleDays?, freeAccounts? (1.43: lowercase hex SHA-256 of provider:subject), appleWeb?: { servicesId, returnUrl } (1.46) }.
  * A request is held here under a handle; the QR is the only thing of it that crosses. Subject, tokens, proofs and keys never come out.
  * [log] (1.46): the app's own log, one line per Apple return, from any thread; null for none. [keyholesAppId] and [keyholesRole] (1.47), both given or both null: the keyholes of the QR exchange,
@@ -175,4 +175,26 @@ interface LocalRoleConfirm {
 /** 1.53: the library's own reading of a scanned text (core isLibraryQR), for a .NET Android in-app reader. */
 object DotnetQr {
     @JvmStatic fun isLibraryQR(text: String): Boolean = dev.kitepon.loginbilling.core.isLibraryQR(text)
+}
+
+internal fun ProductDetails.json() = buildJsonObject {
+    put("productId", productId); put("name", name); put("title", title); put("description", description)
+    oneTimePurchaseOfferDetails?.let { put("oneTimePrice", buildJsonObject { put("formattedPrice", it.formattedPrice); put("priceMicros", it.priceAmountMicros); put("currency", it.priceCurrencyCode) }) }
+    put("offers", buildJsonArray {
+        subscriptionOfferDetails.orEmpty().forEach { o ->
+            add(buildJsonObject {
+                put("basePlanId", o.basePlanId); put("offerId", o.offerId); put("offerToken", o.offerToken)
+                put("phases", buildJsonArray {
+                    o.pricingPhases.pricingPhaseList.forEach { p ->
+                        add(buildJsonObject { put("formattedPrice", p.formattedPrice); put("priceMicros", p.priceAmountMicros); put("currency", p.priceCurrencyCode); put("billingPeriod", p.billingPeriod) })
+                    }
+                })
+            })
+        }
+    })
+}
+
+/** The product's answer to a confirm screen: call [answer] once with the person's choice. */
+class ConfirmAnswer internal constructor(private val answer: CompletableDeferred<Boolean>) {
+    fun answer(yes: Boolean) { answer.complete(yes) }
 }

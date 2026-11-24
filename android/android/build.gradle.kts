@@ -1,4 +1,4 @@
-version = "0.22.5"
+version = "0.23.0"
 
 plugins {
     alias(libs.plugins.android.library)
@@ -15,9 +15,7 @@ android {
 dependencies {
     api(project(":core"))
     implementation(libs.androidx.credentials)
-    implementation(libs.androidx.credentials.play.services.auth)
     implementation(libs.googleid)
-    implementation(libs.play.services.auth)
     api(libs.billing.ktx)
     implementation(libs.code.scanner)
     implementation(libs.androidx.browser)
