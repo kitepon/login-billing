@@ -1,9 +1,16 @@
+/// What the library's scanner hands on: lbq1:, a checked lbq2: that parses, or the local form's lbq4: that LocalQR.parse accepts (1.36). Outside the #if so it is tested on every platform.
+func scannerAccepts(_ payload: String) -> Bool {
+    payload.hasPrefix("lbq1:")
+        || (payload.hasPrefix("lbq2:") && (try? LoginBillingClient.parseHandoffInput(payload)) != nil)
+        || (payload.hasPrefix(LocalQR.prefix) && (try? LocalQR.parse(payload)) != nil)
+}
+
 // VisionKit's DataScannerViewController does not exist on Mac Catalyst; a Mac approves by the typed code (contract 1.17).
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import SwiftUI
 import VisionKit
 
-/// Scans one QR code (lbq1: or lbq2:) and hands its payload string to onPayload (once). The Mac uses short-code entry instead.
+/// Scans one QR code (lbq1:, lbq2: or the local form's lbq4:) and hands its payload string to onPayload (once). The Mac uses short-code entry instead.
 public struct QRScannerView: UIViewControllerRepresentable {
     public let onPayload: @MainActor (String) -> Void
     public init(onPayload: @escaping @MainActor (String) -> Void) { self.onPayload = onPayload }
@@ -34,7 +41,7 @@ public struct QRScannerView: UIViewControllerRepresentable {
             guard !done else { return }
             for case .barcode(let code) in addedItems {
                 // Other QR codes in view are ignored and the scan goes on.
-                if let payload = code.payloadStringValue, (payload.hasPrefix("lbq1:") || (payload.hasPrefix("lbq2:") && (try? LoginBillingClient.parseHandoffInput(payload)) != nil)) {
+                if let payload = code.payloadStringValue, scannerAccepts(payload) {
                     done = true
                     scanner.stopScanning()
                     return onPayload(payload)
