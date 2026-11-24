@@ -8,6 +8,7 @@ final class Stub: @unchecked Sendable {
         let authorization: String?
         let json: [String: Any]
         let rawBody: String
+        var keyHeader: String? = nil
     }
     struct Answer {
         var status = 200
@@ -64,7 +65,7 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         }
         let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
         let prefix = "/auth/v1/"
-        let seen = Stub.Seen(path: String(url.path.dropFirst(prefix.count)), authorization: request.value(forHTTPHeaderField: "Authorization"), json: json, rawBody: String(decoding: body, as: UTF8.self))
+        let seen = Stub.Seen(path: String(url.path.dropFirst(prefix.count)), authorization: request.value(forHTTPHeaderField: "Authorization"), json: json, rawBody: String(decoding: body, as: UTF8.self), keyHeader: request.value(forHTTPHeaderField: "Login-Billing-Key"))
         stub.record(seen)
         // Answered off the loading thread, so a stub that holds its answer (Gate) never stops the other requests.
         DispatchQueue.global().async { [self] in
