@@ -147,8 +147,7 @@ public final class LocalRequest: @unchecked Sendable {
     public func awaitPaid() async throws -> LocalPaid? {
         let (reply, channel) = try await server.firstReply()
         defer { channel.cancel() }
-        let (paid, add) = try await form.acceptChecked(reply)
-        lock.withLock { kept = add }
+        let paid = try await form.acceptChecked(reply) { add in self.lock.withLock { self.kept = add } }
         try await channel.send(LocalSeal.seal(JSONEncoder().encode(LocalTaken()), key: key, id: id, direction: "taken"))
         return paid
     }
@@ -275,18 +274,19 @@ public actor LocalForm {
     }
 
     /// Checks a reply against its open request, once. nil: the phone holds no purchase.
-    public func accept(_ reply: LocalReply) async throws -> LocalPaid? { try await acceptChecked(reply).paid }
+    public func accept(_ reply: LocalReply) async throws -> LocalPaid? { try await acceptChecked(reply) { _ in } }
 
-    /// accept, and the reply's add when it counts (1.48 K1: behind a pt made with the add's nonce; nil otherwise, never an error). A refused reply exposes no add.
-    func acceptChecked(_ reply: LocalReply) async throws -> (paid: LocalPaid?, add: Add?) {
+    /// accept, and the reply's add when it counts, handed to `onAdd` (1.48 K1: behind a pt made with the add's nonce; nil otherwise, never an error). 1.56: the add comes as soon as the pt has verified, before the proof is judged, so a refused proof still leaves it; a reply whose pt fails exposes none.
+    func acceptChecked(_ reply: LocalReply, onAdd: @Sendable (Add?) -> Void) async throws -> LocalPaid? {
         guard let open = book.take(reply.id) else { throw LoginBillingError(code: "request_gone") }
         // 1.48: a Play proof answers only a Google request
         if reply.s == "google", open.provider != "google" { throw LoginBillingError(code: "request_invalid") }
-        if reply.s == "none" { return (nil, await noneAdd(reply, open)) }
+        if reply.s == "none" { onAdd(await noneAdd(reply, open)); return nil }
         let started = epoch
         guard let pt = reply.pt else { throw LoginBillingError(code: "proof_invalid") }
         let token = try await verify(pt, provider: open.provider, nonce: Self.ptNonce(reply))
         guard token.sub == open.subject else { throw LoginBillingError(code: "other_account") }
+        onAdd(checkedAdd(reply.add, open))
         let kept = Kept(s: reply.s, jws: reply.jws, data: reply.data, sig: reply.sig, since: token.iat.timeIntervalSince1970)
         let paid = try evaluate(kept, now: seams.now())
         // 1.38, L3: a sign-out or an account change while this reply was checked discards it; nothing awaits from here to the writes.
@@ -298,7 +298,7 @@ public actor LocalForm {
             try keep(open.provider, open.subject)
             try store.write(Self.paidAccount, record)
         }
-        return (paid, checkedAdd(reply.add, open))
+        return paid
     }
 
     /// 1.48 K1: the nonce of the reply's pt: the add's when the add's signer is a canonical 65-byte point, else the plain one.

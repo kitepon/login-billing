@@ -286,8 +286,8 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             await plain.GetAsync(authQuery["redirect_uri"] + "?code=authcode&state=" + Uri.EscapeDataString(authQuery["state"]));
         }
         var config = new LocalConfig([.. Strings(t["config"]!["audiences"]), appleServices], desktopClient, Apple(false), play, AppleServicesId: appleServices, AppleReturnUrl: appleReturn);
-        DesktopLocal NewLocal(IPassStore? st = null, Func<IReadOnlyList<IPAddress>>? addresses = null, LocalKeyholes? kh = null) =>
-            new(config, st ?? new MemoryPassStore(), google) { Clock = () => now, Addresses = addresses ?? (() => [IPAddress.Loopback]), ReturnTimeout = TimeSpan.FromSeconds(10), KeyholeSetup = kh };
+        DesktopLocal NewLocal(IPassStore? st = null, Func<IReadOnlyList<IPAddress>>? addresses = null, LocalKeyholes? kh = null, LocalConfig? cfg = null) =>
+            new(cfg ?? config, st ?? new MemoryPassStore(), google) { Clock = () => now, Addresses = addresses ?? (() => [IPAddress.Loopback]), ReturnTimeout = TimeSpan.FromSeconds(10), KeyholeSetup = kh };
 
         // The QR as the phone reads it; here by hand, since the loopback address would be refused by a real phone's check.
         (string Id, byte[] Key, int Port, string? Hash) QrOf(string qr)
@@ -465,9 +465,9 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             Func<string, string> Honest(JsonNode? addNode, string sub = "subject-A") => id => Jwt(androidClient, SignerOf(addNode) is { } sg && Keyholes.IsPoint(sg) ? Keyholes.AddNonce(id, sg) : LocalProofs.Nonce("lbp2", id), sub);
             Func<string, string> Plain(string sub = "subject-A") => id => Jwt(androidClient, LocalProofs.Nonce("lbp2", id), sub);
             // pt: how the phone makes its token (null: it sends none, only for a "none" reply).
-            async Task<(LocalRequest Req, JsonNode Hello, string Outcome, string? Hash)> KhRun(LocalKeyholes? setup, bool none, JsonNode? addNode, Func<string, string>? pt = null, bool noPt = false, bool handOver = false)
+            async Task<(LocalRequest Req, JsonNode Hello, string Outcome, string? Hash)> KhRun(LocalKeyholes? setup, bool none, JsonNode? addNode, Func<string, string>? pt = null, bool noPt = false, bool handOver = false, LocalConfig? cfg = null)
             {
-                var local = NewLocal(kh: setup);
+                var local = NewLocal(kh: setup, cfg: cfg);
                 var req = await local.MakeRequestAsync("google", OpenBrowser, handOver: handOver);
                 var (id, _, _, hash) = QrOf(req.Qr);
                 var waiting = Wait(req);
@@ -494,6 +494,11 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             Check(withKh.Outcome == "monthly" && withKh.Req.Add == good, "1.47 local form: a valid add is exposed on the request after AwaitPaidAsync, the paid result as before (its pt made with the add's nonce)");
             var withNone = await KhRun(kh, true, good.ToJson());
             Check(withNone.Outcome == "not_paid" && withNone.Req.Add == good, "1.48 K1 local form: a none reply with the same account's pt made with the add's nonce ends not_paid and keeps the add");
+            // 1.56: the add is taken once the pt has verified, before the proof is judged: a proof the device's own rules refuse ends with its own code and leaves the add.
+            var refused = await KhRun(kh, false, good.ToJson(), cfg: config with { Apple = null });
+            Check(refused.Outcome == "not_this_app" && refused.Req.Add == good, "1.56 local form: a paid reply whose proof the device's rules refuse (no apple rules) still exposes request.Add, and ends with its own code");
+            var refusedBadPt = await KhRun(kh, false, good.ToJson(), Honest(good.ToJson(), "subject-B"), cfg: config with { Apple = null });
+            Check(refusedBadPt.Outcome == "other_account" && refusedBadPt.Req.Add is null, "1.56 local form: a refused proof with another account's pt exposes no add");
             var noAdd = await KhRun(kh, false, null);
             Check(noAdd.Outcome == "monthly" && noAdd.Req.Add is null, "1.47 local form: a reply with no add leaves Add null");
 
@@ -1338,6 +1343,38 @@ if (!OperatingSystem.IsWindows())
     finally { Directory.Delete(tmp, true); }
 }
 
+// 1.56 the Windows store's logic on a stand-in for the CNG key: the key holds only the key, the account is a file written after it; a half is no key.
+{
+    var tmp = Path.Combine(Path.GetTempPath(), "lb-cng-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var account = Path.Combine(tmp, "app", "login-billing", "account");
+        var cng = new FakeCngKeys();
+        var lines = new List<string>();
+        CngDeviceKeyStore Store() => new(cng, account, lines.Add);
+        var keys = new DeviceKeys(Store());
+        var pub = await keys.ForAccountAsync("google", "sub-1");
+        Check(cng.Key is not null && File.ReadAllText(account) == DeviceKeys.AccountHash("google", "sub-1") && !File.Exists(account + ".tmp"), "1.56 cng store: the key is made, then the account file beside it");
+        var again = new DeviceKeys(Store());
+        Check(again.Pub == pub && await again.ForAccountAsync("google", "sub-1") == pub, "1.56 cng store: a new instance finds the same key and account");
+        var other = await again.ForAccountAsync("google", "sub-2");
+        Check(other != pub && File.ReadAllText(account) == DeviceKeys.AccountHash("google", "sub-2"), "1.56 cng store: another account replaces both");
+        File.Delete(account);
+        Check(new DeviceKeys(Store()).Pub is null && cng.Key is null, "1.56 cng store: a key without its file is no key, and the orphan is deleted");
+        await new DeviceKeys(Store()).ForAccountAsync("google", "sub-1");
+        cng.Key = null;
+        Check(new DeviceKeys(Store()).Pub is null && !File.Exists(account), "1.56 cng store: a file without its key is no key, and the orphan is deleted");
+        var fresh = new DeviceKeys(Store());
+        await fresh.ForAccountAsync("google", "sub-3");
+        fresh.DeleteKey();
+        Check(cng.Key is null && !File.Exists(account) && new DeviceKeys(Store()).Pub is null, "1.56 cng store: DeleteKey removes both");
+        cng.Fail = new CryptographicException(unchecked((int)0x80090029));
+        var e = await Fails(async () => _ = await new DeviceKeys(Store()).ForAccountAsync("google", "sub-4"));
+        Check(e.Code == "key_store_unavailable" && e.Detail == "0x80090029" && lines.Count == 1 && lines[0] == "login-billing key store: key_store_unavailable 0x80090029", "1.56 cng store: a failure is key_store_unavailable with the OS number in Detail and one log line of the code and number only");
+    }
+    finally { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); }
+}
+
 // 1.47 the client against a fake server part: the header's fields and signature, time_off retried once, leave deleting the key without a server.
 {
     var appId = "dev.example.app";
@@ -1520,6 +1557,16 @@ sealed class SlowWriteStore(IPassStore inner, int ms) : IPassStore
     public StoredPass? Read() => inner.Read();
     public void Write(StoredPass p) { Thread.Sleep(ms); inner.Write(p); }
     public void Delete() => inner.Delete();
+}
+
+// A stand-in for the CNG key (1.56): one in-memory key; Fail makes every call throw it.
+sealed class FakeCngKeys : ICngKeys
+{
+    public ECDsa? Key;
+    public Exception? Fail;
+    public ECDsa? Open() { if (Fail is not null) throw Fail; return Key; }
+    public ECDsa Create() { if (Fail is not null) throw Fail; Key?.Dispose(); return Key = ECDsa.Create(ECCurve.NamedCurves.nistP256); }
+    public void Delete() { if (Fail is not null) throw Fail; Key?.Dispose(); Key = null; }
 }
 
 // A key store that cannot be read or written (1.48: the switch then leaves no key, never another account's).

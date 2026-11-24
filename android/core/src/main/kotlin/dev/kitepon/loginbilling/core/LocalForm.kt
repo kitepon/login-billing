@@ -264,6 +264,7 @@ class LocalForm(
         val ptNonce = (r["add"] as? JsonObject)?.str("signer")?.let { Keyholes.addNonce(open.id, it) } ?: localNonce("lbp2", open.id)
         val claims = verifyIdentityToken(r.str("pt") ?: throw LoginBillingException("proof_invalid"), provider, jwks.keys(provider), config.audiences, ptNonce, now)
         if (claims.sub != open.sub) throw LoginBillingException("other_account")
+        open.add = replyAdd(open, r) // 1.56: taken as soon as the pt has verified, before the store proof is judged
         val paid: LocalPaid
         val record = buildJsonObject {
             put("p", provider); put("sub", claims.sub); put("s", s)
@@ -284,7 +285,6 @@ class LocalForm(
             if (epoch != seen) throw LoginBillingException("request_gone")
             open.listener.settle { store.set(record.toString()) } // 1.44 F2: written only while the request is open; a reply that ends after the 10 minutes writes nothing
         }
-        open.add = replyAdd(open, r)
         open.paid = paid
         return paid
     }

@@ -270,6 +270,22 @@ extension LF {
         #expect(await wanting.paidUntil() == nil)
     }
 
+    // 1.56: the add is taken once the pt has verified, before the proof is judged: a refused proof ends with its own code and leaves the add; another account's pt leaves none.
+    @Test(arguments: [("a product the configuration does not name", "product_unknown"), ("another app", "not_this_app")]) func aPaidReplyWhoseProofIsRefusedStillExposesTheAdd(_ proof: String, _ code: String) async throws {
+        let (wantingKH, wantingPub) = try await LF.keyholes(.child), (signerKH, _) = try await LF.keyholes(.parent)
+        for (sub, exposed) in [("acct-1", true), ("acct-2", false)] {
+            let request = try await LF.device(keyholes: wantingKH).makeRequest(provider: "google")
+            let waiting = Task { try await request.awaitPaid() }
+            let (c, q, _) = try await LF.peer(request)
+            let add = try Keyholes.signAdd(appId: LF.appId, key: wantingPub, role: .child, issued: LF.now, keys: signerKH.keys)
+            var reply = LF.reply(q, jws: LF.jws(proof), pt: addNonceToken(q, add, sub: sub))
+            reply.add = add
+            try await c.send(LocalSeal.seal(JSONEncoder().encode(reply), key: q.key, id: q.id, direction: "reply"))
+            #expect(await LF.code { _ = try await waiting.value } == (exposed ? code : "other_account"))
+            #expect((request.add == add) == exposed)
+        }
+    }
+
     @Test func aNoneReplyWithAnAddMakesThePhoneShowItsSheetAndOneWithoutDoesNot() async throws {
         let sheets = Locked(0)
         let (wantingKH, _) = try await LF.keyholes(.child), (phoneKH, _) = try await LF.keyholes(.parent), (childKH, _) = try await LF.keyholes(.child)

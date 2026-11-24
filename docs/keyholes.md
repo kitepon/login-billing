@@ -25,7 +25,7 @@ A product that has a server knows a device by the device's own key. The server k
 | apple | CryptoKit `P256.Signing.PrivateKey`, kept in the part's Keychain service, this-device-only, not synchronizable |
 | android | AndroidKeyStore EC P-256, non-exportable (alias per app) |
 | JVM and desktop on Linux | a file only its user can read (0600 in a 0700 folder; the JVM sets these permissions on POSIX file systems only). A key file that exists but cannot be read is `key_store_unavailable`, never "no key" (1.48) |
-| Windows | a CNG software key, non-exportable |
+| Windows | a CNG software key, non-exportable, holding only the key (0.23.1, 1.56: the Microsoft Software KSP refuses a custom persisted property for a user who is not elevated); the account hash is in one small file `account` beside the local record (`%LOCALAPPDATA%\app\login-billing`), written after the key is made. A key without its file, or a file without its key, is no key (the orphan is deleted) and is replaced at the next sign-in. A failure is `key_store_unavailable` with the OS error number in `Detail`, and one line (code and number only) goes to the part's log |
 
 - **Tests:** a memory store.
 - **Never logged:** the key, a signature, a nonce.
@@ -98,9 +98,9 @@ add
   - A phone that would sign checks the hello first: `k` must be a 65-byte point on P-256 and `r` parent or child, else `request_invalid` before the confirm. A phone that would not sign (no keyholes, no key of its own account) ignores `k` and `r` beyond the hash.
   - The parent keeps nothing.
 - **Wanting device:** keeps the reply's `add` only when (1.48 K1) the reply's `pt` verifies as a token of the request's own provider with the add nonce of that add's `signer`, and its subject is this device's own; and the add verifies, names the key and role its hello carried and is for its app id. Any other add is ignored and never changes the paid result:
-  - A paid reply: its `pt` is checked with the add nonce when the reply's add has a `signer` that is a canonical 65-byte point, else with `nonce("lbp2", id)`. Everything else as section 10.
+  - A paid reply: its `pt` is checked with the add nonce when the reply's add has a `signer` that is a canonical 65-byte point, else with `nonce("lbp2", id)`. 1.56 (0.23.1): the add is taken as soon as that `pt` has verified (provider, this device's subject, the add's nonce), before the store proof is judged. A proof the device's own rules refuse (no apple or play rules, `sandbox_refused`, `product_unknown`, `not_this_app`) ends the paid result with its own code and leaves the add on the request. Admission does not depend on payment. Everything else as section 10.
   - A `none` reply: not paid as before; its add is kept only behind a `pt` as above, otherwise there is no add and no error.
-  - A reply refused for another reason exposes no add. It returns the reply's `add` to the product with the request's result. That is `awaitPaid`'s answer plus `add`, or for not_paid the `add` on the error. The product, or the part's `KeyholeClient.sendAdd`, sends it.
+  - A reply whose `pt` fails (or is missing, or another account's) exposes no add. It returns the reply's `add` to the product with the request's result. That is `awaitPaid`'s answer plus `add`, or for not_paid the `add` on the error. The product, or the part's `KeyholeClient.sendAdd`, sends it.
 
 ## Routes (under the product's prefix, POST, JSON body, every call a signed request)
 

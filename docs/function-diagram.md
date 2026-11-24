@@ -1,8 +1,8 @@
-# Function diagram (library 0.23.0, contract 1.55)
+# Function diagram (library 0.23.1, contract 1.56)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
-Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.55; library 0.23.0). This file is the library's own diagram; code follows it. 0.23.0 removed the operator form (server sign-in, pass, check, store verification, web sign-in, handoff) and the self-hosted form (the home part); 0.22.x keeps them for products that have not moved.
+Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.56; library 0.23.1). This file is the library's own diagram; code follows it. 0.23.0 removed the operator form (server sign-in, pass, check, store verification, web sign-in, handoff) and the self-hosted form (the home part); 0.22.x keeps them for products that have not moved.
 
 ## Parts
 | Part | Runs in | Owns | Never |
@@ -76,7 +76,7 @@ For a product that has a server: the server knows a device by the device's own k
 | server (JS) | `js/src/server/keyholes.ts` | `createKeyholes({ appId, origin, store, now?, onEvent? })` -> `verify(request)` (entry, key, role for the product's own routes) and `handle(request)` (keys/start, keys/accept, keys/others, keys/leave); `KeyholeStore` (keyhole, keys, write atomic, useOnce), `MemoryKeyholeStore`; events added, removed, joined, emptied |
 | JVM core, android, .NET Android | core `Keyholes.kt`, `DeviceKeys.kt`, `KeyholeClient.kt`; android `AndroidDeviceKeys.kt` (AndroidKeyStore); dotnet `DotnetKeyholes.kt` + C# `Keyholes.cs` | `DeviceKeys` (memory, file 0600, AndroidKeyStore): `switchTo(provider, subject, leave)`, `deleteKey`; `KeyholeClient(origin, appId, keys, wire)`: `header(method, url, body)`, `start`, `sendAdd`, `signOutOthers`, `leave`; `signAdd`, `verifyAdd` |
 | apple | `Keyholes.swift`, `DeviceKeys.swift`, `KeyholeClient.swift` | `DeviceKeys` (Keychain, this-device-only): `use(provider:subject:leave:)`, `deleteKey`; `KeyholeClient(origin:appId:keys:session:)`: `header`, `start`, `sendAdd`, `signOutOthers`, `leave`; `signAdd`, `verifyAdd` |
-| desktop .NET | `Keyholes.cs`, `DeviceKeys.cs` (memory, file 0600 on Linux, CNG software key on Windows), `KeyholeClient.cs` | `DeviceKeys.ForAccountAsync(provider, subject, leave)`, `DeleteKey`; `KeyholeClient(origin, appId, keys)`: `Header`, `StartAsync`, `SendAddAsync`, `SignOutOthersAsync`, `LeaveAsync`; `Keyholes.SignAdd`, `VerifyAdd` |
+| desktop .NET | `Keyholes.cs`, `DeviceKeys.cs` (memory, file 0600 on Linux, CNG software key on Windows with the account hash in a file beside it, 1.56), `KeyholeClient.cs` | `DeviceKeys.ForAccountAsync(provider, subject, leave)`, `DeleteKey`; `KeyholeClient(origin, appId, keys)`: `Header`, `StartAsync`, `SendAddAsync`, `SignOutOthersAsync`, `LeaveAsync`; `Keyholes.SignAdd`, `VerifyAdd` |
 In the QR exchange (section 10): a wanting device with keyholes puts its public key `k` and role `r` in the hello; a parent phone with keyholes signs `add` after the confirm and puts it in the reply (a `none` reply too); the wanting device hands it to the product and `sendAdd` sends it. The parent keeps nothing.
 1.48 (section 11.9, audit of 0.21.0), every part:
 - `LocalKeyholes` holds the part's `DeviceKeys` and an optional leave (the product's KeyholeClient leave). The local form itself switches the key at each sign-in it makes (signInLocal; makeRequest's token): same account goes on, another account leaves, deletes and makes a new key. The hello's `k` is the key of the request's own account. The phone signs only with a kept key of its own kept sign-in, and reads it after checking its sign-in again after the confirm.
