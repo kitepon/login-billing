@@ -192,7 +192,7 @@ In this order; each failure ends it with its code and sends nothing:
 5. The product's confirm, told the role `child`. Declined: nothing is sent.
 6. The kept sign-in again (signed out meanwhile `signin_required`, another account `other_account`), then its own key for that account (none: `no_key`; a key is never made while answering).
 7. It signs an add (`appId`, the browser's key, `child`, now, the phone's own key as signer) and sends `POST keys/admit { add }` through the product's `KeyholeClient` (that client's origin and signed header, signed with the phone's own key). The product's answers keep their codes (`signer_not_parent` when the phone is a child, `add_used`, `time_off` and the others above).
-The result is Taken (admitted) or Declined (step 5). The phone keeps nothing. The phone gets the product's client through `LocalKeyholes(appId, keys, leave, admit)` (Kotlin and Swift; `admit` is the client's `admit`).
+The result is Taken (admitted) or Declined (step 5). The phone keeps nothing. The phone gets the product's client through the keyholes setting: Kotlin `LocalKeyholes(appId, keys, admit, leave)` (`admit` is a `BrowserAdmit`, which `KeyholeClient` implements; a plain interface, so a trailing lambda still binds to `leave`), Swift `LocalKeyholes(appId:keys:leave:admit:)` (`admit` is the client's `admit`).
 
 ### Stated limits
 - **QR density:** the token is about 0.9 to 1.3 KB, a QR of versions 23 to 28 at level L. The product shows the SVG at **700 px or larger**; a smaller QR is not readable.
