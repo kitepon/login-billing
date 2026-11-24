@@ -863,6 +863,24 @@ class LocalDirectTest {
         }
     } catch (_: Exception) { false }
 
+    // 0.22.2 (1.51): Indivilia's Linux PC: four Docker bridges listed before the LAN; the LAN address must be in the QR
+    @Test fun fiveAddressesWithTheLanLastPutTheLanInTheQr() {
+        fun a(t: String) = InetAddress.getByName(t)
+        val found = listOf(a("172.22.0.1") to "br-1a2b3c", a("172.18.0.1") to "docker0", a("172.23.0.1") to "br-4d5e6f", a("172.19.0.1") to "veth01", a("192.168.1.5") to "enp46s0")
+        val withRoute = byReach(found, setOf("192.168.1.5")).map(::addressText)
+        assertEquals("192.168.1.5", withRoute.first())
+        val noRoute = byReach(found, emptySet()).map(::addressText) // the route could not be told: the names still put the LAN before the bridges
+        assertEquals("192.168.1.5", noRoute.first())
+        // through the listener: the QR takes four, the LAN among them, and logs the one left out
+        val logged = mutableListOf<String>()
+        val l = LocalListener.open(Binding.b64u(randomBytes(16)), randomBytes(16), AddressSource { byReach(found, setOf("192.168.1.5")) }, pollMs = 20, log = { logged += it })
+        l.close()
+        assertTrue(l.addresses.contains("192.168.1.5")); assertEquals(4, l.addresses.size)
+        assertEquals(listOf("login-billing local: 1 private addresses left out of the QR (at most 4)"), logged)
+        // the route's own address goes first even on a virtual-named interface; IPv4 before IPv6 otherwise
+        assertEquals(listOf("10.0.0.2", "192.168.1.9", "fd00:0:0:0:0:0:0:1"), byReach(listOf(a("fd00::1") to "en0", a("192.168.1.9") to "en0", a("10.0.0.2") to "utun3"), setOf("10.0.0.2")).map(::addressText))
+    }
+
     @Test fun twoAddressesAreBothInTheQrAndBothServedAndAnotherLocalAddressIsClosed() {
         val id = Binding.b64u(randomBytes(16)); val key = randomBytes(16)
         val both = LocalListener.open(id, key, AddressSource { listOf(InetAddress.getByName("127.0.0.1"), InetAddress.getByName("::1")) }, pollMs = 20)

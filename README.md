@@ -2,7 +2,7 @@
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
-Shared login and billing library for kitepon products, to Mint's public contract (version 1.50). Every device signs in by itself with Apple or Google; the paid check is settled between the person's own devices by a QR over the same Wi-Fi (the local form, docs/local-form.md); a product that has a server keeps only keyholes there (public keys and roles, docs/keyholes.md) and never checks a sign-in or a payment. App Store and Google Play only. The older operator form (a server pass, the handoff QR lbq1/lbq2) takes no new product and is described further down for its remaining users.
+Shared login and billing library for kitepon products, to Mint's public contract (version 1.51). Every device signs in by itself with Apple or Google; the paid check is settled between the person's own devices by a QR over the same Wi-Fi (the local form, docs/local-form.md); a product that has a server keeps only keyholes there (public keys and roles, docs/keyholes.md) and never checks a sign-in or a payment. App Store and Google Play only. The older operator form (a server pass, the handoff QR lbq1/lbq2) takes no new product and is described further down for its remaining users.
 
 | Part | Path | Form |
 |---|---|---|

@@ -14,6 +14,7 @@ import kotlinx.serialization.json.put
 import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
+import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -108,10 +109,28 @@ internal fun addressText(a: InetAddress) = a.hostAddress.substringBefore('%')
 /** The private addresses of this device; tests give their own source (127.0.0.1). */
 fun interface AddressSource { fun addresses(): List<InetAddress> }
 
+/** 1.51: interfaces whose names mark them virtual or bridged (containers, VMs, VPNs): their addresses go last. */
+internal val VIRTUAL_INTERFACES = listOf("docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "bridge", "tun", "tap", "utun")
+
+/**
+ * 1.51 (0.22.2): the order the QR takes its (at most four) addresses in, by reachability, not by list order: the address the default route leaves from first,
+ * then the other interfaces, virtual and bridge interfaces last; IPv4 before IPv6 within each.
+ */
+internal fun byReach(found: List<Pair<InetAddress, String>>, route: Set<String>): List<InetAddress> =
+    found.sortedWith(compareBy<Pair<InetAddress, String>>({ if (addressText(it.first) in route) 0 else 1 }, { if (VIRTUAL_INTERFACES.any(it.second::startsWith)) 1 else 0 }, { it.first is Inet6Address }))
+        .map { it.first }.distinctBy(::addressText)
+
+/** The address the default route leaves from: a UDP socket "connected" to a public address (nothing is sent) and its local address read; none when it cannot be told. */
+internal fun routeAddresses(): Set<String> = listOf("8.8.8.8", "2001:4860:4860::8888").mapNotNull { target ->
+    try { DatagramSocket().use { s -> s.connect(InetAddress.getByName(target), 9); s.localAddress?.takeUnless { it.isAnyLocalAddress }?.let(::addressText) } }
+    catch (_: Exception) { null } // no route, or a platform that refuses the call on this thread: the order then rests on the interface names
+}.toSet()
+
 object PrivateAddresses : AddressSource {
     override fun addresses(): List<InetAddress> = try {
-        NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().filter { it.isUp && !it.isLoopback }
-            .flatMap { it.inetAddresses.toList() }.filter(::isPrivateAddress).sortedBy { it is Inet6Address }
+        val found = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().filter { it.isUp && !it.isLoopback }
+            .flatMap { n -> n.inetAddresses.toList().filter(::isPrivateAddress).map { it to n.name } }
+        byReach(found, routeAddresses())
     } catch (_: SocketException) { emptyList() }
 }
 
