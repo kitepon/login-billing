@@ -11,6 +11,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -82,6 +83,7 @@ class LocalDirectTest {
         play = PlayRules(playCfg["packageName"]!!.jsonPrimitive.content, strings(playCfg, "products"), playCfg["publicKey"]!!.jsonPrimitive.content),
         googleDays = days,
         freeAccounts = free,
+        appleWeb = AppleWeb("dev.example.app", "https://login-billing.example/apple-return"),
     )
 
     private fun form(clock: Clock = TestClock(now0), addresses: AddressSource = loopback, store: PassStore = MemoryPassStore(), subject: String = "subject-A", days: Long = 31, openMs: Int = 5_000, free: List<String> = emptyList(), appleSubject: String = "apple-subject", keyholes: LocalKeyholes? = null) =
@@ -90,6 +92,8 @@ class LocalDirectTest {
     private fun phone(clock: Clock = TestClock(now0), keyholes: LocalKeyholes? = null) = LocalPhone(listOf(aud, "dev.example.app"), jwks, clock, LocalConnector(connectTimeoutMs = 2_000, readTimeoutMs = 5_000), keyholes)
 
     // The QR as the phone reads it; 127.0.0.1 passes only here, through the test's own address rule.
+    private fun own(sub: String?): () -> Pair<String, String>? = { sub?.let { "google" to it } }
+
     private fun readQr(r: LocalRequest) = parseQr(r.qr) { true }
 
     private fun playReply(nonce: String, sub: String = "subject-A", data: JsonObject = playOk) =
@@ -106,10 +110,10 @@ class LocalDirectTest {
         assertEquals(listOf("127.0.0.1"), qr.addresses)
         assertNotNull(qr.hash)
         val paid = async { req.awaitPaid() }
-        var sawHello = false
-        val answered = phone().answer(qr, "subject-A", { true }) { nonce, hadToken -> sawHello = hadToken; playReply(nonce) }
+        var ptNeeded = true
+        val answered = phone().answer(qr, own("subject-A"), { true }) { nonce, needed -> ptNeeded = needed; playReply(nonce) }
         assertEquals(LocalAnswered.Taken, answered)
-        assertTrue(sawHello)
+        assertFalse("no add: a paid reply carries its pt as before, and nothing more is asked for", ptNeeded)
         val p = paid.await()
         assertEquals("monthly", p.productId)
         assertEquals(now0.minusSeconds(60).plus(Duration.ofDays(31)), p.until)
@@ -166,7 +170,7 @@ class LocalDirectTest {
         val f = form()
         val req = f.makeRequest("apple")
         val qr = readQr(req)
-        try { assertEquals("other_account", failure { phone().answer(qr, "subject-A", { true }) { n, _ -> playReply(n) } }.code) } finally { req.close() }
+        try { assertEquals("other_account", failure { phone().answer(qr, own("subject-A"), { true }) { n, _ -> playReply(n) } }.code) } finally { req.close() }
     }
 
     // 1.46: without an Apple token source the Apple choices are provider_unsupported, as before.
@@ -217,7 +221,7 @@ class LocalDirectTest {
     @Test fun aRequestWithNoTokenInTheHelloOrNoHashInTheQrIsRequestInvalid() = blocking {
         for ((token, hash) in listOf(false to false, false to true, true to false)) {
             val qr = fakeWanting(sendTaken = true, helloToken = token, qrHash = hash)
-            assertEquals("hello token $token, QR hash $hash", "request_invalid", failure { phone().answer(qr, "subject-A", { true }) { _, _ -> error("not asked") } }.code)
+            assertEquals("hello token $token, QR hash $hash", "request_invalid", failure { phone().answer(qr, own("subject-A"), { true }) { _, _ -> error("not asked") } }.code)
         }
     }
 
@@ -249,7 +253,7 @@ class LocalDirectTest {
             assertEquals(-1, s.getInputStream().read())
         }
         assertFalse(paid.isCompleted)
-        assertEquals(LocalAnswered.Taken, phone().answer(qr, "subject-A", { true }) { n, _ -> playReply(n) })
+        assertEquals(LocalAnswered.Taken, phone().answer(qr, own("subject-A"), { true }) { n, _ -> playReply(n) })
         assertEquals("monthly", paid.await().productId)
     }
 
@@ -259,10 +263,10 @@ class LocalDirectTest {
         val req = f.makeRequest("google")
         val qr = readQr(req)
         val paid = async { req.awaitPaid() }
-        val first = phone().answer(qr, "subject-A", { true }) { n, _ -> playReply(n) }
+        val first = phone().answer(qr, own("subject-A"), { true }) { n, _ -> playReply(n) }
         paid.await()
         assertEquals(LocalAnswered.Taken, first)
-        assertEquals("unreachable_same_wifi", failure { phone().answer(qr, "subject-A", { true }) { n, _ -> playReply(n) } }.code)
+        assertEquals("unreachable_same_wifi", failure { phone().answer(qr, own("subject-A"), { true }) { n, _ -> playReply(n) } }.code)
         assertEquals("request_gone", failure { f.accept("""{"v":1,"id":"${qr.id}","s":"none"}""") }.code)
     }
 
@@ -315,7 +319,7 @@ class LocalDirectTest {
         val held = (1..8).map { Socket("127.0.0.1", qr.port).apply { soTimeout = 5_000 } }
         try {
             held.forEach { assertEquals(-1, it.getInputStream().read()) } // each silent one is dropped when the time is up
-            assertEquals(LocalAnswered.Taken, phone().answer(qr, "subject-A", { true }) { n, _ -> playReply(n) })
+            assertEquals(LocalAnswered.Taken, phone().answer(qr, own("subject-A"), { true }) { n, _ -> playReply(n) })
             assertEquals("monthly", paid.await().productId)
         } finally { held.forEach { it.close() }; req.close() }
     }
@@ -325,15 +329,15 @@ class LocalDirectTest {
         f.signInLocal("google")
         val req = f.makeRequest("google")
         val qr = readQr(req)
-        assertEquals("other_account", failure { phone().answer(qr, "subject-B", { true }) { n, _ -> playReply(n) } }.code)
-        assertEquals("signin_required", failure { phone().answer(qr, null, { true }) { n, _ -> playReply(n) } }.code)
+        assertEquals("other_account", failure { phone().answer(qr, own("subject-B"), { true }) { n, _ -> playReply(n) } }.code)
+        assertEquals("signin_required", failure { phone().answer(qr, own(null), { true }) { n, _ -> playReply(n) } }.code)
         // a QR whose hash is not the hello's token's
         val wrongHash = LocalQr(qr.id, qr.key, qr.addresses, qr.port, Binding.b64u(ByteArray(32)))
-        assertEquals("request_invalid", failure { phone().answer(wrongHash, "subject-A", { true }) { n, _ -> playReply(n) } }.code)
+        assertEquals("request_invalid", failure { phone().answer(wrongHash, own("subject-A"), { true }) { n, _ -> playReply(n) } }.code)
         // declined on the phone: nothing is sent and the listener waits on
-        assertEquals(LocalAnswered.Declined, phone().answer(qr, "subject-A", { false }) { _, _ -> error("not asked") })
+        assertEquals(LocalAnswered.Declined, phone().answer(qr, own("subject-A"), { false }) { _, _ -> error("not asked") })
         val paid = async { req.awaitPaid() }
-        assertEquals(LocalAnswered.Taken, phone().answer(qr, "subject-A", { true }) { n, _ -> playReply(n) })
+        assertEquals(LocalAnswered.Taken, phone().answer(qr, own("subject-A"), { true }) { n, _ -> playReply(n) })
         paid.await()
     }
 
@@ -343,7 +347,7 @@ class LocalDirectTest {
         val req = f.makeRequest("google")
         val qr = readQr(req)
         val paid = async { runCatching { req.awaitPaid() } }
-        assertEquals(LocalAnswered.NoPurchase, phone().answer(qr, "subject-A", { true }) { _, _ -> PhoneReply("none") })
+        assertEquals(LocalAnswered.NoPurchase, phone().answer(qr, own("subject-A"), { true }) { _, _ -> PhoneReply("none") })
         assertEquals("not_paid", (paid.await().exceptionOrNull() as LoginBillingException).code)
     }
 
@@ -502,7 +506,7 @@ class LocalDirectTest {
                 }
             }
             assertTrue("${held.size} slots still held", held.isEmpty())
-            assertEquals(LocalAnswered.Taken, phone().answer(qr, "subject-A", { true }) { n, _ -> playReply(n) })
+            assertEquals(LocalAnswered.Taken, phone().answer(qr, own("subject-A"), { true }) { n, _ -> playReply(n) })
             assertEquals("monthly", paid.await().productId)
         } finally { drippers.forEach { it.close() }; req.close() }
     }
@@ -568,7 +572,7 @@ class LocalDirectTest {
             keyHolder(qr).use { s -> s.sendReply(qr, bad); assertEquals(-1, s.getInputStream().read()) }
             assertFalse(bad, paid.isCompleted)
         }
-        assertEquals(LocalAnswered.Taken, phone().answer(qr, "subject-A", { true }) { n, _ -> playReply(n) })
+        assertEquals(LocalAnswered.Taken, phone().answer(qr, own("subject-A"), { true }) { n, _ -> playReply(n) })
         assertEquals("monthly", paid.await().productId)
     }
 
@@ -586,28 +590,32 @@ class LocalDirectTest {
     }
 
     // A wanting device that is not ours: reads the open, says hello (with its Google token t, or without), reads the reply, then sends taken or not.
-    private fun fakeWanting(sendTaken: Boolean, helloToken: Boolean = true, qrHash: Boolean = true, helloExtra: String = ""): LocalQr {
+    private fun fakeWanting(
+        sendTaken: Boolean, helloToken: Boolean = true, qrHash: Boolean = true, k: String? = null, r: String? = null,
+        hashK: String? = k, hashR: String? = r, received: AtomicReference<String?> = AtomicReference(), token: String? = null,
+    ): LocalQr {
         val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         val id = Binding.b64u(randomBytes(16)); val key = randomBytes(16)
-        val token = google("subject-A", localNonce("lbl2", id))
+        val t = token ?: google("subject-A", localNonce("lbl2", id))
+        val extra = (k?.let { ",\"k\":\"$it\"" } ?: "") + (r?.let { ",\"r\":\"$it\"" } ?: "")
         Thread {
             runCatching { server.use { sv -> sv.accept().use { s ->
                 s.soTimeout = 5_000
                 LocalFrames.read(s.getInputStream(), key, id, "open")
-                val hello = if (helloToken) "{\"v\":1,\"t\":\"$token\"$helloExtra}" else "{\"v\":1}"
+                val hello = if (helloToken) "{\"v\":1,\"t\":\"$t\"$extra}" else "{\"v\":1}"
                 s.getOutputStream().apply { write(LocalFrames.seal(key, id, "hello", hello)); flush() }
-                LocalFrames.read(s.getInputStream(), key, id, "reply")
+                received.set(LocalFrames.read(s.getInputStream(), key, id, "reply"))
                 if (sendTaken) s.getOutputStream().apply { write(LocalFrames.seal(key, id, "taken", "{\"v\":1,\"taken\":true}")); flush() }
             } } }
         }.apply { isDaemon = true; start() }
-        val hash = if (qrHash) Binding.b64u(java.security.MessageDigest.getInstance("SHA-256").digest(token.toByteArray())) else null
+        val hash = if (qrHash) Keyholes.helloHash(t, hashK, hashR) else null
         return parseQr(makeQr(id, key, listOf("127.0.0.1"), server.localPort, hash)) { true }
     }
 
     // Uniform rule (1.38), the phone: it reads taken for a "none" reply too.
     @Test fun thePhoneWaitsForTakenAfterANoneReplyToo() = blocking {
-        assertEquals(LocalAnswered.NoPurchase, phone().answer(fakeWanting(sendTaken = true), "subject-A", { true }) { _, _ -> PhoneReply("none") })
-        assertEquals("device_refused", failure { phone().answer(fakeWanting(sendTaken = false), "subject-A", { true }) { _, _ -> PhoneReply("none") } }.code)
+        assertEquals(LocalAnswered.NoPurchase, phone().answer(fakeWanting(sendTaken = true), own("subject-A"), { true }) { _, _ -> PhoneReply("none") })
+        assertEquals("device_refused", failure { phone().answer(fakeWanting(sendTaken = false), own("subject-A"), { true }) { _, _ -> PhoneReply("none") } }.code)
     }
 
     // Note: a Play period of fewer than one day is a configuration mistake, seen when the config is made.
@@ -692,7 +700,7 @@ class LocalDirectTest {
         for (bad in listOf("""{"v":1,"id":"${qr.id}"}""", """{"v":1,"id":"${qr.id}","s":1}""", """{"v":2,"id":"${qr.id}","s":"none"}""", """{"id":"${qr.id}","s":"none"}""", """{"v":"1","id":"${qr.id}","s":"none"}""")) {
             keyHolder(qr).use { s -> s.sendReply(qr, bad); assertEquals(bad, -1, s.getInputStream().read()) }
         }
-        assertEquals(LocalAnswered.Taken, phone().answer(qr, "subject-A", { true }) { n, _ -> playReply(n) })
+        assertEquals(LocalAnswered.Taken, phone().answer(qr, own("subject-A"), { true }) { n, _ -> playReply(n) })
         assertEquals("monthly", paid.await().getOrThrow().productId)
     }
 
@@ -735,14 +743,22 @@ class LocalDirectTest {
         val id = Binding.b64u(randomBytes(16)); val key = randomBytes(16)
         Thread { server.use { sv -> sv.accept().use { s -> s.soTimeout = 5_000; LocalFrames.read(s.getInputStream(), key, id, "open") } } }.apply { isDaemon = true; start() }
         val qr = parseQr(makeQr(id, key, listOf("127.0.0.1"), server.localPort, null)) { true }
-        assertEquals("connection_closed", failure { phone().answer(qr, null, { true }) { _, _ -> PhoneReply("none") } }.code)
+        assertEquals("connection_closed", failure { phone().answer(qr, own(null), { true }) { _, _ -> PhoneReply("none") } }.code)
     }
 
     // ---- 1.47: keyholes in the QR exchange (docs/keyholes.md, section 10 additions) ----
 
     private val appId = "dev.example.app.keys"
+    // Scaffold: a store that holds the given key whatever the account (old tests); the 1.48 tests use MemoryDeviceKeys.
+    private class FixedKeys(private val key: DeviceKey?) : DeviceKeys {
+        override fun current() = key
+        override fun keptFor(provider: String, subject: String) = key
+        override fun keyFor(provider: String, subject: String) = key ?: throw LoginBillingException("key_store_unavailable")
+        override suspend fun switchTo(provider: String, subject: String, leave: suspend (DeviceKey) -> Unit) = keyFor(provider, subject)
+        override fun deleteKey() {}
+    }
     private fun jca() = Keyholes.newSoftwareKey().let { (priv, pub) -> JcaDeviceKey(priv, pub) }
-    private fun kh(role: String, key: DeviceKey?) = LocalKeyholes(appId, role, { key })
+    private fun kh(role: String, key: DeviceKey?) = LocalKeyholes(appId, role, FixedKeys(key))
 
     @Test fun aWantingDevicesHelloCarriesItsKeyAndRoleOnlyWithKeyholesAndAKey() = blocking {
         val key = jca()
@@ -761,7 +777,7 @@ class LocalDirectTest {
         val h = helloOf(form(keyholes = kh("child", key)))
         assertEquals(key.pub(), h.p("k")); assertEquals("child", h.p("r")); assertNotNull(h["t"])
         assertEquals("parent", helloOf(form(keyholes = kh("parent", key))).p("r"))
-        for (f in listOf(form(), form(keyholes = kh("child", null)))) helloOf(f).let { assertNull(it["k"]); assertNull(it["r"]) }
+        helloOf(form()).let { assertNull(it["k"]); assertNull(it["r"]) }
     }
 
     @Test fun aParentPhonesAddReachesTheWantingDeviceWithItsPaidResult() = blocking {
@@ -770,7 +786,7 @@ class LocalDirectTest {
         val req = f.makeRequest("google")
         assertNull(req.add)
         val paid = async { req.awaitPaid() }
-        assertEquals(LocalAnswered.Taken, phone(keyholes = kh("parent", parentKey)).answer(readQr(req), "subject-A", { true }) { n, _ -> playReply(n) })
+        assertEquals(LocalAnswered.Taken, phone(keyholes = kh("parent", parentKey)).answer(readQr(req), own("subject-A"), { true }) { n, _ -> playReply(n) })
         assertEquals("monthly", paid.await().productId)
         val add = req.add!!
         assertTrue(Keyholes.verifyAdd(appId, add))
@@ -781,7 +797,7 @@ class LocalDirectTest {
         val childKey = jca(); val parentKey = jca()
         val req = form(keyholes = kh("child", childKey)).makeRequest("google")
         val paid = async { runCatching { req.awaitPaid() } }
-        assertEquals(LocalAnswered.NoPurchase, phone(keyholes = kh("parent", parentKey)).answer(readQr(req), "subject-A", { true }) { _, _ -> PhoneReply("none") })
+        assertEquals(LocalAnswered.NoPurchase, phone(keyholes = kh("parent", parentKey)).answer(readQr(req), own("subject-A"), { true }) { n, needed -> assertTrue(needed); PhoneReply("none", pt = google("subject-A", n)) })
         assertEquals("not_paid", (paid.await().exceptionOrNull() as LoginBillingException).code)
         val add = req.add!!
         assertTrue(Keyholes.verifyAdd(appId, add)); assertEquals(childKey.pub(), add.key); assertEquals(parentKey.pub(), add.signer)
@@ -792,7 +808,7 @@ class LocalDirectTest {
         for (p in listOf(phone(), phone(keyholes = kh("child", jca())), phone(keyholes = kh("parent", null)))) {
             val req = form(keyholes = kh("child", childKey)).makeRequest("google")
             val paid = async { req.awaitPaid() }
-            assertEquals(LocalAnswered.Taken, p.answer(readQr(req), "subject-A", { true }) { n, _ -> playReply(n) })
+            assertEquals(LocalAnswered.Taken, p.answer(readQr(req), own("subject-A"), { true }) { n, _ -> playReply(n) })
             paid.await()
             assertNull(req.add)
         }
@@ -801,7 +817,7 @@ class LocalDirectTest {
     @Test fun aWantingDeviceWithoutKeyholesSendsNoKAndGetsNoAdd() = blocking {
         val req = form().makeRequest("google")
         val paid = async { req.awaitPaid() }
-        assertEquals(LocalAnswered.Taken, phone(keyholes = kh("parent", jca())).answer(readQr(req), "subject-A", { true }) { n, _ -> playReply(n) })
+        assertEquals(LocalAnswered.Taken, phone(keyholes = kh("parent", jca())).answer(readQr(req), own("subject-A"), { true }) { n, _ -> playReply(n) })
         paid.await()
         assertNull(req.add) // no hello k: the phone signed nothing
     }
@@ -822,7 +838,7 @@ class LocalDirectTest {
             val qr = readQr(req)
             val paid = async { req.awaitPaid() }
             keyHolder(qr).use { s ->
-                val r = reply(qr.id, "google", "data" to playOk.p("data"), "sig" to playOk.p("sig"), "pt" to google("subject-A", localNonce("lbp2", qr.id)))
+                val r = reply(qr.id, "google", "data" to playOk.p("data"), "sig" to playOk.p("sig"), "pt" to google("subject-A", Keyholes.addNonce(qr.id, a.signer)!!))
                 s.sendReply(qr, r.dropLast(1) + ",\"add\":${addJson(a)}}")
                 assertTrue(LocalFrames.read(s.getInputStream(), qr.key, qr.id, "taken").contains("true"))
             }
@@ -847,13 +863,15 @@ class LocalDirectTest {
 
     @Test fun aHelloKThatIsNotAPointIsRequestInvalidForASigningPhone() = blocking {
         val parent = phone(keyholes = kh("parent", jca()))
-        // 1.47: 65 bytes with 0x04 that are not on P-256 (x = 1, y = 1) are no point either, as on the apple part.
+        // 1.47: 65 bytes with 0x04 that are not on P-256 (x = 1, y = 1) are no point either, as on the apple part. The QR's hash covers each of these (1.48), so it is the point rule that refuses.
         val offCurve = Binding.b64u(ByteArray(65).also { it[0] = 4; it[32] = 1; it[64] = 1 })
-        for (extra in listOf(",\"k\":\"$offCurve\",\"r\":\"child\"", ",\"k\":\"AAAA\",\"r\":\"child\"", ",\"k\":\"${jca().pub().dropLast(1)}\",\"r\":\"child\"", ",\"k\":\"${jca().pub()}\",\"r\":\"admin\"", ",\"k\":\"${jca().pub()}\"")) {
-            assertEquals(extra, "request_invalid", failure { parent.answer(fakeWanting(sendTaken = true, helloExtra = extra), "subject-A", { true }) { _, _ -> error("not asked") } }.code)
+        for ((k, r) in listOf(offCurve to "child", "AAAA" to "child", jca().pub().dropLast(1) to "child", jca().pub() to "admin")) {
+            val got = AtomicReference<String?>()
+            assertEquals("$k $r", "request_invalid", failure { parent.answer(fakeWanting(sendTaken = true, k = k, r = r, received = got), own("subject-A"), { error("not asked") }) { _, _ -> error("not asked") } }.code)
+            assertNull(got.get())
         }
-        // A phone that would sign nothing does not read k at all.
-        assertEquals(LocalAnswered.NoPurchase, phone().answer(fakeWanting(sendTaken = true, helloExtra = ",\"k\":\"AAAA\""), "subject-A", { true }) { _, _ -> PhoneReply("none") })
+        // A phone that would sign nothing does not read k at all beyond the hash.
+        assertEquals(LocalAnswered.NoPurchase, phone().answer(fakeWanting(sendTaken = true, k = "AAAA", r = "child"), own("subject-A"), { true }) { _, _ -> PhoneReply("none") })
     }
 
     @Test fun anAddKeepsTheReplyInsideTheFrameLimit() {
@@ -861,5 +879,274 @@ class LocalDirectTest {
         val reply = """{"v":1,"id":"${Binding.b64u(randomBytes(16))}","s":"google","data":"${"d".repeat(4000)}","sig":"${"s".repeat(400)}","pt":"${"t".repeat(2000)}","add":${Json.encodeToString(Add.serializer(), a)}}"""
         assertTrue(reply.length < LocalFrames.MAX_FRAME - 28)
         LocalFrames.seal(randomBytes(16), "id", "reply", reply)
+    }
+
+    // ---- 1.48 (11.9): the repairs of the one audit of 0.21.0 ----
+
+    private fun refusalOf(block: () -> Unit): String = try { block(); "none" } catch (e: LoginBillingException) { e.code }
+
+    // K1: a stranger who holds only the QR answers "none" with a self-signed add and no pt: the request ends not_paid and keeps no add.
+    @Test fun aStrangerWithOnlyTheQrAddsNoKeyOnANoneReply() = blocking {
+        val childKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
+        val req = form(keyholes = LocalKeyholes(appId, "child", childKeys)).makeRequest("google")
+        val qr = readQr(req)
+        val paid = async { runCatching { req.awaitPaid() } }
+        keyHolder(qr).use { s ->
+            val a = Keyholes.signAdd(appId, jca(), childKeys.current()!!.pub(), "child", now0.toEpochMilli())
+            s.sendReply(qr, """{"v":1,"id":"${qr.id}","s":"none","add":${Json.encodeToString(Add.serializer(), a)}}""")
+            assertTrue(LocalFrames.read(s.getInputStream(), qr.key, qr.id, "taken").contains("true"))
+        }
+        assertEquals("not_paid", (paid.await().exceptionOrNull() as LoginBillingException).code)
+        assertNull(req.add)
+    }
+
+    // K1: the same reply with a pt of the same account made with the add's nonce: the add is kept (and the result is still not_paid).
+    // Any other pt: no add, no error, no other change.
+    @Test fun aNoneReplysAddIsKeptOnlyBehindAPtOfTheSameAccountWithTheAddNonce() = blocking {
+        val signer = jca()
+        val tries = listOf<Triple<String, ((String) -> String)?, Boolean>>(
+            Triple("the add nonce", { id -> google("subject-A", Keyholes.addNonce(id, signer.pub())!!) }, true),
+            Triple("no pt", null, false),
+            Triple("the plain nonce", { id -> google("subject-A", localNonce("lbp2", id)) }, false),
+            Triple("another signer's add nonce", { id -> google("subject-A", Keyholes.addNonce(id, jca().pub())!!) }, false),
+            Triple("another account", { id -> google("subject-B", Keyholes.addNonce(id, signer.pub())!!) }, false),
+            Triple("another provider's token", { id -> apple("apple-subject", Keyholes.addNonce(id, signer.pub())!!) }, false),
+            Triple("not a token", { _ -> "x.y.z" }, false),
+        )
+        for ((name, pt, kept) in tries) {
+            val childKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
+            val req = form(keyholes = LocalKeyholes(appId, "child", childKeys)).makeRequest("google")
+            val qr = readQr(req)
+            val paid = async { runCatching { req.awaitPaid() } }
+            keyHolder(qr).use { s ->
+                val a = Keyholes.signAdd(appId, signer, childKeys.current()!!.pub(), "child", now0.toEpochMilli())
+                val ptPart = pt?.let { ",\"pt\":\"${it(qr.id)}\"" } ?: ""
+                s.sendReply(qr, """{"v":1,"id":"${qr.id}","s":"none"$ptPart,"add":${Json.encodeToString(Add.serializer(), a)}}""")
+                assertTrue(name, LocalFrames.read(s.getInputStream(), qr.key, qr.id, "taken").contains("true"))
+            }
+            assertEquals(name, "not_paid", (paid.await().exceptionOrNull() as LoginBillingException).code)
+            if (kept) assertEquals(name, childKeys.current()!!.pub(), req.add!!.key) else assertNull(name, req.add)
+        }
+    }
+
+    // K1: a paid reply that carries an add must carry the pt of the add's nonce; the plain nonce is refused.
+    @Test fun aPaidReplyWithAnAddWhosePtHasThePlainNonceIsRefused() = blocking {
+        val signer = jca()
+        for ((name, nonceOf, ok) in listOf(
+            Triple<String, (String) -> String, Boolean>("the add nonce", { id -> Keyholes.addNonce(id, signer.pub())!! }, true),
+            Triple("the plain nonce", { id -> localNonce("lbp2", id) }, false),
+        )) {
+            val childKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
+            val f = form(keyholes = LocalKeyholes(appId, "child", childKeys))
+            val req = f.makeRequest("google")
+            val qr = readQr(req)
+            val paid = async { runCatching { req.awaitPaid() } }
+            keyHolder(qr).use { s ->
+                val a = Keyholes.signAdd(appId, signer, childKeys.current()!!.pub(), "child", now0.toEpochMilli())
+                s.sendReply(qr, reply(qr.id, "google", "data" to playOk.p("data"), "sig" to playOk.p("sig"), "pt" to google("subject-A", nonceOf(qr.id))).dropLast(1) + ",\"add\":${Json.encodeToString(Add.serializer(), a)}}")
+                if (ok) assertTrue(LocalFrames.read(s.getInputStream(), qr.key, qr.id, "taken").contains("true"))
+            }
+            if (ok) { assertEquals("monthly", paid.await().getOrThrow().productId); assertEquals(childKeys.current()!!.pub(), req.add!!.key) }
+            else { assertEquals(name, "other_request", (paid.await().exceptionOrNull() as LoginBillingException).code); assertNull(req.add) }
+        }
+    }
+
+    // K1, the phone: with an add its pt takes the add's nonce and a pt is asked for even on none; with no add it keeps the plain nonce and no pt on none.
+    @Test fun aPhonesPtNonceAndPtOnNoneFollowTheAdd() = blocking {
+        val parentKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
+        val req = form(keyholes = LocalKeyholes(appId, "child", MemoryDeviceKeys().also { it.keyFor("google", "subject-A") })).makeRequest("google")
+        val qr = readQr(req)
+        var seen: Pair<String, Boolean>? = null
+        val paid = async { runCatching { req.awaitPaid() } }
+        phone(keyholes = LocalKeyholes(appId, "parent", parentKeys)).answer(qr, own("subject-A"), { true }) { n, needed -> seen = n to needed; PhoneReply("none", pt = google("subject-A", n)) }
+        assertEquals(Keyholes.addNonce(qr.id, parentKeys.current()!!.pub()) to true, seen)
+        assertEquals("not_paid", (paid.await().exceptionOrNull() as LoginBillingException).code)
+        assertNotNull(req.add)
+        // no add (a phone with no keyholes): the plain nonce, and no pt is asked for on none
+        val req2 = form().makeRequest("google")
+        val paid2 = async { runCatching { req2.awaitPaid() } }
+        phone().answer(readQr(req2), own("subject-A"), { true }) { n, needed -> seen = n to needed; PhoneReply("none") }
+        assertEquals(localNonce("lbp2", readQr(req2).id) to false, seen)
+        paid2.await()
+    }
+
+    // K2: a hello whose k or r is not what h covers is request_invalid, before the confirm and with nothing sent.
+    @Test fun aHelloWhoseKOrRDiffersFromWhatTheQrHashCoversIsRequestInvalidBeforeTheConfirm() = blocking {
+        val parentKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
+        val k1 = jca().pub(); val k2 = jca().pub()
+        for ((name, tries) in mapOf(
+            "k other than hashed" to listOf(k1, "child", k2, "child"),
+            "r other than hashed" to listOf(k1, "child", k1, "parent"),
+            "k and r added to a token-only hash" to listOf(k1, "child", null, null),
+        )) {
+            val got = AtomicReference<String?>(); var confirmed = false
+            val qr = fakeWanting(sendTaken = true, k = tries[0], r = tries[1], hashK = tries[2], hashR = tries[3], received = got)
+            assertEquals(name, "request_invalid", failure { phone(keyholes = LocalKeyholes(appId, "parent", parentKeys)).answer(qr, own("subject-A"), { confirmed = true; true }) { _, _ -> PhoneReply("none") } }.code)
+            assertFalse(name, confirmed)
+            assertNull(name, got.get())
+        }
+    }
+
+    // K2: a hello with only one of k and r is request_invalid, for every phone (also one that would sign nothing).
+    @Test fun aHelloWithOnlyOneOfKAndRIsRequestInvalidForEveryPhone() = blocking {
+        val parentKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
+        for (p in listOf(phone(), phone(keyholes = LocalKeyholes(appId, "parent", parentKeys)))) {
+            for ((k, r) in listOf(jca().pub() to null, null to "child")) {
+                var confirmed = false
+                val qr = fakeWanting(sendTaken = true, k = k, r = r)
+                assertEquals("$k $r", "request_invalid", failure { p.answer(qr, own("subject-A"), { confirmed = true; true }) { _, _ -> PhoneReply("none") } }.code)
+                assertFalse(confirmed)
+            }
+        }
+    }
+
+    // K2: an honest hello (k and r both, hashed with the token) goes through to the end with an add; a child's hello too.
+    @Test fun theHonestExchangeWithKeyholesWorksEndToEndWithAnAdd() = blocking {
+        val parentKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
+        for (role in listOf("child", "parent")) {
+            val childKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
+            val req = form(keyholes = LocalKeyholes(appId, role, childKeys)).makeRequest("google")
+            val qr = readQr(req)
+            val paid = async { req.awaitPaid() }
+            assertEquals(LocalAnswered.Taken, phone(keyholes = LocalKeyholes(appId, "parent", parentKeys)).answer(qr, own("subject-A"), { true }) { n, _ -> playReply(n) })
+            assertEquals("monthly", paid.await().productId)
+            val add = req.add!!
+            assertTrue(Keyholes.verifyAdd(appId, add))
+            assertEquals(childKeys.current()!!.pub(), add.key); assertEquals(role, add.role); assertEquals(parentKeys.current()!!.pub(), add.signer)
+        }
+    }
+
+    // Key binding (11.2): a request made after a sign-in of another account carries the new account's key; the old key left once (with the product's leave).
+    @Test fun aRequestAfterASignInOfAnotherAccountCarriesTheNewAccountsKeyAndTheOldKeyLeftOnce() = blocking {
+        val keys = MemoryDeviceKeys()
+        val left = mutableListOf<String>()
+        val who = arrayOf("subject-A")
+        val f = LocalForm(config(), GoogleTokenSource { n -> google(who[0], n) }, null, MemoryPassStore(), jwks, loopback, TestClock(now0), pollMs = 20, keyholes = LocalKeyholes(appId, "child", keys) { k -> left += k.pub() })
+        f.signInLocal("google")
+        val keyA = keys.current()!!.pub()
+        assertEquals(keys.keptFor("google", "subject-A")!!.pub(), keyA)
+        assertTrue(left.isEmpty())
+        who[0] = "subject-B"
+        val req = f.makeRequest("google") // the request's own token is the other account's: its key is carried
+        val keyB = keys.current()!!.pub()
+        assertNotEquals(keyA, keyB)
+        assertEquals(listOf(keyA), left)
+        assertEquals(keyB, keys.keptFor("google", "subject-B")!!.pub())
+        val qr = readQr(req)
+        Socket("127.0.0.1", qr.port).use { sock ->
+            sock.soTimeout = 5_000
+            sock.getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "open", "{\"v\":1}")); flush() }
+            val hello = Json.parseToJsonElement(LocalFrames.read(sock.getInputStream(), qr.key, qr.id, "hello")).jsonObject
+            assertEquals(keyB, hello.p("k"))
+            assertEquals(Keyholes.helloHash(hello.p("t"), keyB, "child"), qr.hash)
+        }
+        req.close()
+        f.signInLocal("google") // the same account again: no leave, the same key
+        assertEquals(listOf(keyA), left)
+        assertEquals(keyB, keys.current()!!.pub())
+    }
+
+    // Key binding: with no leave given the old key is deleted with no server call, and signing in as the same account makes the first key.
+    @Test fun withNoLeaveTheOldKeyIsDeletedAtASignInOfAnotherAccount() = blocking {
+        val keys = MemoryDeviceKeys()
+        val who = arrayOf("subject-A")
+        val f = LocalForm(config(), GoogleTokenSource { n -> google(who[0], n) }, null, MemoryPassStore(), jwks, loopback, TestClock(now0), pollMs = 20, keyholes = LocalKeyholes(appId, "child", keys))
+        assertNull(keys.current())
+        f.signInLocal("google")
+        val keyA = keys.current()!!.pub()
+        who[0] = "subject-B"
+        f.signInLocal("google")
+        assertNotEquals(keyA, keys.current()!!.pub())
+        assertNotNull(keys.keptFor("google", "subject-B"))
+        assertNull(keys.keptFor("google", "subject-A"))
+    }
+
+    // Key binding: the phone signs only with the kept key of its own kept sign-in's account, and never makes a key while answering.
+    @Test fun aPhoneWhoseKeptKeyBelongsToAnotherAccountSignsNoAdd() = blocking {
+        for ((name, keys) in mapOf("another account's key" to MemoryDeviceKeys().also { it.keyFor("google", "subject-X") }, "no key" to MemoryDeviceKeys())) {
+            val req = form(keyholes = LocalKeyholes(appId, "child", MemoryDeviceKeys().also { it.keyFor("google", "subject-A") })).makeRequest("google")
+            val paid = async { req.awaitPaid() }
+            val before = keys.current()?.pub()
+            var needed: Boolean? = null
+            assertEquals(LocalAnswered.Taken, phone(keyholes = LocalKeyholes(appId, "parent", keys)).answer(readQr(req), own("subject-A"), { true }) { n, w -> needed = w; playReply(n) })
+            paid.await()
+            assertNull(name, req.add)
+            assertEquals(name, false, needed)
+            assertEquals(name, before, keys.current()?.pub()) // nothing made, nothing changed
+        }
+    }
+
+    // Re-check after the confirm (phone): signed out inside the confirm is signin_required, another account other_account; nothing is sent.
+    @Test fun aSignOutOrAnotherAccountInsideTheConfirmEndsTheAnswerAndSendsNothing() = blocking {
+        val who = arrayOf("subject-A")
+        val phoneForm = LocalForm(config(), GoogleTokenSource { n -> google(who[0], n) }, null, MemoryPassStore(), jwks, loopback, TestClock(now0), pollMs = 20,
+            connector = LocalConnector(connectTimeoutMs = 2_000, readTimeoutMs = 5_000))
+        phoneForm.signInLocal("google")
+        for ((name, change, code) in listOf(
+            Triple("sign out", { phoneForm.signOutLocal() }, "signin_required"),
+            Triple("another account", { who[0] = "subject-B"; runBlocking { phoneForm.signInLocal("google") } }, "other_account"),
+        )) {
+            who[0] = "subject-A"; phoneForm.signInLocal("google")
+            val got = AtomicReference<String?>()
+            val qr = fakeWanting(sendTaken = true, received = got)
+            assertEquals(name, code, failure { phoneForm.answer(qr, { change(); true }) { _, _ -> PhoneReply("none") } }.code)
+            assertNull(name, got.get())
+        }
+    }
+
+    // 11.9: an empty subject is refused (every part).
+    @Test fun anEmptySubjectIsRequestInvalid() {
+        assertEquals("request_invalid", refusalOf { verifyIdentityToken(google("", "n"), "google", jwks.keys("google"), listOf(aud), "n", now0) })
+        assertEquals("s", verifyIdentityToken(google("s", "n"), "google", jwks.keys("google"), listOf(aud), "n", now0).sub)
+    }
+
+    // 11.9: the device's own Apple web token is checked against the Services ID alone, not the other configured audiences.
+    @Test fun theDevicesOwnAppleWebTokenIsCheckedAgainstTheServicesIdAlone() = blocking {
+        val services = "dev.example.app.web"
+        val cfg = LocalConfig(listOf(aud, "dev.example.app", services), appleWeb = AppleWeb(services, "https://login-billing.example/apple-return"))
+        fun appleForm(audience: String) = LocalForm(cfg, GoogleTokenSource { n -> google("subject-A", n) }, AppleTokenSource { n -> jwt("https://appleid.apple.com", "apple-subject", n, now0, audience) }, MemoryPassStore(), jwks, loopback, TestClock(now0), pollMs = 20)
+        assertEquals("request_invalid", failure { appleForm("dev.example.app").signInLocal("apple") }.code)
+        assertEquals("request_invalid", failure { appleForm("dev.example.app").makeRequest("apple") }.code)
+        assertEquals("request_invalid", failure { appleForm(aud).makeRequest("apple") }.code)
+        appleForm(services).signInLocal("apple")
+        appleForm(services).makeRequest("apple").close()
+    }
+
+    // 1.48: when the key store fails at the switch, the local form leaves no key: the hello has no k and r (h over t alone), the sign-in and the paid check go on.
+    @Test fun aFailingKeyStoreLeavesNoKeyAndThePaidCheckGoesOn() = blocking {
+        class BrokenKeys : DeviceKeys {
+            override fun current(): DeviceKey? = throw LoginBillingException("key_store_unavailable")
+            override fun keptFor(provider: String, subject: String): DeviceKey? = throw LoginBillingException("key_store_unavailable")
+            override fun keyFor(provider: String, subject: String): DeviceKey = throw LoginBillingException("key_store_unavailable")
+            override suspend fun switchTo(provider: String, subject: String, leave: suspend (DeviceKey) -> Unit): DeviceKey = throw LoginBillingException("key_store_unavailable")
+            override fun deleteKey() {}
+        }
+        val f = form(keyholes = LocalKeyholes(appId, "child", BrokenKeys()))
+        f.signInLocal("google") // still succeeds
+        val req = f.makeRequest("google")
+        val qr = readQr(req)
+        val paid = async { req.awaitPaid() }
+        Socket("127.0.0.1", qr.port).use { sock ->
+            sock.soTimeout = 5_000
+            sock.getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "open", "{\"v\":1}")); flush() }
+            val hello = Json.parseToJsonElement(LocalFrames.read(sock.getInputStream(), qr.key, qr.id, "hello")).jsonObject
+            assertNull(hello["k"]); assertNull(hello["r"])
+            assertEquals(Keyholes.helloHash(hello.p("t"), null, null), qr.hash)
+        }
+        assertEquals(LocalAnswered.Taken, phone().answer(qr, own("subject-A"), { true }) { n, _ -> playReply(n) })
+        assertEquals("monthly", paid.await().productId)
+        assertNull(req.add)
+    }
+
+    // 1.48: a leave that fails never holds the switch back: the old key is deleted and the new one made.
+    @Test fun aFailingLeaveDoesNotHoldTheSwitchBack() = blocking {
+        val keys = MemoryDeviceKeys()
+        val who = arrayOf("subject-A")
+        val f = LocalForm(config(), GoogleTokenSource { n -> google(who[0], n) }, null, MemoryPassStore(), jwks, loopback, TestClock(now0), pollMs = 20, keyholes = LocalKeyholes(appId, "child", keys) { throw LoginBillingException("unreachable") })
+        f.signInLocal("google")
+        val keyA = keys.current()!!.pub()
+        who[0] = "subject-B"
+        f.signInLocal("google")
+        assertNotEquals(keyA, keys.keptFor("google", "subject-B")!!.pub())
     }
 }

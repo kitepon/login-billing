@@ -18,12 +18,14 @@ import kotlinx.serialization.json.put
 
 /**
  * The keyholes of contract 1.47 (docs/keyholes.md) for a .NET Android app: translation only, as [DotnetLoginBilling]; every rule stays in [KeyholeClient].
- * [baseUrl] is the product's keys prefix (the routes are <baseUrl>/keys/...). The key lives in the Android Keystore under the [storageName] instance (1.24).
+ * [baseUrl] is the product's keys prefix (the routes are <baseUrl>/keys/...). The key lives in the Android Keystore under the [storageName] instance (1.24); [DotnetLocalForm] under the same name uses the same store and, when another account signs in, this client's leave (1.48).
  * Keys, signatures and nonces never come out, except the public key and the header value for the product's own HTTP stack.
  */
 class DotnetKeyholes(context: Context, baseUrl: String, appId: String, storageName: String?) {
-    private val keys = AndroidDeviceKeys(context.applicationContext, storageName ?: DEFAULT_STORAGE)
+    private val name = storageName ?: DEFAULT_STORAGE
+    private val keys = KeyRegistry.process.keysFor(name) { AndroidDeviceKeys(context.applicationContext, name) } // 1.48: shared with DotnetLocalForm under this name (one lock)
     private val client = KeyholeClient(Keyholes.origin(baseUrl) ?: throw LoginBillingException("bad_request"), appId, keys, WireClient(baseUrl))
+        .also { c -> KeyRegistry.process.registerLeave(name) { c.leave() } } // 1.48: the local form's key binding leaves through this client
     private val bridge = Bridge(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
     private val json = Json { ignoreUnknownKeys = true }
 

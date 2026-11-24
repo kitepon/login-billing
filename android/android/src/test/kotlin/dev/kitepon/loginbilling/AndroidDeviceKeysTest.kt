@@ -55,6 +55,27 @@ class AndroidDeviceKeysTest {
         assertEquals(1, left)
     }
 
+    // 1.48: the phone signs with the kept key of its own account only; a key with no account record is no account's key.
+    @Test fun keptForAnswersOnlyTheKeyOfThatAccount() {
+        val k = keys()
+        assertNull(k.keptFor("google", "sub-1"))
+        val pub = k.keyFor("google", "sub-1").pub()
+        assertEquals(pub, keys().keptFor("google", "sub-1")!!.pub())
+        assertNull(k.keptFor("google", "sub-2"))
+        File(base, "login_billing/keyhole_account").delete()
+        assertNull(k.keptFor("google", "sub-1"))
+        assertEquals(pub, k.current()!!.pub())
+    }
+
+    // 1.48: every signature of the Keystore-backed path goes through the one r||s conversion, which makes s low.
+    @Test fun aKeysSignaturesAreLowS() {
+        val key = keys().keyFor("google", "sub-1")
+        repeat(100) {
+            val s = java.math.BigInteger(1, Keyholes.unb64u(key.sign("t$it"))!!.copyOfRange(32, 64))
+            assertTrue(s <= java.math.BigInteger("7FFFFFFF800000007FFFFFFFFFFFFFFFDE737D56D38BCF4279DCE5617E3192A8", 16))
+        }
+    }
+
     @Test fun deleteKeyRemovesTheKeyAndTheAccountRecord() {
         val k = keys()
         k.keyFor("google", "sub-1")
