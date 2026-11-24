@@ -281,9 +281,30 @@ extension LF {
             var reply = LF.reply(q, jws: LF.jws(proof), pt: addNonceToken(q, add, sub: sub))
             reply.add = add
             try await c.send(LocalSeal.seal(JSONEncoder().encode(reply), key: q.key, id: q.id, direction: "reply"))
+            // 1.57: with the add taken the wanting device still sends taken (the reply was used); with no add (another account's pt) it sends nothing and closes
+            let frame = try? await c.readFrame()
             #expect(await LF.code { _ = try await waiting.value } == (exposed ? code : "other_account"))
             #expect((request.add == add) == exposed)
+            if exposed {
+                let plain = try LocalSeal.open(body: try #require(frame), key: q.key, id: q.id, direction: "taken")
+                #expect(try JSONDecoder().decode(LocalTaken.self, from: plain).taken == true)
+            } else {
+                #expect(frame == nil)
+            }
         }
+    }
+
+    // 1.57: a refused proof after the add was taken: the phone is told taken and reports sent; the wanting device ends with the proof's own code and keeps the add.
+    @Test func aPhoneWhoseProofTheWantingDeviceRefusesStillReportsSentWhenTheAddWasTaken() async throws {
+        let (wantingKH, wantingPub) = try await LF.keyholes(.child), (phoneKH, _) = try await LF.keyholes(.parent)
+        let rules = AppleRules(bundleIds: LocalVectors.appleRules(sandbox: false).bundleIds, products: ["another-product"], roots: LocalVectors.appleRules(sandbox: false).roots)
+        let wanting = LF.device(keyholes: wantingKH, apple: rules), phone = LF.device(purchases: LF.purchase(), keyholes: phoneKH)
+        try await phone.signInLocal("google")
+        let request = try await wanting.makeRequest(provider: "google")
+        let waiting = Task { try await request.awaitPaid() }
+        #expect(try await phone.answer(qr: request.qr, confirm: { true }) == .sent)
+        #expect(await LF.code { _ = try await waiting.value } == "product_unknown")
+        #expect(request.add?.key == wantingPub)
     }
 
     @Test func aNoneReplyWithAnAddMakesThePhoneShowItsSheetAndOneWithoutDoesNot() async throws {

@@ -34,10 +34,12 @@ public struct LocalKeyholes: Sendable {
     public let keys: DeviceKeys
     /// 1.48: the product's KeyholeClient leave, run when a sign-in of another account replaces the key; nil: the key is deleted with no server call.
     public let leave: (@Sendable () async throws -> Void)?
+    /// 1.57: the product's KeyholeClient admit, run by a phone that admits a browser (answerBrowser); nil: admit_missing.
+    public let admit: (@Sendable (Add) async throws -> Void)?
     /// bad_request when appId is not 1 to 128 UTF-16 code units without a newline, as KeyholeClient.
-    public init(appId: String, keys: DeviceKeys, leave: (@Sendable () async throws -> Void)? = nil) throws {
+    public init(appId: String, keys: DeviceKeys, leave: (@Sendable () async throws -> Void)? = nil, admit: (@Sendable (Add) async throws -> Void)? = nil) throws {
         try Keyholes.validate(appId: appId)
-        self.appId = appId; self.keys = keys; self.leave = leave
+        self.appId = appId; self.keys = keys; self.leave = leave; self.admit = admit
     }
 
     /// 1.48: this device's key for the account just signed in to (made, kept or replaced). A key store that fails leaves no key: nothing signs under another account's key, and the hello carries none.
@@ -147,7 +149,13 @@ public final class LocalRequest: @unchecked Sendable {
     public func awaitPaid() async throws -> LocalPaid? {
         let (reply, channel) = try await server.firstReply()
         defer { channel.cancel() }
-        let paid = try await form.acceptChecked(reply) { add in self.lock.withLock { self.kept = add } }
+        let paid: LocalPaid?
+        do { paid = try await form.acceptChecked(reply) { add in self.lock.withLock { self.kept = add } } }
+        catch {
+            // 1.57: the add was taken and the proof refused: the reply was used and this device is admitted, so the phone is told too; the proof's own code is still thrown.
+            if add != nil { try? await channel.send(LocalSeal.seal(JSONEncoder().encode(LocalTaken()), key: key, id: id, direction: "taken")) }
+            throw error
+        }
         try await channel.send(LocalSeal.seal(JSONEncoder().encode(LocalTaken()), key: key, id: id, direction: "taken"))
         return paid
     }
@@ -370,6 +378,7 @@ public actor LocalForm {
     /// 1.54: `answer` whose confirm is told the role the wanting device asks for as its hello says it: `.parent` (a hand-over of the parent role) or `.child` (a child's add);
     /// nil when the hello carried none. The product's confirm screen can then tell a hand-over from an ordinary add. Nothing else differs.
     public func answer(qr: String, confirm: @Sendable (KeyholeRole?) async -> Bool) async throws -> LocalAnswer {
+        if BrowserQR.accepts(qr) { return try await answerBrowser(qr: qr, confirm: { await confirm(.child) }) } // 1.57: a browser's QR; its role is always child
         let q = try LocalQR.parse(qr, allow: seams.allow)
         let channel = try await connect(q)
         defer { channel.cancel() }
@@ -426,6 +435,28 @@ public actor LocalForm {
         guard let plain = try? LocalSeal.open(body: try await channel.readFrame(), key: q.key, id: q.id, direction: "taken"),
               (try? JSONDecoder().decode(LocalTaken.self, from: plain))?.taken == true else { throw LoginBillingError(code: "device_refused") }
         return own == nil ? .noPurchase : .sent
+    }
+
+    /// 1.57: admits a browser as a child through the product's server. Checks the QR's token as a wanting device's own (provider's keys, issuer, audience, expiry, nonce bound to the browser's key and id)
+    /// and that its account is this phone's kept sign-in, asks `confirm`, signs the add for the browser's key with this phone's key of the account, and POSTs it with the keyholes' admit.
+    /// The phone keeps nothing. .sent: admitted; .declined: confirm said no, nothing was sent. admit_missing without an admit, no_key without a key of this account.
+    public func answerBrowser(qr: String, confirm: @Sendable () async -> Bool) async throws -> LocalAnswer {
+        let b = try BrowserQR.parse(qr)
+        guard let kh = keyholes, let admit = kh.admit else { throw LoginBillingError(code: "admit_missing") }
+        let sub = try await verify(b.token, provider: b.provider, nonce: b.nonce).sub
+        // 1.44 F7: no sheet opens here; no sign-in is signin_required, another provider's or subject's is other_account.
+        guard let me = signedIn else { throw LoginBillingError(code: "signin_required") }
+        guard me.provider == b.provider, me.subject == sub else { throw LoginBillingError(code: "other_account") }
+        guard (try? kh.keys.privateKey(provider: b.provider, subject: sub)) != nil else { throw LoginBillingError(code: "no_key") }
+
+        guard await confirm() else { return .declined }
+
+        // As answer: the sign-in and the key are read again after the confirm.
+        guard let still = signedIn else { throw LoginBillingError(code: "signin_required") }
+        guard still.provider == b.provider, still.subject == sub else { throw LoginBillingError(code: "other_account") }
+        guard let key = try? kh.keys.privateKey(provider: b.provider, subject: sub) else { throw LoginBillingError(code: "no_key") }
+        try await admit(try Keyholes.signAdd(appId: kh.appId, key: b.key, role: .child, issued: Int64(seams.now().timeIntervalSince1970 * 1000), signer: key))
+        return .sent
     }
 
     private func connect(_ q: LocalQR) async throws -> LocalChannel {
