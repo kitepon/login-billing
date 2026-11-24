@@ -102,6 +102,16 @@ For a product whose users keep no account anywhere: the device that wants in (Wi
 - Your duties: declare local network access (Apple NSLocalNetworkUsageDescription; Android ACCESS_LOCAL_NETWORK and call `registerLocalNetwork` in onCreate); tell people both devices must be on the same Wi-Fi, marked as a private network on Windows.
 - Development release until the one audit; not proven until real devices run it (see the release notes).
 
+## Setting up a product (version 1; from Approval Box's switch, 2026-11-24)
+- **Testing paid features:** a purchase inside a TestFlight build is an Apple sandbox purchase and costs nothing. A tester subscribes once in the test build, and the device's own paid check passes. `freeAccounts` is for the public store version only; a test build does not need it.
+- **Google sign-in on a desktop (.NET or JVM):**
+  - Make a Desktop-type OAuth client in the same Google Cloud project as the product's other clients.
+  - Ship its secret as app configuration: kept in the vault, never in git.
+  - List that client id in the audiences of the phone that answers the QR.
+  - The JVM flow (`googleDesktopTokens`) first ran for real on Approval Box's Linux app on 2026-11-24.
+- **Google sign-in on Android:** the client of a debug build carries the SHA-1 of the machine that builds it. Google lets one package and SHA-1 pair live in only one Cloud project, so an old test project that holds the pair blocks a new one.
+- **Apple sign-in on a device that is not Apple's:** register https://login-billing.kitepon.dev/apple-return and its domain on the product's own Services ID. The page is the library's; a product does not host it.
+
 ## Keyholes: a product that has a server (contract 1.47 and 1.48; docs/keyholes.md)
 The server knows a device by the device's own key, never by a sign-in or a payment. What a product does:
 - Server: `createKeyholes({ appId, origin, store, onEvent })` from `@kitepon/login-billing/server`; mount `handle` for `keys/start`, `keys/accept`, `keys/others`, `keys/leave` (pass the full path as received: the prefix is signed); call `verify(request)` on every own route in place of the pass; give a `KeyholeStore` whose `write` is atomic and whose calls are serialized (`MemoryKeyholeStore` is for tests only: it does not serialize concurrent requests); act on the events (added, removed, joined, emptied), e.g. close a connection a removed key still holds. `joined` moves every key of one entry into another at once (no per-key event); read the role from `verify` at every check, since a role can change inside an entry with no event.
