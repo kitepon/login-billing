@@ -280,7 +280,7 @@ class LocalListener private constructor(
 
     @Synchronized override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        outcome.completeExceptionally(LoginBillingException("request_gone"))
+        if (!settled) outcome.completeExceptionally(LoginBillingException("request_gone")) // a written reply stands, as on desktop (1.44 F2)
         sockets.forEach { try { it.close() } catch (_: IOException) {} }
         connections.forEach { try { it.close() } catch (_: IOException) {} }
         pool.shutdownNow()
