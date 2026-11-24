@@ -145,13 +145,12 @@ class LocalForm(
     /** This device's own token of [provider] for [nonce]: Google's, or (1.46) Apple's by web sign-in where [appleTokens] is given (Apple is native on Apple's devices). */
     private suspend fun ownToken(provider: String, nonce: String): String = when (provider) {
         "google" -> (tokens ?: throw LoginBillingException("signin_failed")).token(nonce)
-        "apple" -> (appleTokens ?: throw LoginBillingException("provider_unsupported")).token(nonce)
+        "apple" -> (appleTokens?.takeIf { config.appleWeb != null } ?: throw LoginBillingException("provider_unsupported")).token(nonce) // 1.46/1.48: Apple's web sign-in needs the Services ID
         else -> throw LoginBillingException("provider_unsupported")
     }
 
     // 1.48: this device's own Apple web token is for the Services ID alone, not for the other configured audiences (they are for the phones' tokens).
-    // shortcut: a LocalForm built with its own AppleTokenSource and no appleWeb names no Services ID, so it keeps all audiences; give appleWeb to get the stricter check.
-    private fun ownAudiences(provider: String): List<String> = if (provider == "apple") config.appleWeb?.let { listOf(it.servicesId) } ?: config.audiences else config.audiences
+    private fun ownAudiences(provider: String): List<String> = if (provider == "apple") listOf(config.appleWeb?.servicesId ?: throw LoginBillingException("provider_unsupported")) else config.audiences
 
     /**
      * 1.48 (11.2): the device's key for the account of a sign-in this device made itself; another account's key leaves first (the product's leave, or none: deleted with no server call).
@@ -196,7 +195,7 @@ class LocalForm(
      */
     suspend fun makeRequest(provider: String): LocalRequest {
         if (provider != "google" && provider != "apple") throw LoginBillingException("bad_request")
-        if (provider == "apple" && appleTokens == null) throw LoginBillingException("provider_unsupported")
+        if (provider == "apple" && (appleTokens == null || config.appleWeb == null)) throw LoginBillingException("provider_unsupported")
         val id = Binding.b64u(randomBytes(16))
         val key = randomBytes(16)
         val listener = LocalListener.open(id, key, addresses, clock, lifetime, pollMs, openMs) // bound before any sheet: no private address fails before it

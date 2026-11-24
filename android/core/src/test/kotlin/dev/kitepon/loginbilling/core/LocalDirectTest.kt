@@ -83,6 +83,7 @@ class LocalDirectTest {
         play = PlayRules(playCfg["packageName"]!!.jsonPrimitive.content, strings(playCfg, "products"), playCfg["publicKey"]!!.jsonPrimitive.content),
         googleDays = days,
         freeAccounts = free,
+        appleWeb = AppleWeb("dev.example.app", "https://login-billing.example/apple-return"),
     )
 
     private fun form(clock: Clock = TestClock(now0), addresses: AddressSource = loopback, store: PassStore = MemoryPassStore(), subject: String = "subject-A", days: Long = 31, openMs: Int = 5_000, free: List<String> = emptyList(), appleSubject: String = "apple-subject", keyholes: LocalKeyholes? = null) =
