@@ -155,3 +155,8 @@ interface LocalLog {
 interface LocalConfirm {
     fun confirm(answer: ConfirmAnswer)
 }
+
+/** 1.53: the library's own reading of a scanned text (core isLibraryQR), for a .NET Android in-app reader. */
+object DotnetQr {
+    @JvmStatic fun isLibraryQR(text: String): Boolean = dev.kitepon.loginbilling.core.isLibraryQR(text)
+}

@@ -11,6 +11,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -106,6 +107,13 @@ class LocalVectorsTest {
     }
 
     @Test fun qrCodes() {
+        // 1.53: isLibraryQR is true for exactly the cases the parse takes (link and bare text), and for a handoff QR; false for a foreign text
+        for (c in cases["qr"]!!.jsonObject["cases"]!!.jsonArray.map { it.jsonObject }) {
+            val ok = c["expect"]!!.jsonObject["ok"] != null
+            assertEquals(c["name"]!!.jsonPrimitive.content, ok, isLibraryQR(c["qr"]!!.jsonPrimitive.content))
+        }
+        assertTrue(isLibraryQR("lbq1:AAAAAAAAAAAAAAAAAAAAAA")); assertTrue(isLibraryQR("lbq2:AAAAAAAAAAAAAAAAAAAAAA.0123456789ABCDEF"))
+        assertFalse(isLibraryQR("https://example.com/")); assertFalse(isLibraryQR("WIFI:S:home;;"))
         val q = cases["qr"]!!.jsonObject
         check(q, { c ->
             val r = parseQr(c["qr"]!!.jsonPrimitive.content)

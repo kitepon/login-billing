@@ -4,10 +4,8 @@ import android.content.Context
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
-import dev.kitepon.loginbilling.core.Handoff
 import dev.kitepon.loginbilling.core.LoginBillingException
-import dev.kitepon.loginbilling.core.JOIN_PREFIX
-import dev.kitepon.loginbilling.core.parseQr
+import dev.kitepon.loginbilling.core.isLibraryQR
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -22,8 +20,7 @@ object QrScanner {
     }
 
     /** A handoff QR, or a local-form QR that [parseQr] accepts. */
-    internal fun accepts(raw: String): Boolean =
-        Handoff.isQr(raw) || ((raw.startsWith("lbq4:") || raw.startsWith(JOIN_PREFIX)) && runCatching { parseQr(raw) }.isSuccess)
+    internal fun accepts(raw: String): Boolean = isLibraryQR(raw) // 1.53: one rule for the scanner and for a product's own reader
 
     private suspend fun scanOnce(context: Context): String? = suspendCancellableCoroutine { cont ->
         val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()

@@ -191,6 +191,20 @@ public sealed class DesktopLocal
         request.Dispose();
     }
 
+    private static readonly System.Text.RegularExpressions.Regex HandoffQr = new("lbq1:[A-Za-z0-9_-]{22}(?![A-Za-z0-9_-])");
+    private static readonly System.Text.RegularExpressions.Regex CheckedHandoffQr = new("^lbq2:[A-Za-z0-9_-]{22}\\.[0-9A-HJKMNP-TV-Z]{16}\\z");
+
+    /// <summary>
+    /// 1.53 (11.12): true for exactly what the library's scanners accept: the join link, the bare lbq4 text (as the phone's parse takes them), and the older form's handoff QR
+    /// (lbq1: anywhere in the text, or a checked lbq2: as the whole text) while it lasts. A product's own reader hands every scanned text here first; it never matches the library's forms itself.
+    /// </summary>
+    public static bool IsLibraryQR(string text)
+    {
+        if (CheckedHandoffQr.IsMatch(text.Trim()) || (!text.Contains("lbq2:", StringComparison.Ordinal) && HandoffQr.IsMatch(text))) return true;
+        if (!text.StartsWith("lbq4:", StringComparison.Ordinal) && !text.StartsWith(LocalWire.JoinPrefix, StringComparison.Ordinal)) return false;
+        try { _ = LocalWire.ParseQr(text); return true; } catch (LoginBillingException) { return false; }
+    }
+
     private void NeedApple()
     {
         if (config.AppleServicesId is null) throw new NotSupportedException("Apple sign-in is not configured: give LocalConfig.AppleServicesId and AppleReturnUrl.");
