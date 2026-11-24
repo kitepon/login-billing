@@ -1,8 +1,8 @@
-# State diagram (library 0.20.4)
+# State diagram (library 0.20.5)
 
 The states and transitions of the library, read from the code of every part (t10p, 2026-11-24). Function structure: docs/function-diagram.md; data written: docs/data-flow.md; local-form rules: docs/local-form.md.
 
-Every guard names what it protects and the transition by which the system leaves it on its own (common rule guards.self-exit). Rows marked **OPEN** are differences or gaps found while drawing this diagram; they went to Mint as findings and stay here until ruled and repaired.
+Every guard names what it protects and the transition by which the system leaves it on its own (common rule guards.self-exit). Rows marked **OPEN** are gaps found while drawing this diagram and not repaired (section 8). F1, F2 and F4 to F8 were ruled in contract 1.44 and repaired in 0.20.5; the rows say the rule now held, marked 1.44.
 
 Part names: JVM = JVM core (`android/core`, also used by android and .NET Android); Swift = apple; C# = desktop (`desktop/`).
 
@@ -25,22 +25,24 @@ Part names: JVM = JVM core (`android/core`, also used by android and .NET Androi
 | (none) | `makeRequest(p)`, p not google or apple | `bad_request` (C#: ArgumentException) | (none) |
 | (none) | no private address | `unreachable_same_wifi` | (none) |
 | MAKING | the sheet or its token check fails | the listener closed, the error passed up | (none) |
-| MAKING | the sheet done | registered; JVM ends any earlier open request (`request_gone`) | LISTENING |
+| MAKING | a sign-out, or a sign-in of another account, during the sheet (1.44 F6) | the listener closed, `request_gone`, nothing registered | (none) |
+| MAKING | the sheet done | registered, the 10 minutes start; JVM ends any earlier open request (`request_gone`) | LISTENING |
+| LISTENING | the last listening socket fails (1.44 F1) | `request_expired` | EXPIRED |
 | LISTENING | the first reply naming this request id | claimed | CHECKING |
 | LISTENING | 10 minutes | `request_expired` | EXPIRED |
 | LISTENING | `close()` / `Dispose` | JVM and Swift `request_gone`; C# ObjectDisposedException | CLOSED |
 | LISTENING, CHECKING | `signOutLocal`, or `signInLocal` of another account or with nothing kept (serialized; JVM and Swift raise an epoch, C# settles the request) | nothing written | ENDED |
 | CHECKING | reply `s: "none"` | `taken`; JVM and C# `awaitPaid` throws `not_paid`, Swift answers nil | NOT_PAID |
 | CHECKING | a check fails (token, proof, `other_account`, `product_unknown`, `ended`, …) | no `taken` | REFUSED |
-| CHECKING | every check passes and the epoch is unchanged | sign-in and paid record written, then `taken` | TAKEN |
+| CHECKING | the 10 minutes end, a close or a sign-out, before the write step (1.44 F2) | nothing written | EXPIRED / CLOSED / ENDED |
+| CHECKING | every check passes and the request is still open, checked in the same step as the write | sign-in and paid record written, then `taken` | TAKEN |
 
-Part differences (all within docs/local-form.md unless marked OPEN):
-- Bind and sheet order: JVM binds before the sheet (so no address fails before any sheet) and counts the 10 minutes from the bind; Swift and C# check the addresses first, bind after the sheet and count from then. **OPEN F6**: the parts disagree on when the 10 minutes start; a sheet longer than 10 minutes leaves a JVM request expired on arrival.
+Rules every part holds (1.44), and the differences left within docs/local-form.md:
+- 1.44 F6: the 10 minutes start when listening starts, after any sign-in sheet (JVM binds before the sheet, so no address still fails before any sheet, but counts from serve; Swift and C# bind after it). A sign-out, or a sign-in of another account, while the sheet is open ends the request with `request_gone` and nothing is registered (JVM and Swift by the epoch, C# by its generation counter).
+- 1.44 F1: when the last listening socket fails, the request ends at once with `request_expired` (JVM counts its live accept loops; Swift's lifetime task and C#'s loop continue on their own), so `awaitPaid` always ends without the product's `close()`.
+- 1.44 F2: a reply is written as paid only while the request is open, the check and the write in one step: JVM `LocalListener.settle` under the listener's monitor (its expiry and close take the same monitor and do nothing once settled); Swift the server's recorded end checked in the write step; C# `TryClaim` before the write. An accept that finishes after the 10 minutes, or after a close or a sign-out, writes nothing.
 - Open requests: JVM keeps one (a new one ends the old); Swift and C# keep several. Swift's accept of another account ends the others; C# does not (moot with one).
-- A sign-out while the sheet is open: Swift refuses with `request_gone`; JVM and C# register the request anyway (it is ended by nothing, since the sign-out came first). **OPEN F6**.
 - `taken` against the write: JVM writes then sends `taken` (a send failure ignored); C# completes then sends `taken` with 5 s (ignored); Swift writes then sends `taken` inside `awaitPaid`, and a failed send throws `connection_closed` after the record was written.
-- **OPEN F1 (JVM)**: the listener's 10-minute check runs only at the top of each address's accept loop, and a non-timeout IOException from `accept()` ends that loop without a failure. If every loop ends so, LISTENING has no exit of its own: `awaitPaid` waits until the product calls `close()`.
-- **OPEN F2 (JVM)**: the expiry is checked before the claim only. If the 10 minutes end while CHECKING, `fail(request_expired)` closes the connections and `awaitPaid` answers `request_expired`, while accept still writes the paid record (the epoch did not change) and the phone gets no `taken` (`device_refused`). C# (`IsSettled`) and Swift (claim closes first) do not write.
 
 ## 2. Local form: one connection on the wanting device
 
@@ -55,7 +57,7 @@ Part differences (all within docs/local-form.md unless marked OPEN):
 | HELLO_SENT | a reply of this id, but another connection claimed first or the request expired | dropped | DROPPED |
 | HELLO_SENT | the first reply of this id | claimed (Swift and C# shut the other connections) | request CHECKING |
 
-An error accepting one connection ends that connection only (1.38 L2): C# pauses 50 ms and goes on; **OPEN F1** for JVM (above). A phone that declines `confirm` sends nothing and closes; the request stays LISTENING. **OPEN F5**: JVM does not check `v` on open or reply, and claims a reply of this id that has no `s` (then refuses it `request_invalid`, which ends the request); Swift and C# drop such a reply and wait on.
+An error accepting one connection ends that connection only (1.38 L2): C# pauses 50 ms and goes on; JVM ends that socket's loop, and the last one ending ends the request (1.44 F1). A phone that declines `confirm` sends nothing and closes; the request stays LISTENING. 1.44 F5: every part drops an open whose `v` is not 1 and a reply with a wrong or missing `v` or a missing `s`, before any claim, and waits on.
 
 ## 3. Local form: what the wanting device keeps
 
@@ -65,7 +67,7 @@ An error accepting one connection ends that connection only (1.38 L2): C# pauses
 | SIGNED_IN | { provider, subject } | `local.signin` |
 | PAID(until) | the same record + the accepted reply (+ iat) | `local.signin` + `local.paid` |
 | PAID_ENDED | the record stays; paidUntil answers none | the same |
-| UNREADABLE | JVM: read as NOTHING; C#: `Kept()` throws `pass_store_unavailable` (**OPEN F4**) | read as NOTHING |
+| UNREADABLE | read as NOTHING; paidUntil none, never fails (1.44 F4; a desktop part with no store configured fails at construction) | read as NOTHING |
 
 | Operation | Transition |
 |---|---|
@@ -78,9 +80,9 @@ Serialization: JVM one `synchronized(lock)` plus `epoch`; Swift the actor plus `
 
 ## 4. Local form: the phone's `answer(qr, confirm)`
 
-PARSE (`qr_invalid`; android without a token hash in the QR: `apple_not_offered`; android permission: `local_network_denied`) -> CONNECT (each address in turn; JVM 3 s, Swift 4 s; none: `unreachable_same_wifi`; refused by the platform: `local_network_denied`) -> OPEN_SENT -> HELLO (JVM 60 s, Swift 10 s) -> CHECK (hash, token, provider and subject the phone's own: `other_account`; not signed in: JVM `signin_required`, Swift opens its own sign-in sheet) -> CONFIRM (false: DECLINED, nothing sent) -> REPLY (the store's proof or `none`; `pt` or `at`) -> WAIT_TAKEN (JVM 60 s, Swift 20 s; anything else: `device_refused`) -> TAKEN or NO_PURCHASE.
+PARSE (`qr_invalid`; android without a token hash in the QR: `apple_not_offered`; android permission: `local_network_denied`) -> CONNECT (each address in turn; JVM 3 s, Swift 4 s; none: `unreachable_same_wifi`; refused by the platform: `local_network_denied`) -> OPEN_SENT -> HELLO (JVM 60 s, Swift 10 s; the peer gone after the connect, here or at REPLY: `connection_closed`, 1.44 F7) -> CHECK (hash, token, provider and subject the phone's own: `other_account`; a hash mismatch or a missing `t` with a hash: `request_invalid`; not signed in: `signin_required`, no sheet; 1.44 F7) -> CONFIRM (false: DECLINED, nothing sent) -> REPLY (the store's proof or `none`; `pt` or `at`) -> WAIT_TAKEN (JVM 60 s, Swift 20 s; anything else: `device_refused`) -> TAKEN or NO_PURCHASE.
 
-**OPEN F7**: error codes differ between parts on the same step: a hash mismatch is `request_invalid` (JVM) and `other_request` (Swift); a missing `pt` is `request_invalid` (JVM, C#) and `proof_invalid` (Swift); a peer that left is `sealed_invalid` or `unreachable_same_wifi` (JVM) and `connection_closed` (Swift); docs/local-form.md names `signin_required` and `connection_closed`, which only one part each answers.
+1.44 F7, one code per step in every part: hash mismatch `request_invalid`; missing `pt` (and `at`, `jws`, `data`, `sig`) `proof_invalid`; peer gone `connection_closed`; phone not signed in `signin_required`.
 
 ## 5. Handoff slot on the server
 
@@ -127,14 +129,11 @@ Guards: `signed_in` (one pass per device; exit: sign out), `pass_changed` (a lat
 
 ISSUED (sign-in, web take, handoff confirm; signed take keeps the id) -> RENEWED (check after renewAfterHours or changed refs; same id and login start) -> one of: REFUSED (`refused:<pid>` from refuse, signOut, a replaced pass; passLifetimeDays), BEFORE_NOTBEFORE (`notbefore:<K>` from stopOthers, endAllLogins; passLifetimeDays), EXPIRED (renewed more than the lifetime less one hour ago). A refusal record outlives every credential issued from a time read before it (1.33). Exit for the person: sign in again (a new login start).
 
-## 8. Open findings (sent to Mint, t10p)
+## 8. Findings of t10p
+F1, F2 and F4 to F7 are repaired in 0.20.5 (contract 1.44; sections 1 to 4 state the rules); F8 is documentation and a product duty (README, function-diagram.md entry table: a scanned `lbq4:` goes to answer, `lbq1:`/`lbq2:` to approve; .NET Android brings the product's scanner; the Mac never answers a local-form QR).
+Not repaired (1.44: the operator form is retired after Approval Box's move, 1.42), recorded here only:
 | | Where | What |
 |---|---|---|
-| F1 | JVM `LocalListener.loop` | non-timeout accept error ends the loop with no failure: a request can have no expiry of its own |
-| F2 | JVM `LocalListener.handle` | expiry during accept: paid record written, `awaitPaid` says `request_expired`, phone `device_refused` |
-| F3 | Swift, web | a dead pass is not dropped on library calls; Swift raises no counter; Swift's sign-out throws `keychain` |
-| F4 | C# `PaidUntil` | throws on an unreadable record (local-form.md: never fails) |
-| F5 | JVM | reply `v` not checked; a reply without `s` ends the request instead of being dropped |
-| F6 | all | 10-minute start, bind order, sign-out during the sheet differ |
-| F7 | all | error codes of the same step differ (section 4) |
-| F8 | .NET Android, Mac | no way to read an `lbq4:` (no scanner, no typed input), and nothing tells the product to bring one or to route a scanned `lbq4:` to answer, not approve; QRScannerView's comments send a Mac to the short-code field, which refuses `lbq4:` |
+| F3 | Swift, web | a dead pass is not dropped on library calls; Swift raises no counter; Swift's sign-out throws `keychain`, not `pass_store_unavailable` |
+| — | server | handoffStart answers `bad_request` for a store pass; a second entitled approver can take over a SEEN slot |
+| — | JVM, Swift | a failed check on a signed slot signs out the re-issued pass, which is the starter's own: the starter signs in again |
