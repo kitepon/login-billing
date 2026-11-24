@@ -39,13 +39,24 @@ public sealed class LocalRequest : IDisposable
 
     internal string Id => id;
 
+    /// <summary>1.47: this device's pub and role as the hello carried them (null: the part has no keyholes or the device has no key); what a reply's add must name.</summary>
+    internal string? KeyPub { get; }
+    internal string? KeyRole { get; }
+
+    /// <summary>
+    /// 1.47 (docs/keyholes.md section 10): the parent phone's add for this device's key, checked (signature, this key, this role), or null. Readable once <see cref="AwaitPaidAsync"/> ended, as paid and also as not_paid for a "none" reply;
+    /// the product sends it with <see cref="KeyholeClient.SendAddAsync"/>, this part does not.
+    /// </summary>
+    public Add? Add { get; internal set; }
+
     /// <summary>True once the request ended (taken, refused, closed or expired).</summary>
     internal bool IsSettled => Volatile.Read(ref settled) == 1;
 
     internal LocalRequest(string id, byte[] key, string provider, string token, string hash, string ownSub, IReadOnlyList<IPAddress> addresses, DateTimeOffset expiresAt, TimeSpan lifetime, TimeSpan openTimeout,
-        Func<LocalReply, CancellationToken, Task<LocalPaid>> take, Action<string> release, Func<TcpListener, CancellationToken, ValueTask<TcpClient>> accept)
+        Func<LocalReply, CancellationToken, Task<LocalPaid>> take, Action<string> release, Func<TcpListener, CancellationToken, ValueTask<TcpClient>> accept, string? keyPub = null, string? keyRole = null)
     {
         stop = life.Token;
+        KeyPub = keyPub; KeyRole = keyRole;
         this.id = id; this.key = key; Provider = provider; this.token = token; this.lifetime = lifetime; this.openTimeout = openTimeout; this.take = take; this.release = release; this.accept = accept;
         OwnSub = ownSub;
         ExpiresAt = expiresAt;
@@ -145,6 +156,7 @@ public sealed class LocalRequest : IDisposable
                     if (JsonNode.Parse(await LocalWire.ReadFrameAsync(stream, key, id, "open", due.Token).ConfigureAwait(false))!["v"]!.GetValue<int>() != 1) return;
                 }
                 var hello = new JsonObject { ["v"] = 1, ["t"] = token };
+                if (KeyPub is not null && KeyRole is not null) { hello["k"] = KeyPub; hello["r"] = KeyRole; } // 1.47 section 10
                 await stream.WriteAsync(LocalWire.Seal(key, id, "hello", hello.ToJsonString()), stop).ConfigureAwait(false);
                 reply = LocalReply.Parse(await LocalWire.ReadFrameAsync(stream, key, id, "reply", stop).ConfigureAwait(false));
                 if (reply.Id != id) return;
