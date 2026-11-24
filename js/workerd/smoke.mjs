@@ -118,7 +118,13 @@ try {
   // 1.47 keyholes under workerd: a parent starts, a child is added by the parent's add and then removed by "others"; a replay is refused.
   const kv = JSON.parse(readFileSync(new URL("../../vectors/keyholes/cases.json", import.meta.url), "utf8"));
   const dev = (k) => createPrivateKey({ key: Buffer.concat([Buffer.from("3041020100301306072a8648ce3d020106082a8648ce3d030107042730250201010420", "hex"), Buffer.from(k.d, "base64url")]), format: "der", type: "pkcs8" });
-  const signB64 = (key, text) => sign("sha256", Buffer.from(text), { key, dsaEncoding: "ieee-p1363" }).toString("base64url");
+  // 1.48: low s, as every part signs (the server refuses the high-s twin).
+  const N = BigInt("0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551");
+  const signB64 = (key, text) => {
+    const b = sign("sha256", Buffer.from(text), { key, dsaEncoding: "ieee-p1363" });
+    const s = BigInt("0x" + b.subarray(32).toString("hex"));
+    return (s > N / 2n ? Buffer.concat([b.subarray(0, 32), Buffer.from((N - s).toString(16).padStart(64, "0"), "hex")]) : b).toString("base64url");
+  };
   const kreq = (who, route, body, n = randomBytes(16).toString("base64url")) => {
     const path = "/kh/v1/keys/" + route, bytes = Buffer.from(JSON.stringify(body)), t = Date.now(), pub = kv.keys[who].pub;
     const text = ["lbk1", "req", kv.appId, pub, "POST", path, createHash("sha256").update(bytes).digest("base64url"), "https://x", String(t), n].join("\n");

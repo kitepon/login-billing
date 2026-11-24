@@ -1,8 +1,8 @@
-# Function diagram (library 0.21.0, contract 1.47)
+# Function diagram (library 0.21.1, contract 1.48)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
-Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.47; library 0.21.0), design-qr-pass.md and design-reading3.md for the operator form. This file is the library's own diagram; code follows it.
+Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.48; library 0.21.1), design-qr-pass.md and design-reading3.md for the operator form. This file is the library's own diagram; code follows it.
 
 ## Parts
 | Part | Runs in | Owns | Never |
@@ -255,3 +255,9 @@ For a product that has a server: the server knows a device by the device's own k
 | apple | `Keyholes.swift`, `DeviceKeys.swift`, `KeyholeClient.swift` | `DeviceKeys` (Keychain, this-device-only): `use(provider:subject:leave:)`, `deleteKey`; `KeyholeClient(origin:appId:keys:session:)`: `header`, `start`, `sendAdd`, `signOutOthers`, `leave`; `signAdd`, `verifyAdd` |
 | desktop .NET | `Keyholes.cs`, `DeviceKeys.cs` (memory, file 0600 on Linux, CNG software key on Windows), `KeyholeClient.cs` | `DeviceKeys.ForAccountAsync(provider, subject, leave)`, `DeleteKey`; `KeyholeClient(origin, appId, keys)`: `Header`, `StartAsync`, `SendAddAsync`, `SignOutOthersAsync`, `LeaveAsync`; `Keyholes.SignAdd`, `VerifyAdd` |
 In the QR exchange (section 10): a wanting device with keyholes puts its public key `k` and role `r` in the hello; a parent phone with keyholes signs `add` after the confirm and puts it in the reply (a `none` reply too); the wanting device hands it to the product and `sendAdd` sends it. The parent keeps nothing.
+1.48 (section 11.9, audit of 0.21.0), every part:
+- `LocalKeyholes` holds the part's `DeviceKeys` and an optional leave (the product's KeyholeClient leave). The local form itself switches the key at each sign-in it makes (signInLocal; makeRequest's token): same account goes on, another account leaves, deletes and makes a new key. The hello's `k` is the key of the request's own account. The phone signs only with a kept key of its own kept sign-in, and reads it after checking its sign-in again after the confirm.
+- K2: the QR's `h` = SHA-256 of `t`, or of `t|k|r` when the hello carries a key; the phone checks it over the hello it got (only one of k and r: request_invalid).
+- K1: a reply with an `add` carries `pt` with the add nonce (`lbp2|id|b64u(SHA-256(signer))`), `none` included; the wanting device keeps an add only behind such a pt of its own subject.
+- K3 and encodings: every signer gives low s; every verifier (server, `verifyAdd`, `verify`) refuses high s and non-canonical base64url keys, signatures and nonces. The server's add record is `a:` + SHA-256 of the add's signed text.
+- Also: every loopback return needs its own state (GET and POST; JVM `LoopbackReturn`, desktop `LoopbackReturn.AwaitAsync`); the device's own Apple web token has audience = the Services ID alone and a non-empty subject; Swift refuses a Play proof against an Apple request; the JVM `FileDeviceKeys` answers `key_store_unavailable` for a key file it cannot read; the .NET Android binding has one `AndroidDeviceKeys` (one lock) per storage name; `pages/apple-return.html` carries its own content security policy.

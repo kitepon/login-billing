@@ -21,7 +21,13 @@ function pubOf(priv: KeyObject): string {
   return b64u(Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x!, "base64url"), Buffer.from(jwk.y!, "base64url")]));
 }
 const fresh = (): Dev => { const priv = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey; return { priv, pub: pubOf(priv) }; };
-const sig = (d: Dev, text: string) => b64u(sign("sha256", Buffer.from(text, "utf8"), { key: d.priv, dsaEncoding: "ieee-p1363" }));
+// 1.48 K3: every part signs with low s; twin(s) is the high-s form of the same signature.
+const N = BigInt("0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551");
+const withS = (b: Buffer, s: bigint) => Buffer.concat([b.subarray(0, 32), Buffer.from(s.toString(16).padStart(64, "0"), "hex")]);
+const sOf = (b: Buffer) => BigInt("0x" + b.subarray(32).toString("hex"));
+const lowS = (b: Buffer) => (sOf(b) > N / 2n ? withS(b, N - sOf(b)) : b);
+const twin = (s: string) => { const b = Buffer.from(s, "base64url"); return b64u(withS(b, N - sOf(b))); };
+const sig = (d: Dev, text: string) => b64u(lowS(sign("sha256", Buffer.from(text, "utf8"), { key: d.priv, dsaEncoding: "ieee-p1363" })));
 const bodyBytes = (b: unknown) => new Uint8Array(Buffer.from(typeof b === "string" ? b : JSON.stringify(b), "utf8"));
 
 function reqText(k: string, method: string, path: string, body: Uint8Array, origin: string, t: number, n: string) {
@@ -97,6 +103,37 @@ test("vectors: the signed text rebuilds byte for byte, s verifies, tampered text
     assert.equal(await run(a.tampered.s), 403, a.name + ": tampered s");
     assert.equal(await run(a.tampered.byChild), 403, a.name + ": signed by a child");
   }
+});
+
+test("vectors (1.48): every refused case is key_invalid (a request) or add_invalid (an add)", async () => {
+  const r0 = V.requests[0], a0 = V.adds[0];
+  assert.equal(V.refused.length, 6);
+  for (const c of V.refused) {
+    if (c.kind === "req") {
+      const st = new MemoryKeyholeStore(() => r0.t);
+      st.write({ set: [[c.key, { entry: "E", role: "child" }]], delete: [] });
+      const kh = createKeyholes({ appId: APP, origin: r0.origin, store: st, now: () => r0.t });
+      const body = new Uint8Array(Buffer.from(r0.body, "utf8"));
+      assert.equal(reqText(c.key, r0.method, r0.path, body, r0.origin, r0.t, r0.n), c.text, c.name);
+      const rq: KeyholeRequest = { method: r0.method, path: r0.path, headers: { "Login-Billing-Key": `v1 k=${c.key} t=${r0.t} n=${r0.n} s=${c.s}` }, body };
+      await assert.rejects(kh.verify(rq), (e: unknown) => e instanceof KeyholeError && e.code === "key_invalid", c.name);
+    } else {
+      const st = new MemoryKeyholeStore(() => a0.issued);
+      st.write({ set: [[a0.signer, { entry: "E", role: "parent" }], [c.key, { entry: "E", role: "parent" }]], delete: [] });
+      const kh = createKeyholes({ appId: APP, origin: ORIGIN, store: st, now: () => a0.issued });
+      assert.equal(addText({ ...a0, signer: c.key }), c.text, c.name);
+      const r = await kh.handle(signedReq(child, "POST", "/keys/accept", { add: { key: a0.key, role: a0.role, issued: a0.issued, signer: c.key, s: c.s } }, a0.issued));
+      assert.deepEqual({ status: r.status, body: await r.json() }, { status: 403, body: { error: "add_invalid" } }, c.name);
+    }
+  }
+  // a nonce with a spare bit set is key_invalid too
+  const st = new MemoryKeyholeStore(() => r0.t);
+  st.write({ set: [[r0.k, { entry: "E", role: "child" }]], delete: [] });
+  const n = r0.n.slice(0, -1) + "x"; // "w" is the canonical last character of this nonce's bytes; "x" sets a spare bit
+  const body = new Uint8Array(Buffer.from(r0.body, "utf8"));
+  assert.equal(Buffer.from(n, "base64url").equals(Buffer.from(r0.n, "base64url")), true);
+  const rq: KeyholeRequest = { method: r0.method, path: r0.path, headers: { "Login-Billing-Key": `v1 k=${r0.k} t=${r0.t} n=${n} s=${sig(child, reqText(r0.k, r0.method, r0.path, body, r0.origin, r0.t, n))}` }, body };
+  await assert.rejects(createKeyholes({ appId: APP, origin: r0.origin, store: st, now: () => r0.t }).verify(rq), (e: unknown) => e instanceof KeyholeError && e.code === "key_invalid");
 });
 
 // ---- the signed request
@@ -204,6 +241,27 @@ test("accept: an add taken puts the key in the signer's entry (added); the same 
   // the record is kept until issued + 600000 and then dropped: the add is then time_off by the clock, not add_used
   clock.t += 600_000 + 5_001;
   assert.deepEqual(await call(child, "accept", { add }), { status: 401, body: { error: "time_off", now: clock.t } });
+});
+
+test("accept (1.48 K3, Airi's plan): a removed child cannot come back with the high-s twin or a new signature of the same add", async () => {
+  const { call, events, store, clock } = await twoEntries();
+  const entry = store.keyhole(parent.pub)!.entry;
+  const add = makeAdd(parent, child.pub, "child", clock.t - 5_000);
+  assert.equal((await call(child, "accept", { add })).status, 200);
+  assert.deepEqual(await call(parent, "others"), { status: 200, body: { removed: 1 } });
+  assert.equal(store.keyhole(child.pub), undefined);
+  events.length = 0;
+  // the twin (r, n - s) of the very signature the parent gave
+  assert.deepEqual(await call(child, "accept", { add: { ...add, s: twin(add.s) } }), { status: 403, body: { error: "add_invalid" } });
+  // another valid (low-s) signature of the same text: the record is the text's, so it is used
+  let again = sig(parent, addText(add));
+  while (again === add.s) again = sig(parent, addText(add));
+  assert.deepEqual(await call(child, "accept", { add: { ...add, s: again } }), { status: 409, body: { error: "add_used" } });
+  // the byte-identical add as the control
+  assert.deepEqual(await call(child, "accept", { add }), { status: 409, body: { error: "add_used" } });
+  assert.equal(store.keyhole(child.pub), undefined);
+  assert.deepEqual(events, []);
+  assert.equal(store.keyhole(parent.pub)!.entry, entry);
 });
 
 test("accept: an add whose request is signed by another key is add_not_yours; nothing is spent", async () => {
