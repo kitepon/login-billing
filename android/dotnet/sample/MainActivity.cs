@@ -48,6 +48,7 @@ public class MainActivity : Activity
             _ = local.PaidUntil()?.Store;
             _ = local.KeptSignIn()?.Account; // 1.48 11.10
             using (var handOver = await local.MakeRequestAsync(this, "google", handOver: true)) { }
+            using (var first = await local.MakeRequestAsync(this)) { await first.KeepSignInAsync(); } // 1.52: "start here" keeps the request's sign-in, then start
             var keyholes = new Keyholes(this, "https://api.example.com/auth/v1/", "dev.example.app");
             keyholes.UseServerTime(1_795_000_000_000); // 1.48 11.10: the "now" of a time_off answer to the product's own call
             _ = keyholes.Header("GET", "https://api.example.com/auth/v1/x");

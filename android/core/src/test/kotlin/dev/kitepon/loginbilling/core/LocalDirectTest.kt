@@ -182,6 +182,25 @@ class LocalDirectTest {
     }
 
     // 1.46: signInLocal("apple") keeps apple and the subject; the same account again keeps what was paid for, another ends the open request.
+    // 1.52 (0.22.3): "start here" on a device in no entry: the request's own sign-in is kept with no second sheet, and the request ends
+    @Test fun keepSignInKeepsTheRequestsSignInWithNoSecondIdentityCall() = blocking {
+        var sheets = 0
+        val f = LocalForm(config(), GoogleTokenSource { n -> sheets++; google("subject-A", n) }, store = MemoryPassStore(), jwks = jwks, addresses = loopback, clock = TestClock(now0), pollMs = 20)
+        val req = f.makeRequest("google")
+        val waiting = async { runCatching { req.awaitPaid() } }
+        assertNull(f.keptSignIn())
+        req.keepSignIn()
+        assertEquals(1, sheets)
+        assertEquals("google", f.keptSignIn()!!.provider)
+        assertEquals("request_gone", (waiting.await().exceptionOrNull() as LoginBillingException).code)
+        assertEquals("request_gone", (runCatching { req.keepSignIn() }.exceptionOrNull() as LoginBillingException).code)
+        // the same account again keeps what it was paid for: only another account replaces the kept record
+        val again = f.makeRequest("google")
+        again.keepSignIn()
+        assertEquals(2, sheets)
+        assertEquals("google", f.keptSignIn()!!.provider)
+    }
+
     @Test fun theKeptSignInIsReadableAsProviderAndAccountHashNeverTheSubject() = blocking {
         // 1.48 11.10: a product shows "signed in" and gets the hash freeAccounts is configured with
         val store = MemoryPassStore()

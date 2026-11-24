@@ -177,6 +177,20 @@ public sealed class DesktopLocal
         }
     }
 
+    /// <summary>1.52: the open request's own sign-in kept through SignInLocalAsync's keep (same account: the accepted reply stays; another: it starts empty), then the request ends.</summary>
+    private void KeepRequestSignIn(LocalRequest request)
+    {
+        lock (gate)
+        {
+            if (!open.TryGetValue(request.Id, out var o) || !ReferenceEquals(o, request)) throw new LoginBillingException("request_gone");
+            var kept = Kept();
+            var same = kept?["provider"]?.GetValue<string>() == request.Provider && kept["sub"]?.GetValue<string>() == request.OwnSub;
+            if (!same) SettleOpen();
+            Keep(request.Provider, request.OwnSub, same ? kept!["reply"] : null, kept?["iat"]?.GetValue<long>());
+        }
+        request.Dispose();
+    }
+
     private void NeedApple()
     {
         if (config.AppleServicesId is null) throw new NotSupportedException("Apple sign-in is not configured: give LocalConfig.AppleServicesId and AppleReturnUrl.");
@@ -210,6 +224,7 @@ public sealed class DesktopLocal
         bool gone;
         lock (gate) { gone = generation != started; if (!gone) open[id] = request; }
         if (gone) { request.Dispose(); throw new LoginBillingException("request_gone"); } // never begun: only its listeners stop
+        request.Keep = KeepRequestSignIn;
         request.Begin();
         return request;
     }
