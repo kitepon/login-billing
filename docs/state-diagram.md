@@ -10,7 +10,7 @@ Part names: JVM = JVM core (`android/core`, also used by android and .NET Androi
 
 | State | Meaning |
 |---|---|
-| MAKING | `makeRequest`: addresses found and bound, and for Google the sign-in sheet open (token nonce `lbl2|id`). Not registered yet. |
+| MAKING | `makeRequest`: addresses found and bound, and the provider's sign-in open (token nonce `lbl2|id`): Google's, or Apple's (natively on Apple's devices, else the browser, Apple's web sign-in, the library's return page and 127.0.0.1; 1.46). Not registered yet. |
 | LISTENING | Registered; the QR (`lbq4:`) is shown; at most 8 connections; the 10-minute clock runs. |
 | CHECKING | One reply of this request claimed; accept runs. |
 | TAKEN | Accepted: the record written, `taken` sent, the listener closed. `awaitPaid` answers the period. |
@@ -24,7 +24,7 @@ Part names: JVM = JVM core (`android/core`, also used by android and .NET Androi
 |---|---|---|---|
 | (none) | `makeRequest(p)`, p not google or apple | `bad_request` (C#: ArgumentException) | (none) |
 | (none) | no private address | `unreachable_same_wifi` | (none) |
-| MAKING | the sheet or its token check fails | the listener closed, the error passed up | (none) |
+| MAKING | the sheet or its token check fails (Apple's web return: `signin_cancelled`, `signin_failed` with Apple's code shown, never kept) | the listener closed, the error passed up | (none) |
 | MAKING | a sign-out, or a sign-in of another account, during the sheet (1.44 F6) | the listener closed, `request_gone`, nothing registered | (none) |
 | MAKING | the sheet done | registered, the 10 minutes start; JVM ends any earlier open request (`request_gone`) | LISTENING |
 | LISTENING | the last listening socket fails (1.44 F1) | `request_expired` | EXPIRED |
@@ -81,9 +81,9 @@ Serialization: JVM one `synchronized(lock)` plus `epoch`; Swift the actor plus `
 
 ## 4. Local form: the phone's `answer(qr, confirm)`
 
-PARSE (`qr_invalid`; android without a token hash in the QR: `apple_not_offered`; android permission: `local_network_denied`) -> CONNECT (each address in turn; JVM 3 s, Swift 4 s; none: `unreachable_same_wifi`; refused by the platform: `local_network_denied`) -> OPEN_SENT -> HELLO (JVM 60 s, Swift 10 s; the peer gone after the connect, here or at REPLY: `connection_closed`, 1.44 F7) -> CHECK (hash, token, provider and subject the phone's own: `other_account`; a hash mismatch or a missing `t` with a hash: `request_invalid`; not signed in: `signin_required`, no sheet; 1.44 F7) -> CONFIRM (false: DECLINED, nothing sent) -> REPLY (the store's proof or `none`; `pt` or `at`) -> WAIT_TAKEN (JVM 60 s, Swift 20 s; anything else: `device_refused`) -> TAKEN or NO_PURCHASE.
+PARSE (`qr_invalid`; a QR without a token hash or a hello without `t`: `request_invalid`, 1.46; android permission: `local_network_denied`) -> CONNECT (each address in turn; JVM 3 s, Swift 4 s; none: `unreachable_same_wifi`; refused by the platform: `local_network_denied`) -> OPEN_SENT -> HELLO (JVM 60 s, Swift 10 s; the peer gone after the connect, here or at REPLY: `connection_closed`, 1.44 F7) -> CHECK (hash, token, provider and subject the phone's own: `other_account`; a hash mismatch or a missing `t` with a hash: `request_invalid`; not signed in: `signin_required`, no sheet; 1.44 F7) -> CONFIRM (false: DECLINED, nothing sent) -> REPLY (the store's proof or `none`; `pt` or `at`) -> WAIT_TAKEN (JVM 60 s, Swift 20 s; anything else: `device_refused`) -> TAKEN or NO_PURCHASE.
 
-1.44 F7, one code per step in every part: hash mismatch `request_invalid`; missing `pt` (and `at`, `jws`, `data`, `sig`) `proof_invalid`; peer gone `connection_closed`; phone not signed in `signin_required`.
+1.44 F7, one code per step in every part: hash mismatch `request_invalid`; missing `pt` (and `jws`, `data`, `sig`) `proof_invalid`; peer gone `connection_closed`; phone not signed in `signin_required`.
 
 ## 5. Handoff slot on the server
 
