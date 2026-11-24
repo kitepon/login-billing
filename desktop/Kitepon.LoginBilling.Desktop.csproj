@@ -8,7 +8,7 @@
     <PackageId>Kitepon.LoginBilling.Desktop</PackageId>
     <Version>0.22.5</Version>
     <Authors>kitepon</Authors>
-    <Description>login-billing for .NET desktop apps (Windows, Linux): web sign-in with a loopback return, the pass in a per-OS store, handoff, proof.</Description>
+    <Description>login-billing for .NET desktop apps (Windows, Linux): the local form (QR, the phone's sealed reply, Google and Apple sign-in with a loopback return) and keyholes.</Description>
     <IsTrimmable>true</IsTrimmable>
     <DefineConstants>$(DefineConstants);LB_DESKTOP</DefineConstants>
   </PropertyGroup>
@@ -17,8 +17,6 @@
     <None Remove="tests/**" />
   </ItemGroup>
   <ItemGroup>
-    <!-- One HTTP handler for the product's own HttpClient, shared with the .NET Android part. -->
-    <Compile Include="../android/dotnet/csharp/PassHandler.cs" Link="PassHandler.cs" />
     <InternalsVisibleTo Include="LoginBillingDesktopTests" />
   </ItemGroup>
   <ItemGroup>

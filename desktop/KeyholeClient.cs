@@ -3,12 +3,15 @@ using System.Text.Json.Nodes;
 
 namespace Kitepon.LoginBilling.Desktop;
 
+/// <summary>Whether the server was told of a sign-out; the device is signed out either way. Delivered: the server removed the keyhole or no longer had it, or no key was kept. NotDelivered: no connection, a timeout or any other answer.</summary>
+public enum SignOutResult { Delivered, NotDelivered }
+
 /// <summary>What the server answers to keys/start and keys/accept: the entry and the role of this device's keyhole.</summary>
 public sealed record KeyholeEntry(string Entry, string Role);
 
 /// <summary>
 /// The client of contract 1.47 (docs/keyholes.md): every call is a signed request under the product's prefix, and <see cref="Header"/> signs the
-/// product's own requests. No pass goes along. Redirects are never followed; the key, a signature and a nonce are never logged.
+/// product's own requests. Redirects are never followed; the key, a signature and a nonce are never logged.
 /// </summary>
 public sealed class KeyholeClient
 {
@@ -94,7 +97,7 @@ public sealed class KeyholeClient
         {
             var header = Header("POST", url, bytes) ?? throw new LoginBillingException("no_key");
             var sentAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var (status, text, _) = await wire.Send(url.AbsoluteUri, HttpMethod.Post, json, "application/json", null, ct, header).ConfigureAwait(false);
+            var (status, text) = await wire.Send(url.AbsoluteUri, HttpMethod.Post, json, "application/json", ct, header).ConfigureAwait(false);
             if (status is >= 200 and < 300)
             {
                 try { return JsonNode.Parse(text) ?? throw new LoginBillingException("bad_response", status); }
