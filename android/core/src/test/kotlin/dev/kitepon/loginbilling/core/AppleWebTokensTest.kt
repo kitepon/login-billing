@@ -100,4 +100,15 @@ class AppleWebTokensTest {
             assertThrows(bad, IllegalArgumentException::class.java) { AppleWeb("a", bad) }
         }
     }
+
+    // 1.46: each Apple return writes one line to the app's own log: the time, the fields that arrived, Apple's code; never the token, the code or a subject.
+    @Test fun eachReturnLogsOneLineWithNoTokenOrSubject() = runBlocking {
+        val lines = mutableListOf<String>()
+        val at = java.time.Instant.parse("2026-11-24T03:00:00Z")
+        val clock = java.time.Clock.fixed(at, java.time.ZoneOffset.UTC)
+        appleWebTokens(web, browser(Seen()) { mapOf("id_token" to "eyJ.secret-token.sig", "code" to "c-secret") }, log = { lines += it }, clock = clock).token("n1")
+        runCatching { appleWebTokens(web, browser(Seen()) { mapOf("error" to "Bad <b>") }, log = { lines += it }, clock = clock).token("n2") }
+        assertEquals(listOf("login-billing apple return 2026-11-24T03:00:00Z fields=id_token,state", "login-billing apple return 2026-11-24T03:00:00Z fields=state,error error=other"), lines)
+        assertTrue(lines.none { "secret" in it })
+    }
 }

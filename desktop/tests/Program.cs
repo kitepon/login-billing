@@ -934,6 +934,15 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             string Id(Dictionary<string, string> q, string aud = appleServices, string? nonce = null, string sub = "iphone-sub", bool apple = true) => Jwt(aud, nonce ?? q["nonce"], sub, apple: apple);
             async Task<LoginBillingException> Signin(Func<Uri, Task> browser) => await Fails(() => NewLocal().SignInLocalAsync("apple", browser));
             var cancelled = await Signin(Returns(q => new() { ["error"] = "user_cancelled_authorize", ["state"] = q["state"] }));
+            // 1.46: each Apple return writes one line to the app's own log: time, fields, Apple's code; never the token, the code or the subject.
+            {
+                var lines = new List<string>();
+                var logged = new DesktopLocal(config, new MemoryPassStore(), google) { Clock = () => now, Addresses = () => [IPAddress.Loopback], ReturnTimeout = TimeSpan.FromSeconds(10), Log = lines.Add };
+                await logged.SignInLocalAsync("apple", OpenBrowser);
+                await Fails(() => logged.SignInLocalAsync("apple", Returns(q => new() { ["error"] = "Bad <b>", ["state"] = q["state"] })));
+                Check(lines.Count == 2 && lines[0] == "login-billing apple return " + now.UtcDateTime.ToString("o") + " fields=id_token,state" && lines[1].EndsWith(" fields=state,error error=other") && !string.Join("|", lines).Contains(appleSub) && !string.Join("|", lines).Contains("eyJ"),
+                    "1.46 local form: each Apple return logs one line (time, fields, Apple's code) and never the token or the subject");
+            }
             Check(cancelled.Code == "signin_cancelled", "1.46 local form: user_cancelled_authorize is signin_cancelled");
             var failed = await Signin(Returns(q => new() { ["error"] = "invalid_request", ["state"] = q["state"] }));
             Check(failed.Code == "signin_failed" && failed.Detail == "invalid_request", "1.46 local form: another error is signin_failed with Apple's code as Detail");

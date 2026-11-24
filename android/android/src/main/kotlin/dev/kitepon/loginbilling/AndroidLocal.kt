@@ -93,6 +93,8 @@ class AndroidLocal(
     storageName: String = DEFAULT_LOCAL_STORAGE,
     jwks: JwksFetcher = HttpJwksFetcher(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    /** 1.46: the app's own log on this device; each Apple return writes one line (time, fields, Apple's code), never a token or subject. */
+    log: (String) -> Unit = {},
 ) {
     init { require(serverClientId in config.audiences) { "serverClientId must be one of config.audiences" } }
 
@@ -101,7 +103,7 @@ class AndroidLocal(
         GoogleSignIn.idToken(activity.get() ?: throw LoginBillingException("signin_failed"), serverClientId, nonce)
     }
     private val appleTokens = config.appleWeb?.let { web ->
-        appleWebTokens(web, openBrowser = { url -> CustomTabsIntent.Builder().build().launchUrl(activity.get() ?: throw LoginBillingException("signin_failed"), Uri.parse(url)) })
+        appleWebTokens(web, openBrowser = { url -> CustomTabsIntent.Builder().build().launchUrl(activity.get() ?: throw LoginBillingException("signin_failed"), Uri.parse(url)) }, log = log)
     }
     private val form = LocalForm(config, tokens, appleTokens, store ?: KeystorePassStore(context, storageName = storageName), jwks)
     private val permission = LocalNetworkPermission()

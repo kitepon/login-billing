@@ -95,6 +95,9 @@ public sealed class DesktopLocal
     private readonly Dictionary<string, (JsonNode Keys, DateTimeOffset At)> keys = [];
     private readonly HashSet<string> free; // 1.43: config.FreeAccounts, lowercased
     internal Func<DateTimeOffset> Clock { get; set; } = () => DateTimeOffset.UtcNow;
+
+    /// <summary>1.46: the app's own log on this device. Each Apple return gets one line: the time, which fields arrived, Apple's error code; never the token, the code or a subject. Nothing is sent anywhere.</summary>
+    public Action<string>? Log { get; init; }
     internal Func<IReadOnlyList<IPAddress>> Addresses { get; set; } = LocalWire.PrivateAddresses;
     internal TimeSpan Lifetime { get; set; } = TimeSpan.FromMinutes(10);
     internal TimeSpan ReturnTimeout { get; set; } = TimeSpan.FromMinutes(10);
@@ -343,7 +346,7 @@ public sealed class DesktopLocal
     /// <summary>
     /// 1.46, Apple's web sign-in for a device that is not Apple's: the system browser goes to Apple (response_type "code id_token", response_mode fragment, no scope, <paramref name="nonce"/> as given),
     /// Apple returns to the product's registered https page (<see cref="LocalConfig.AppleReturnUrl"/>), which passes id_token, state and error on to this machine's loopback address by POST. The state is the loopback's random path
-    /// and its port. The token is checked with Apple's published keys (signature, issuer, audience = the Services ID, expiry, nonce). Nothing about the return is logged or kept; only Apple's error code, when it is one, goes into the exception's Detail.
+    /// and its port. The token is checked with Apple's published keys (signature, issuer, audience = the Services ID, expiry, nonce). Each return writes one line to the app's own log (<see cref="Log"/>), never the token, the code or a subject; Apple's error code, when it is one, goes into the exception's Detail.
     /// </summary>
     private async Task<(string Token, IdentityClaims Claims)> AppleTokenAsync(string nonce, Func<Uri, Task>? openBrowser, CancellationToken ct)
     {
@@ -357,10 +360,19 @@ public sealed class DesktopLocal
         var waiting = ret.AwaitAsync(ReturnTimeout, ct, state);
         await (openBrowser ?? DesktopLoginBilling.OpenSystemBrowser)(url).ConfigureAwait(false);
         var back = await waiting.ConfigureAwait(false) ?? throw new LoginBillingException("return_not_received");
+        Log?.Invoke(AppleReturnLine(Clock(), back));
         if (back.TryGetValue("error", out var error))
             throw error == "user_cancelled_authorize" ? new LoginBillingException("signin_cancelled") : new LoginBillingException("signin_failed", 0, AppleError.IsMatch(error) ? error : null);
         if (!back.TryGetValue("id_token", out var token) || token.Length == 0) throw new LoginBillingException("signin_failed");
         return (token, LocalProofs.VerifyIdentityToken(token, "apple", await KeysAsync("apple", ct).ConfigureAwait(false), [services], nonce, Clock()));
+    }
+
+    /// <summary>1.46: the one log line for an Apple return: time, fields that arrived, Apple's error code ("other" when it is no code word).</summary>
+    internal static string AppleReturnLine(DateTimeOffset at, IReadOnlyDictionary<string, string> back)
+    {
+        var fields = new[] { "id_token", "state", "error" }.Where(f => back.TryGetValue(f, out var v) && v.Length > 0).ToArray();
+        var error = back.TryGetValue("error", out var e) && e.Length > 0 ? (AppleError.IsMatch(e) ? e : "other") : null;
+        return "login-billing apple return " + at.UtcDateTime.ToString("o") + " fields=" + (fields.Length == 0 ? "none" : string.Join(",", fields)) + (error is null ? "" : " error=" + error);
     }
 
     /// <summary>The provider's published keys: fetched, then kept for an hour.</summary>
