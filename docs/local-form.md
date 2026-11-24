@@ -40,11 +40,11 @@ Proofs: `proof_invalid`, `not_this_app`, `product_unknown`, `revoked`, `ended`, 
 ## Public API (the names every part uses)
 | | Kotlin (JVM core `LocalForm`, android `AndroidLocal`) | Swift (`LocalForm` actor) | C# desktop (`DesktopLocal`) and .NET Android (`LocalForm`) |
 |---|---|---|---|
-| sign in (Google; Apple natively on Apple devices) | `signInLocal(provider)` | `signInLocal(_:)` | `SignInLocalAsync(provider)` |
-| wanting device: request | `makeRequest(provider): LocalRequest` (`qr`, `expiresAt`, `awaitPaid()`, `close()`) | `makeRequest(provider:) -> LocalRequest` | `MakeRequestAsync(provider) -> LocalRequest` (`Qr`, `ExpiresAt`, `AwaitPaidAsync()`, `Dispose()`) |
-| wanting device: check a reply | `accept(reply)` (inside awaitPaid; public for tests) | `accept(_:)` | `Accept(reply)` |
+| sign in (Google; Apple natively on Apple devices) | `signInLocal(provider)` (android `signInLocal(activity, provider)`) | `signInLocal(_:)` | `SignInLocalAsync(provider)` (.NET Android `SignInLocalAsync(activity, provider)`) |
+| wanting device: request | `makeRequest(provider): LocalRequest` (android `makeRequest(activity, provider)`) (`qr`, `expiresAt`, `awaitPaid()`, `close()`) | `makeRequest(provider:) -> LocalRequest` | `MakeRequestAsync(provider) -> LocalRequest` (.NET Android `MakeRequestAsync(activity, provider)`) (`Qr`, `ExpiresAt`, `AwaitPaidAsync()`, `Dispose()`) |
+| wanting device: check a reply | `accept(reply)` (inside awaitPaid; public for tests) | `accept(_:)` | `Accept(reply)` (desktop only) |
 | wanting device: paid until | `paidUntil(): LocalPaid?` | `paidUntil() -> LocalPaid?` | `PaidUntil() -> LocalPaid?` |
-| phone: answer a QR | `answer(qr, confirm)` (android) | `answer(qr:confirm:)` | `AnswerAsync(qr, confirm)` (.NET Android) |
-| phone: own store | `ownPurchases()`, `purchase(...)` (android) | `ownPurchases()`, `purchaseLocal(_:)` | `OwnPurchasesAsync()`, `PurchaseAsync(...)` (.NET Android) |
+| phone: answer a QR (the text a scanner gave; the library's scanners pass `lbq4:` since 0.20.4) | android `answer(activity, qr, confirm)`; JVM core `answer(qr: LocalQr, confirm, reply)` | `answer(qr:confirm:)` | `AnswerAsync(activity, qr, confirm)` (.NET Android) |
+| phone: own store | `ownPurchases()`, `productDetails(ids, subscription)`, `purchase(activity, ...)` (android) | `ownPurchases()`, `purchaseLocal(_:)` | `OwnPurchasesAsync()`, `ProductDetailsAsync(...)`, `PurchaseAsync(activity, ...)` (.NET Android) |
 | sign out | `signOutLocal()` | `signOutLocal()` | `SignOutLocal()` |
 `LocalPaid` = { productId, until (none for a one-time purchase), store }.
