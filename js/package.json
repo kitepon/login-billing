@@ -1,9 +1,9 @@
 {
   "name": "@kitepon/login-billing",
-  "version": "0.23.1",
+  "version": "0.24.0",
   "private": true,
   "type": "module",
-  "description": "Shared login and billing library: the server part of the keyholes (WebCrypto only).",
+  "description": "Shared login and billing library: the server part of the keyholes (WebCrypto only) and the browser part.",
   "engines": {
     "node": ">=22"
   },
@@ -11,10 +11,15 @@
     "./server": {
       "types": "./dist/server/index.d.ts",
       "default": "./dist/server/index.js"
+    },
+    "./web": {
+      "types": "./dist/web/index.d.ts",
+      "default": "./dist/web/index.js"
     }
   },
   "files": [
     "dist/server",
+    "dist/web",
     "!dist/**/*.test.*"
   ],
   "scripts": {
@@ -27,5 +32,8 @@
     "esbuild": "0.28.2",
     "miniflare": "4.20260730.0",
     "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "qrcode-generator": "2.0.4"
   }
 }

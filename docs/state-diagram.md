@@ -1,4 +1,4 @@
-# State diagram (library 0.23.1, contract 1.56)
+# State diagram (library 0.24.0, contract 1.57)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -17,7 +17,7 @@ Part names: JVM = JVM core (`android/core`, also used by android and .NET Androi
 | CHECKING | One reply of this request claimed; accept runs. |
 | TAKEN | Accepted: the record written, `taken` sent, the listener closed. `awaitPaid` answers the period. |
 | NOT_PAID | A `none` reply: `taken` sent, the listener closed, not paid. |
-| REFUSED(code) | accept refused the reply: no `taken`, the listener closed (the phone reports `device_refused`). |
+| REFUSED(code) | accept refused the reply: no `taken`, the listener closed (the phone reports `device_refused`). 1.57: when the reply's add had been taken before the proof was refused, `taken` is sent first and the phone reports sent; `awaitPaid` still ends with the proof's own code. |
 | EXPIRED | 10 minutes passed with no claim: `request_expired`. |
 | CLOSED | The product closed it (`close()`, `Dispose`). |
 | ENDED | A sign-out, or a sign-in that is not the kept account again, ended it: `request_gone`. |
@@ -35,7 +35,8 @@ Part names: JVM = JVM core (`android/core`, also used by android and .NET Androi
 | LISTENING | `close()` / `Dispose` | JVM and Swift `request_gone`; C# ObjectDisposedException | CLOSED |
 | LISTENING, CHECKING | `signOutLocal`, or `signInLocal` of another account or with nothing kept (serialized; JVM and Swift raise an epoch, C# settles the request) | nothing written | ENDED |
 | CHECKING | reply `s: "none"` | `taken`; JVM and C# `awaitPaid` throws `not_paid`, Swift answers nil | NOT_PAID |
-| CHECKING | a check fails (token, proof, `other_account`, `product_unknown`, `ended`, …) | no `taken` | REFUSED |
+| CHECKING | a check fails before the add is taken (token, `pt`, `other_account`, …) | no `taken` | REFUSED |
+| CHECKING | the add was taken (pt verified with this device's subject, the add valid) and the proof is then refused (`not_this_app`, `product_unknown`, `sandbox_refused`, `ended`, …) (1.57) | the add left on the request, `taken` sent, the listener closed; `awaitPaid` throws the proof's code | REFUSED |
 | CHECKING | the 10 minutes end, a close or a sign-out, before the write step (1.44 F2) | nothing written | EXPIRED / CLOSED / ENDED |
 | CHECKING | every check passes and the request is still open, checked in the same step as the write | sign-in and paid record written, then `taken` | TAKEN |
 
@@ -44,6 +45,7 @@ Rules every part holds (1.44), and the differences left within docs/local-form.m
 - 1.44 F1: when the last listening socket fails, the request ends at once with `request_expired` (JVM counts its live accept loops; Swift's lifetime task and C#'s loop continue on their own), so `awaitPaid` always ends without the product's `close()`.
 - 1.44 F2: a reply is written as paid only while the request is open, the check and the write in one step: JVM `LocalListener.settle` under the listener's monitor (its expiry and close take the same monitor and do nothing once settled); Swift the server's recorded end checked in the write step; C# `TryClaim` before the write. An accept that finishes after the 10 minutes, or after a close or a sign-out, writes nothing.
 - Open requests: JVM keeps one (a new one ends the old); Swift and C# keep several. Swift's accept of another account ends the others; C# does not (moot with one).
+- 1.57, the taken rule: the wanting device sends `taken` also on a refusal once its add is taken: Kotlin `LocalListener.serve(…, takenOnRefusal = { open.add != null })` (`handle` sends `taken` before it fails), Swift `LocalRequest.awaitPaid` (sends in the catch when add is set, then rethrows), desktop `LocalRequest.Serve` (sends Taken in the catch when Add is not null, then settles). A failure before the add (a bad `pt`, another account) sends nothing.
 - `taken` against the write: JVM writes then sends `taken` (a send failure ignored); C# completes then sends `taken` with 5 s (ignored); Swift writes then sends `taken` inside `awaitPaid`, and a failed send throws `connection_closed` after the record was written.
 
 ## 2. Local form: one connection on the wanting device
@@ -70,7 +72,7 @@ An error accepting one connection ends that connection only (1.38 L2): C# pauses
 | PAID(until) | the same record + the accepted reply (+ iat) | `local.signin` + `local.paid` |
 | PAID_ENDED | the record stays; paidUntil answers none | the same |
 | FREE (1.43) | SIGNED_IN whose SHA-256(provider:subject) is in freeAccounts: paidUntil answers store "free", no end, whatever paid record exists; leaves only by sign-out or another account's sign-in | the same |
-| UNREADABLE | read as NOTHING; paidUntil none, never fails (1.44 F4; a desktop part with no store configured fails at construction) | read as NOTHING |
+| UNREADABLE | read as NOTHING; paidUntil none, never fails (1.44 F4; 1.56: a part with no store configured is built all the same) | read as NOTHING |
 
 | Operation | Transition |
 |---|---|
@@ -83,7 +85,7 @@ Serialization: JVM one `synchronized(lock)` plus `epoch`; Swift the actor plus `
 
 ## 4. Local form: the phone's `answer(qr, confirm)`
 
-PARSE (`qr_invalid`; a QR without a token hash or a hello without `t`: `request_invalid`, 1.46; android permission: `local_network_denied`) -> CONNECT (each address in turn; JVM 3 s, Swift 4 s; none: `unreachable_same_wifi`; refused by the platform: `local_network_denied`) -> OPEN_SENT -> HELLO (JVM 60 s, Swift 10 s; the peer gone after the connect, here or at REPLY: `connection_closed`, 1.44 F7) -> CHECK (hash over t, or t|k|r with keyholes (1.48 K2), token, provider and subject the phone's own: `other_account`; a hash mismatch, only one of k and r, or a missing `t` with a hash: `request_invalid`; not signed in: `signin_required`, no sheet; 1.44 F7) -> CONFIRM (false: DECLINED, nothing sent) -> RECHECK (1.48: the sign-in again; signed out: `signin_required`, another account: `other_account`; exit for both: sign in, a new QR) -> REPLY (with an add: `pt` with the add nonce, `none` included, 1.48 K1) (the store's proof or `none`; `pt` or `at`) -> WAIT_TAKEN (JVM 60 s, Swift 20 s; anything else: `device_refused`) -> TAKEN or NO_PURCHASE.
+PARSE (`qr_invalid`; a QR without a token hash or a hello without `t`: `request_invalid`, 1.46; android permission: `local_network_denied`) -> CONNECT (each address in turn; JVM 3 s, Swift 4 s; none: `unreachable_same_wifi`; refused by the platform: `local_network_denied`) -> OPEN_SENT -> HELLO (JVM 60 s, Swift 10 s; the peer gone after the connect, here or at REPLY: `connection_closed`, 1.44 F7) -> CHECK (hash over t, or t|k|r with keyholes (1.48 K2), token, provider and subject the phone's own: `other_account`; a hash mismatch, only one of k and r, or a missing `t` with a hash: `request_invalid`; not signed in: `signin_required`, no sheet; 1.44 F7) -> CONFIRM (false: DECLINED, nothing sent) -> RECHECK (1.48: the sign-in again; signed out: `signin_required`, another account: `other_account`; exit for both: sign in, a new QR) -> REPLY (with an add: `pt` with the add nonce, `none` included, 1.48 K1) (the store's proof or `none`; `pt` or `at`) -> WAIT_TAKEN (JVM 60 s, Swift 20 s; anything else: `device_refused`) -> TAKEN or NO_PURCHASE. 1.57: TAKEN also when the wanting device took the add and then refused the store proof (the phone reports sent); a refusal before the add is taken is still `device_refused`. A scanned lbw1 link takes none of these steps: `answer` routes it to `answerBrowser` (section 6).
 
 1.44 F7, one code per step in every part: hash mismatch `request_invalid`; missing `pt` (and `jws`, `data`, `sig`) `proof_invalid`; peer gone `connection_closed`; phone not signed in `signin_required`.
 
@@ -92,3 +94,37 @@ PARSE (`qr_invalid`; a QR without a token hash or a hello without `t`: `request_
 - Entry: STARTED (only on the person's choice of "start here", never on sign-in; 1.49) -> keyholes added, removed, another entry joined into it (its devices as children), the parent role handed over -> EMPTIED when the last keyhole goes. Always one parent (an entry kept from 0.21.x may hold more until a hand-over).
 - Device role (1.49): CHILD <-> PARENT only by a hand-over add (the new device PARENT, the signer CHILD); a parent added to another entry as a child becomes CHILD with its devices.
 - Signed request guards: key_invalid, time_off (exit: one retry with the server's now), key_replayed (exit: a new nonce), not_signed_in (exit: start, or a parent's QR). accept guards: add_not_yours, add_invalid (1.49: also a self-add), signer_not_parent (1.49: also a child's add; exit: the product says so on its screen, the QR read by the parent), time_off, add_used (exit for each: a new QR read by the parent). others by a child: not_parent (exit: a parent). Every guard protects against a stranger or a replay moving or adding a keyhole; each leaves by a new signed call. 1.48: high-s or non-canonical signatures and keys are key_invalid / add_invalid (exit: the part signs again, always low s); the wanting device's add without the phone's same-account pt is no add (exit: a new QR read by the person's own phone).
+
+- 1.57: `keys/admit` and `keys/me` guards and the browser device: section 6. A browser's key is always a child; it reaches PARENT only by a hand-over add like any child, never by admit.
+
+## 6. A browser as a child (contract 1.57; docs/keyholes.md)
+
+### 6a. The browser device (js/src/web)
+| State | Meaning |
+|---|---|
+| LEAVING | The old account's key is being left and deleted; the request goes on with a new key. |
+| NONE | No kept key (a new profile, cleared site data, Safari's 7-day eviction, or after DELETE). |
+| KEY(account) | A non-extractable P-256 key and the account hash kept in IndexedDB of the product's origin. |
+| ADMITTED(entry, role) | `keys/me` answered entry and role: the key is a keyhole (child). |
+| NOT_ADMITTED | `keys/me` answered `not_signed_in`: the key is in no entry. |
+
+| From | Trigger (guard) | Writes / sends | To |
+|---|---|---|---|
+| NONE | `makeRequest`: a fresh key, the sign-in (nonce lbw1 + id + key) gives a token whose sub is the account | key and account written; the QR shown | KEY(account) |
+| KEY(a) | `makeRequest` and the sign-in's account is a | nothing new written; the QR shown | KEY(a) |
+| KEY(a) | `makeRequest` and the sign-in's account is another | LEAVE: `keys/leave` signed with the old key (a failure never holds anything back) | LEAVING |
+| LEAVING | the leave answered or failed | DELETE: the old key and its account deleted | NONE |
+| NONE | the same `makeRequest` goes on: a NEW key, the sign-in again (the nonce is bound to the key), the account known | key and account written; the QR shown | KEY(b) |
+| KEY(a) | `deleteKey` (the product's account deletion, after `leave()`) | key and account deleted | NONE |
+| KEY(a) | `me()` and the server knows the key | nothing | ADMITTED |
+| KEY(a) | `me()` and the server answers `not_signed_in` | nothing (exit: a new QR read by a parent's phone) | NOT_ADMITTED |
+| NOT_ADMITTED | a parent's phone admits the key | none on the browser | the next `me()`: ADMITTED |
+| ADMITTED | `leave()` (`keys/leave`) | keyhole removed on the server; the key stays | NOT_ADMITTED |
+| any | cleared site data, eviction | the key gone | NONE (a new key, admitted again) |
+A KeyStore that fails at the switch leaves no key and no QR (the error is the store's code). The token is never written anywhere in the browser; it lives in memory until the QR is built.
+
+### 6b. The phone's `answerBrowser` (`answer` routes an lbw1 link to it)
+CONFIG (no admit: `admit_missing`) -> PARSE (`qr_invalid`; the shared cases of vectors/browser/cases.json) -> TOKEN (provider's keys, issuer, audience among the phone's audiences, expiry, a non-empty subject, nonce = the lbw1 nonce: `request_invalid`, `request_expired`, `other_request`) -> SAME_ACCOUNT (not signed in: `signin_required`; another subject or provider: `other_account`) -> CONFIRM (role child; false: DECLINED, nothing sent) -> RECHECK (the sign-in again: `signin_required`, `other_account`) -> KEY (the phone's own key for that account; none: `no_key`) -> SIGN (the add: appId, the browser's key, child, now, signer = its key) -> ADMIT (`POST keys/admit` through the product's `KeyholeClient` with the phone's own signed header; the server's code is the error) -> ADMITTED (Taken) or DECLINED. Every refusal sends nothing to the browser (there is no connection) and nothing is kept. Exit for every refusal: the person fixes the cause on the phone (sign in, configure, the right account), and the browser shows a new QR (the old token may be spent: Apple about 10 minutes).
+
+### 6c. The server's `keys/admit`
+Guards, in order: `bad_request`; `add_invalid` (role not child, or the add's key is the caller's); `add_not_yours` (signer is not the caller); `signer_not_parent` (a child's key; exit: the parent's phone); `add_invalid` (signature, canonical, low s); `time_off` (|issued − now| > 10 minutes; exit: a new QR and a fresh add); `add_used` (the same add again; exit: a new QR). Each protects an entry against a stranger or a replay adding a keyhole, and each leaves by a new call. On success: the key is a child of the caller's entry (`added`; already a child there: nothing; a child elsewhere: it moves; the parent of another entry: `joined`), the used-add record is kept until issued + 10 minutes. `keys/me`: a keyhole answers entry and role; any other signed key answers `not_signed_in` (exit: admission).

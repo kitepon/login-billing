@@ -196,6 +196,14 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
     Check(cases["qr"]!["cases"]!.AsArray().All(c => DesktopLocal.IsLibraryQR(c!["qr"]!.GetValue<string>()) == (c["expect"]!["error"] is null))
         && !DesktopLocal.IsLibraryQR("lbq1:AAAAAAAAAAAAAAAAAAAAAA") && !DesktopLocal.IsLibraryQR("lbq2:AAAAAAAAAAAAAAAAAAAAAA.0123456789ABCDEF")
         && !DesktopLocal.IsLibraryQR("https://example.com/") && !DesktopLocal.IsLibraryQR("WIFI:S:home;;"), "1.53 IsLibraryQR: the join link and the bare lbq4 text are the library's; lbq1, lbq2 and a foreign text are not");
+    // 1.57: every case of vectors/browser/cases.json: ParseBrowserQr takes exactly the ok ones (with their fields), IsLibraryQR agrees.
+    {
+        var browser = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "vectors", "browser", "cases.json")))!["cases"]!.AsArray();
+        string BrowserGot(string qr) { try { var b = LocalWire.ParseBrowserQr(qr); return b.Id + "|" + b.Key + "|" + b.Provider + "|" + b.Token; } catch (LoginBillingException e) { return "error:" + e.Code; } }
+        Group("browser", browser.Select(c => (c!["name"]!.GetValue<string>(), BrowserGot(c["qr"]!.GetValue<string>()),
+            c["ok"]!.GetValue<bool>() ? string.Join("|", c["id"], c["key"], c["provider"], c["token"]).Replace("\"", "") : "error:qr_invalid")));
+        Check(browser.All(c => DesktopLocal.IsLibraryQR(c!["qr"]!.GetValue<string>()) == c["ok"]!.GetValue<bool>()), "1.57 IsLibraryQR: the join link of a browser is the library's, exactly the cases with ok true; the bare lbw1 text is not");
+    }
     {
         var made = LocalWire.ParseQr(LocalWire.MakeQr(fid, fkey, [IPAddress.Parse("192.168.1.20"), IPAddress.Parse("fd12:3456:789a::5")], 4321, "cmEC2Iir2IofvEStNOQwW8fHv7RUhokZwRTrzm2Tz50"));
         Check(made.Id == fid && made.Key.SequenceEqual(fkey) && made.Port == 4321 && made.Addresses.Count == 2 && made.Hash is not null, "1.36 local form: a made QR is parsed back as made");
@@ -465,7 +473,7 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             Func<string, string> Honest(JsonNode? addNode, string sub = "subject-A") => id => Jwt(androidClient, SignerOf(addNode) is { } sg && Keyholes.IsPoint(sg) ? Keyholes.AddNonce(id, sg) : LocalProofs.Nonce("lbp2", id), sub);
             Func<string, string> Plain(string sub = "subject-A") => id => Jwt(androidClient, LocalProofs.Nonce("lbp2", id), sub);
             // pt: how the phone makes its token (null: it sends none, only for a "none" reply).
-            async Task<(LocalRequest Req, JsonNode Hello, string Outcome, string? Hash)> KhRun(LocalKeyholes? setup, bool none, JsonNode? addNode, Func<string, string>? pt = null, bool noPt = false, bool handOver = false, LocalConfig? cfg = null)
+            async Task<(LocalRequest Req, JsonNode Hello, string Outcome, string? Hash, string? Back)> KhRun(LocalKeyholes? setup, bool none, JsonNode? addNode, Func<string, string>? pt = null, bool noPt = false, bool handOver = false, LocalConfig? cfg = null)
             {
                 var local = NewLocal(kh: setup, cfg: cfg);
                 var req = await local.MakeRequestAsync("google", OpenBrowser, handOver: handOver);
@@ -475,7 +483,8 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                 var phone = Phone(req.Qr, none ? ReplyJson(id, "none", pt: token, add: addNode) : ReplyJson(id, "apple", jws: AppleJws(), pt: token, add: addNode));
                 string outcome;
                 try { outcome = (await waiting).ProductId; } catch (LoginBillingException e) { outcome = e.Code; }
-                return (req, JsonNode.Parse((await phone).Hello!)!, outcome, hash);
+                var (helloText, back) = await phone;
+                return (req, JsonNode.Parse(helloText!)!, outcome, hash, back);
             }
             var good = Keyholes.SignAdd(parent, khApp, myPub, "child", nowMs);
 
@@ -496,9 +505,13 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             Check(withNone.Outcome == "not_paid" && withNone.Req.Add == good, "1.48 K1 local form: a none reply with the same account's pt made with the add's nonce ends not_paid and keeps the add");
             // 1.56: the add is taken once the pt has verified, before the proof is judged: a proof the device's own rules refuse ends with its own code and leaves the add.
             var refused = await KhRun(kh, false, good.ToJson(), cfg: config with { Apple = null });
-            Check(refused.Outcome == "not_this_app" && refused.Req.Add == good, "1.56 local form: a paid reply whose proof the device's rules refuse (no apple rules) still exposes request.Add, and ends with its own code");
+            Check(refused.Outcome == "not_this_app" && refused.Req.Add == good && refused.Back == Taken, "1.56, 1.57 local form: a paid reply whose proof the device's rules refuse (no apple rules) still exposes request.Add, ends with its own code, and the phone gets taken");
+            var freeCfg = config with { Apple = null, Play = null };
+            var freePaid = await KhRun(kh, false, good.ToJson(), cfg: freeCfg);
+            var freeNone = await KhRun(kh, true, good.ToJson(), cfg: freeCfg);
+            Check(freePaid.Outcome == "not_this_app" && freePaid.Req.Add == good && freeNone.Outcome == "not_paid" && freeNone.Req.Add == good, "1.56 local form: a host built with neither rule is admitted by a paid reply (its proof ends not_this_app) and by a none reply");
             var refusedBadPt = await KhRun(kh, false, good.ToJson(), Honest(good.ToJson(), "subject-B"), cfg: config with { Apple = null });
-            Check(refusedBadPt.Outcome == "other_account" && refusedBadPt.Req.Add is null, "1.56 local form: a refused proof with another account's pt exposes no add");
+            Check(refusedBadPt.Outcome == "other_account" && refusedBadPt.Req.Add is null && refusedBadPt.Back is null, "1.56, 1.57 local form: a refused proof with another account's pt exposes no add and the phone gets no taken");
             var noAdd = await KhRun(kh, false, null);
             Check(noAdd.Outcome == "monthly" && noAdd.Req.Add is null, "1.47 local form: a reply with no add leaves Add null");
 
@@ -1129,7 +1142,7 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                 var outcome = await Got(waiting);
                 Check(outcome == "ok" && local.PaidUntil() is not null && await phone == Taken, "1.44 F2 local form: an accept that claimed the open request writes and completes it though the 10 minutes end meanwhile (the wait and the record agree: " + outcome + ")");
             }
-            // 1.44 F4: PaidUntil never fails: a record that does not parse pays nothing (a new QR then replaces it); a part with no store configured fails when it is constructed.
+            // 1.44 F4: PaidUntil never fails: a record that does not parse pays nothing (a new QR then replaces it). 1.56: a device that sells nothing may leave both rules out.
             {
                 var kept = new MemoryPassStore();
                 kept.Write(new StoredPass("this is not json", "local", null));
@@ -1138,7 +1151,7 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                 kept.Write(new StoredPass("[1]", "local", null));
                 Check(Paid(local.PaidUntil) == "null" && local.SignedInProvider is null, "1.44 F4 local form: a kept record that is JSON but no object pays nothing");
                 string Built() { try { _ = new DesktopLocal(new LocalConfig(config.Audiences, desktopClient), new MemoryPassStore(), google); return "built"; } catch (Exception e) { return e.GetType().Name; } }
-                Check(Built() == "ArgumentException", "1.44 F4 local form: a DesktopLocal with neither Apple nor Play is refused when it is constructed (ArgumentException)");
+                Check(Built() == "built", "1.56 local form: a DesktopLocal with neither Apple nor Play is built (a device that sells nothing)");
                 var onlyApple = new MemoryPassStore();
                 var playOnly = new DesktopLocal(config with { Apple = null }, onlyApple, google) { Clock = () => now, Addresses = () => [IPAddress.Loopback] };
                 onlyApple.Write(new StoredPass(new JsonObject { ["provider"] = "apple", ["sub"] = "s", ["reply"] = new JsonObject { ["s"] = "apple", ["jws"] = AppleJws() } }.ToJsonString(), "local", null));

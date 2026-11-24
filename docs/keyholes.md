@@ -1,4 +1,4 @@
-# Keyholes: the parts' shared wire (contract 1.47, section 11; 1.48, section 11.9; 1.49, section 11.12)
+# Keyholes: the parts' shared wire (contract 1.47, section 11; 1.48, section 11.9; 1.49, section 11.12; 1.57, a browser as a child)
 
 A product that has a server knows a device by the device's own key. The server keeps only keyholes { public key, role } in entries. It never checks a sign-in or a payment. Every part follows this page and checks every case of `vectors/keyholes/cases.json` (made by `vectors/keyholes/make.mjs`).
 
@@ -98,7 +98,7 @@ add
   - A phone that would sign checks the hello first: `k` must be a 65-byte point on P-256 and `r` parent or child, else `request_invalid` before the confirm. A phone that would not sign (no keyholes, no key of its own account) ignores `k` and `r` beyond the hash.
   - The parent keeps nothing.
 - **Wanting device:** keeps the reply's `add` only when (1.48 K1) the reply's `pt` verifies as a token of the request's own provider with the add nonce of that add's `signer`, and its subject is this device's own; and the add verifies, names the key and role its hello carried and is for its app id. Any other add is ignored and never changes the paid result:
-  - A paid reply: its `pt` is checked with the add nonce when the reply's add has a `signer` that is a canonical 65-byte point, else with `nonce("lbp2", id)`. 1.56 (0.23.1): the add is taken as soon as that `pt` has verified (provider, this device's subject, the add's nonce), before the store proof is judged. A proof the device's own rules refuse (no apple or play rules, `sandbox_refused`, `product_unknown`, `not_this_app`) ends the paid result with its own code and leaves the add on the request. Admission does not depend on payment. Everything else as section 10.
+  - A paid reply: its `pt` is checked with the add nonce when the reply's add has a `signer` that is a canonical 65-byte point, else with `nonce("lbp2", id)`. 1.56 (0.23.1): the add is taken as soon as that `pt` has verified (provider, this device's subject, the add's nonce), before the store proof is judged. A proof the device's own rules refuse (no apple or play rules, `sandbox_refused`, `product_unknown`, `not_this_app`) ends the paid result with its own code and leaves the add on the request. Admission does not depend on payment. 1.57 (0.24.0): the wanting device also sends `taken` before it fails (the add was taken and the reply was used), so the phone reports sent, not `device_refused`; `awaitPaid` still ends with the proof's own code. A reply that fails before the add is taken (a bad `pt`, another account's) sends nothing: `device_refused`. Everything else as section 10.
   - A `none` reply: not paid as before; its add is kept only behind a `pt` as above, otherwise there is no add and no error.
   - A reply whose `pt` fails (or is missing, or another account's) exposes no add. It returns the reply's `add` to the product with the request's result. That is `awaitPaid`'s answer plus `add`, or for not_paid the `add` on the error. The product, or the part's `KeyholeClient.sendAdd`, sends it.
 
@@ -110,6 +110,8 @@ add
 | `keys/accept` | `{ "add": {…} }` | see below | 200 `{ entry, role }` |
 | `keys/others` | `{}` | caller is a parent | 200 `{ removed: n }`; child: 403 `not_parent` |
 | `keys/leave` | `{}` | caller in an entry | 200 `{}` |
+| `keys/admit` (1.57) | `{ "add": {…} }` | the caller is a parent and signs an add for a browser's key as a child; see "admit" below | 200 `{ entry, role: "child" }` |
+| `keys/me` (1.57) | `{}` | the caller is a keyhole | 200 `{ entry, role }`; a key in no entry: 401 `not_signed_in` |
 
 **accept, in this order:**
 1. `add.key` equals the request's k. Otherwise 403 `add_not_yours`: a stranger cannot move a keyhole.
@@ -130,7 +132,76 @@ add
 
 **leave:** removes the caller's own keyhole (`removed`; `emptied` when it was the last). The client deletes its key afterwards, also when the server cannot be reached.
 
+**admit (1.57), in this order.** A browser cannot listen on the local network, so it is admitted through the server by the phone. The caller is the phone, the add is for the browser's key:
+1. The body is JSON `{ "add": {…} }` and the add has the five fields (`key`, `role`, `issued`, `signer`, `s`) of the right types. Otherwise 400 `bad_request`.
+2. `add.role` is `child` and `add.key` is not the request's k. Otherwise 403 `add_invalid` (a browser is never a parent, and a phone does not admit itself).
+3. `add.signer` equals the request's k (the phone signs the add and sends it with its own key). Otherwise 403 `add_not_yours`. (In accept the add's key is the caller; here the add's signer is.)
+4. The caller is the parent of an entry now. Otherwise 403 `signer_not_parent` (a child's key is refused: only the parent admits).
+5. The add's text verifies under `add.signer` (canonical key and signature, low s). Otherwise 403 `add_invalid`.
+6. |issued − now| ≤ 600000. Otherwise 401 `time_off` with now.
+7. The add was not taken before: the record is `a:` + b64u(SHA-256(UTF-8 of the add's signed text)), kept until issued + 600000. Otherwise 409 `add_used`.
+
+Then the key goes into the caller's entry by the same last step as accept (one shared tail in the code), with role child: already there as a child, nothing changes; a child elsewhere moves alone (`removed`, `added`, `emptied` for an emptied old entry); the parent of another entry joins as accept says (`joined`). The new key is an `added` child of the caller's entry. The answer is `{ entry, role: "child" }`. Nothing else is written; the server never sees a token, a subject or a provider.
+
+**me (1.57):** `verify(request)` and the answer `{ entry, role }`; a key that is in no entry is 401 `not_signed_in` (the signed-request check 5). It is how a browser learns it is admitted.
+
 **Errors** are `{ "error": code }` with the status above. Bad JSON, a role other than parent or child, or an add with fields of the wrong type is 400 `bad_request`; a malformed signer key or add signature is 403 `add_invalid`. A failing store is 500 `internal`. The handler never echoes input.
+
+## A browser as a child (contract 1.57, library 0.24.0)
+A browser is a device with a key and a keyhole like any other, but it cannot listen on the local network, so a phone admits it through the product's server. The server still checks no sign-in and no payment and keeps only keyholes. The browser's part is the web part (`@kitepon/login-billing/web`, `js/src/web`, one dependency: qrcode-generator 2.0.4). Paid state is the product's, not the library's.
+
+### The browser device
+- **Key:** an ECDSA P-256 key pair made with WebCrypto, **non-extractable** (the private key can never be read out), kept as a `CryptoKeyPair` with the account hash `hex(SHA-256(provider + ":" + subject))` in IndexedDB of the product's origin. Never synced. Where the tab is cleared or Safari evicts the site's data (after 7 idle days), the key is gone: a new key, admitted again.
+- **KeyStore:** an interface `get` / `put` / `delete`; `IndexedDbKeyStore` (the browser) and `MemoryKeyStore` (tests). A product or a test gives the store to `BrowserDevice(appId, store)`; nothing else is global.
+- **header(method, url, body):** the signed request of "Signed request" above, exactly: text `lbk1|req|appId|k|METHOD|path+query|b64u(SHA-256 body)|origin|t|n` (one per line), ECDSA P-256 as raw r ‖ s with low s, the header `Login-Billing-Key: v1 k=… t=… n=… s=…`. The origin is the url's. `pub` is the public key (87 characters).
+- **One key per account:** `forAccount(account)` gives the kept key when the kept account is that account. The first sign-in makes the key; signing in as another account than the kept key's means **leave** (a signed `keys/leave` with the old key, never holding anything back when it fails), then the old key is **deleted**, then a **new** key is made, as in "The device's key". `deleteKey` is the product's account deletion (after leave).
+- **me() and leave():** helpers over `fetch` that send `keys/me` and `keys/leave` with the signed header. A browser learns it is admitted by `me()`: its entry and role, or `not_signed_in` while it is not.
+
+### The browser's request and its QR (lbw1)
+`makeRequest({ provider, signIn })` returns `{ id, qr, svg }`:
+1. A candidate key: the kept one, or a fresh one. `id` = 16 random bytes, b64u.
+2. `nonce` = `b64u(SHA-256("lbw1|" + id + "|" + key))` (UTF-8; `key` is the 87-character text as sent). The product's `signIn(nonce)` returns the identity token with that nonce (the glue below).
+3. The account comes from the token's `sub` (read only; the phone checks the token). Another account than the kept key's: leave, delete, a new key, and sign in again (the nonce is bound to the key). The key and the account are kept once the account is known.
+4. `qr` is the text, `svg` the same text as an SVG (qrcode-generator, error correction level L, quiet zone 4).
+
+**Text (join link only; there is no bare form):**
+
+```
+https://login-billing.kitepon.dev/join/<appId>#lbw1:<id>.<key>.<provider>.<token>
+```
+
+- The link's rules are the lbq4 link's: https, that host, path `/join/<appId>` with the app id `[A-Za-z0-9._-]{1,128}`, no query, no deeper path, a fragment. Anything else is `qr_invalid`.
+- The fragment is `lbw1:` and four parts split on `.` **with limit 4**, because the token holds two dots: `id` = canonical b64u of 16 bytes (22 characters); `key` = canonical b64u of a 65-byte uncompressed P-256 point on the curve (87 characters); `provider` = `google` or `apple` (lower case); `token` = the identity JWT, three non-empty parts. A part that fails is `qr_invalid`.
+- The role is always child; it is not in the text.
+- The token's nonce claim equals the nonce above exactly, for Google and for Apple (as `lbl2` and `lbp2` do).
+- Every part's `isLibraryQR` or scanner accepts exactly the cases of `vectors/browser/cases.json` with `ok: true` and refuses the others, and so does its parser. The bare `lbw1:` text is refused; the `lbq4:` cases are unchanged.
+
+### The browser's sign-in glue
+The browser signs in itself with the provider, on the product's page, and the token stays in the page; it is never sent to the product's server. It goes to the phone only inside the QR, on the screen.
+- **Google:** Google's OAuth popup (`response_type=id_token`, `scope=openid`, the nonce, a `state`, the redirect to the page's own origin; the token is read from the fragment of the return, and only with the page's own state). **Never Google Identity Services:** its credential carries e-mail, name and picture, and the token is shown in a QR to anyone who sees the screen. With scope openid alone the token holds no e-mail, name or picture.
+- **Apple:** Sign in with Apple JS, `AppleID.auth.init` with the Services ID and `usePopup`, `signIn` with **no scope** and the nonce and state.
+- The product's web client id (Google) or Services ID (Apple) must be among the audiences of the phone that answers.
+- These two are thin browser glue; everything else of the part runs on a memory store in tests.
+
+### What the phone checks and does (`answerBrowser`; `answer` routes an lbw1 link to it)
+In this order; each failure ends it with its code and sends nothing:
+1. No admit configured (the phone's `LocalKeyholes` has none): `admit_missing`, before anything is asked of the person.
+2. Parse the link as above: `qr_invalid`.
+3. The token (same checks as every identity token: format, signature by the provider's keys, issuer, audience among the phone's audiences, not expired, subject not empty, nonce = the lbw1 nonce of this id and key): `request_invalid`, `request_expired`, `other_request`.
+4. The phone's kept sign-in is the same provider and subject: not signed in `signin_required`, another subject `other_account` (the phone checks the person is the same; no sheet).
+5. The product's confirm, told the role `child`. Declined: nothing is sent.
+6. The kept sign-in again (signed out meanwhile `signin_required`, another account `other_account`), then its own key for that account (none: `no_key`; a key is never made while answering).
+7. It signs an add (`appId`, the browser's key, `child`, now, the phone's own key as signer) and sends `POST keys/admit { add }` through the product's `KeyholeClient` (that client's origin and signed header, signed with the phone's own key). The product's answers keep their codes (`signer_not_parent` when the phone is a child, `add_used`, `time_off` and the others above).
+The result is Taken (admitted) or Declined (step 5). The phone keeps nothing. The phone gets the product's client through the keyholes setting: Kotlin `LocalKeyholes(appId, keys, admit, leave)` (`admit` is a `BrowserAdmit`, which `KeyholeClient` implements; a plain interface, so a trailing lambda still binds to `leave`), Swift `LocalKeyholes(appId:keys:leave:admit:)` (`admit` is the client's `admit`).
+
+### Stated limits
+- **QR density:** the token is about 0.9 to 1.3 KB, a QR of versions 23 to 28 at level L. The product shows the SVG at **700 px or larger**; a smaller QR is not readable.
+- **The token on the screen:** anyone who sees the screen sees the token for its lifetime (Google about 1 hour, Apple about 10 minutes). The QR is read within the token's life.
+- **The token never goes to the server.** Only the add (the browser's key, the role child, the phone's key, a time, a signature) does.
+- **CORS:** the product's server must allow the `Login-Billing-Key` request header for the page's origin (and the `POST` method), or the browser's signed calls fail.
+- **Browser profile:** cleared site data, another browser or Safari's 7-day eviction means a new key, admitted again by a parent's phone.
+- **The phone must be online** (it calls the product's server); it need not be on the browser's network.
+- **Paid state is the product's.** The library adds nothing for it.
 
 ## Events (the server part to the product)
 `{ type: "added" | "removed", entry, key, role }`, `{ type: "joined", from, into }`, `{ type: "emptied", entry }`. They are called after the write. A handler that throws or rejects never fails the change.
@@ -151,6 +222,10 @@ Entry ids are 16 random bytes, b64u, and never change. The store holds nothing e
 ## Server part API (`@kitepon/login-billing/server`)
 - `createKeyholes({ appId, origin, store, now?, onEvent? })`. It returns:
   - `verify(request)`: `{ entry, key, role }`, or throws the error above, for the product's own routes.
-  - `handle(request)`: answers the four routes. `request.path` is the full path with query as received (the prefix is part of the signed text, so the product never strips it); the route is the path's end `/keys/start`, `/keys/accept`, `/keys/others` or `/keys/leave`. Any other route or method: 404 `not_found`, before any signature check. It answers a web Response (JSON, no-store).
+  - `handle(request)`: answers the six routes. `request.path` is the full path with query as received (the prefix is part of the signed text, so the product never strips it); the route is the path's end `/keys/start`, `/keys/accept`, `/keys/admit`, `/keys/me`, `/keys/others` or `/keys/leave`. Any other route or method: 404 `not_found`, before any signature check. It answers a web Response (JSON, no-store).
 - request = `{ method, path, headers, body: Uint8Array }`.
 - WebCrypto only (workerd).
+
+## Web part API (`@kitepon/login-billing/web`, 1.57)
+- `BrowserDevice(appId, store)`: `header(method, url, body)`, `pub`, `forAccount`, `deleteKey`, `makeRequest({ provider, signIn })` -> `{ id, qr, svg }`, `me()`, `leave()`. `KeyStore` (`get`, `put`, `delete`), `IndexedDbKeyStore`, `MemoryKeyStore`. `qrSvg(text)` (level L, quiet zone 4). `signInGoogle` and `signInApple`: the browser glue above.
+- WebCrypto, IndexedDB and `fetch` only; one dependency, qrcode-generator 2.0.4. Nothing here sends a token to a server.

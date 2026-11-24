@@ -22,9 +22,9 @@ final class TestIdP: @unchecked Sendable {
         jwks = try! JSONSerialization.data(withJSONObject: ["keys": [["kty": "RSA", "kid": "k1", "alg": "RS256", "n": Binding.b64u(n), "e": Binding.b64u(e)]]])
     }
 
-    func token(_ provider: String, sub: String, nonce: String, now: Date, expiresIn: Double = 3000) -> String {
+    func token(_ provider: String, sub: String, nonce: String, now: Date, expiresIn: Double = 3000, aud audience: String? = nil) -> String {
         let iss = provider == "apple" ? "https://appleid.apple.com" : "https://accounts.google.com"
-        let aud = provider == "apple" ? "dev.example.app" : "ios-client.apps.googleusercontent.com"
+        let aud = audience ?? (provider == "apple" ? "dev.example.app" : "ios-client.apps.googleusercontent.com")
         func part(_ o: [String: Any]) -> String { Binding.b64u(try! JSONSerialization.data(withJSONObject: o)) }
         let iat = now.timeIntervalSince1970 - 60
         let signing = part(["alg": "RS256", "kid": "k1", "typ": "JWT"]) + "." + part(["iss": iss, "aud": aud, "sub": sub, "iat": iat, "exp": now.timeIntervalSince1970 + expiresIn, "nonce": nonce])
@@ -45,10 +45,12 @@ enum LF {
     /// One device. The provider's token carries `sub` (a box, so a test can change account between two sheets).
     static func device(sub: Locked<String> = Locked("acct-1"), store: PassStore = InMemoryPassStore(), purchases: [OwnPurchase] = [], addresses: [String] = ["127.0.0.1"],
                        clock: Locked<Date> = Locked(now), lifetime: TimeInterval = 600, openWait: TimeInterval = 5, freeAccounts: [String] = [],
-                       keyholes: LocalKeyholes? = nil, log: (@Sendable (String) -> Void)? = nil, jwks: @escaping @Sendable (String) async throws -> Data = { _ in idp.jwks }, sheet: @escaping @Sendable (String) -> Void = { _ in }) -> LocalForm {
-        let rules = LocalRules(apple: LocalVectors.appleRules(sandbox: false), play: LocalVectors.playRules(), audiences: ["ios-client.apps.googleusercontent.com", "dev.example.app"], freeAccounts: freeAccounts)
+                       keyholes: LocalKeyholes? = nil, log: (@Sendable (String) -> Void)? = nil, apple: AppleRules = LocalVectors.appleRules(sandbox: false),
+                       audiences: [String] = ["ios-client.apps.googleusercontent.com", "dev.example.app"], appleWeb: AppleWebRules? = nil,
+                       browser: @escaping @Sendable (URL) async throws -> Void = { _ in }, returnTimeout: TimeInterval = 10, jwks: @escaping @Sendable (String) async throws -> Data = { _ in idp.jwks }, sheet: @escaping @Sendable (String) -> Void = { _ in }) -> LocalForm {
+        let rules = LocalRules(apple: apple, play: LocalVectors.playRules(), audiences: audiences, freeAccounts: freeAccounts, appleWeb: appleWeb)
         let seams = LocalSeams(jwks: jwks, identity: { provider, nonce in sheet(provider); return idp.token(provider, sub: sub.value, nonce: nonce, now: clock.value) },
-                               now: { clock.value }, addresses: { addresses }, allow: { allow($0) }, purchases: { purchases }, lifetime: lifetime, connectTimeout: 2, openWait: openWait, helloWait: 5, takenWait: 5)
+                               now: { clock.value }, addresses: { addresses }, allow: { allow($0) }, purchases: { purchases }, lifetime: lifetime, connectTimeout: 2, openWait: openWait, helloWait: 5, takenWait: 5, openBrowser: browser, returnTimeout: returnTimeout)
         return LocalForm(rules: rules, store: store, seams: seams, keyholes: keyholes, log: log)
     }
 

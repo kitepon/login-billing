@@ -76,7 +76,7 @@ public sealed class LocalForm(Context context, string serverClientId, LocalConfi
     private readonly DotnetLocalForm lf = new(context.ApplicationContext ?? context, serverClientId, JsonSerializer.Serialize(config, Wire.Default.LocalConfig), storageName,
         log is null ? null : new LogBridge(log), keyholes?.AppId);
 
-    /// <summary>1.53 (11.12): true for exactly what the library's own scanner accepts (the join link and the bare lbq4 text; the older lbq1 and lbq2 texts are refused). An in-app reader hands every scanned text here first and, when true, to <see cref="AnswerAsync(Activity, string, Func{Task{bool}})"/>; it never matches the library's forms itself.</summary>
+    /// <summary>1.53 (11.12): true for exactly what the library's own scanner accepts (the join link and the bare lbq4 text, and a browser's join link, lbw1, 1.57; the older lbq1 and lbq2 texts are refused). An in-app reader hands every scanned text here first and, when true, to <see cref="AnswerAsync(Activity, string, Func{Task{bool}})"/>; it never matches the library's forms itself.</summary>
     public static bool IsLibraryQR(string text) => DotnetQr.IsLibraryQR(text);
 
     /// <summary>A product duty: call in the activity's OnCreate (before it starts), so the library can ask for local network access where Android requires it.</summary>
@@ -98,7 +98,7 @@ public sealed class LocalForm(Context context, string serverClientId, LocalConfi
     /// <summary>1.48 11.10: whether this device is signed in, with which provider, and the account's hash; null when no sign-in is kept.</summary>
     public LocalSignIn? KeptSignIn() => lf.KeptSignInJson() is { } json ? JsonSerializer.Deserialize(json, Wire.Default.LocalSignIn) : null;
 
-    /// <summary>The phone's role: reads <paramref name="qr"/>, checks it is this phone's own account (other_account), asks <paramref name="confirm"/>, sends this phone's purchase.</summary>
+    /// <summary>The phone's role: reads <paramref name="qr"/>, checks it is this phone's own account (other_account), asks <paramref name="confirm"/>, sends this phone's purchase. A browser's join link (lbw1, 1.57) is answered with no purchase and no local network: the browser's key is admitted as a child through the <see cref="Keyholes"/> of the same storage name (admit_missing when there is none; no_key when this phone has no key for its account): Taken when admitted, Declined when the person says no.</summary>
     public async Task<LocalAnswered> AnswerAsync(Activity activity, string qr, Func<Task<bool>> confirm) =>
         Answered(await Calls.Call(cb => lf.Answer(activity, qr, new ConfirmBridge(confirm), cb)));
 

@@ -1,5 +1,9 @@
 package dev.kitepon.loginbilling.dotnet
 
+import dev.kitepon.loginbilling.core.Add
+import dev.kitepon.loginbilling.core.BrowserAdmit
+import dev.kitepon.loginbilling.core.Keyholes
+import dev.kitepon.loginbilling.core.LoginBillingException
 import dev.kitepon.loginbilling.core.MemoryDeviceKeys
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -9,7 +13,7 @@ import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 
-/** 1.48: one DeviceKeys per storage name for DotnetKeyholes and DotnetLocalForm together, and the leave of the client under that name. */
+/** 1.48: one DeviceKeys per storage name for DotnetKeyholes and DotnetLocalForm together, and the leave of the client under that name; 1.57: and its admit. */
 class KeyRegistryTest {
     @Test fun oneStoreForOneName() {
         val r = KeyRegistry()
@@ -28,6 +32,19 @@ class KeyRegistryTest {
         go.countDown()
         assertEquals(1, got.map { System.identityHashCode(it.get()) }.toSet().size)
         pool.shutdown()
+    }
+
+    @Test fun theAdmitIsTheOneRegisteredUnderTheNameAndWithoutOneItIsAdmitMissing() = runBlocking {
+        val r = KeyRegistry()
+        val key = MemoryDeviceKeys().keyFor("google", "s")
+        val add = Keyholes.signAdd("dev.example.app", key, Keyholes.newSoftwareKey().second, "child", 1L)
+        val admit = r.admitFor("shop") // asked for before any client exists
+        assertEquals("admit_missing", try { admit.admit(add); "none" } catch (e: LoginBillingException) { e.code })
+        val sent = mutableListOf<String>()
+        r.registerAdmit("shop", object : BrowserAdmit { override suspend fun admit(add: Add) { sent += add.key } })
+        admit.admit(add)
+        assertEquals("admit_missing", try { r.admitFor("other").admit(add); "none" } catch (e: LoginBillingException) { e.code })
+        assertEquals(listOf(add.key), sent)
     }
 
     @Test fun theLeaveIsTheOneRegisteredUnderTheNameWhenItWasRegistered() = runBlocking {
