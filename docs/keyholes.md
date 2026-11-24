@@ -16,6 +16,7 @@ A product that has a server knows a device by the device's own key. The server k
   - The same account goes on with the same key.
   - Another account means **leave** (below), then the key is deleted and a new one made. The leave is the one the product gives with its keyholes setting (its KeyholeClient's leave); with none given, the key is deleted with no server call, as when the server cannot be reached.
   - The key the switch answers is the one the hello carries.
+  - A key store that fails at the switch leaves no key: the request carries no k (so no add), and the sign-in and the paid check go on. A failing leave never holds the switch back.
 - **Account deletion:** the product's account deletion calls `deleteKey` (after leave).
 - **Where it lives:**
 
