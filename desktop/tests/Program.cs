@@ -506,6 +506,10 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             // 1.56: the add is taken once the pt has verified, before the proof is judged: a proof the device's own rules refuse ends with its own code and leaves the add.
             var refused = await KhRun(kh, false, good.ToJson(), cfg: config with { Apple = null });
             Check(refused.Outcome == "not_this_app" && refused.Req.Add == good && refused.Back == Taken, "1.56, 1.57 local form: a paid reply whose proof the device's rules refuse (no apple rules) still exposes request.Add, ends with its own code, and the phone gets taken");
+            var freeCfg = config with { Apple = null, Play = null };
+            var freePaid = await KhRun(kh, false, good.ToJson(), cfg: freeCfg);
+            var freeNone = await KhRun(kh, true, good.ToJson(), cfg: freeCfg);
+            Check(freePaid.Outcome == "not_this_app" && freePaid.Req.Add == good && freeNone.Outcome == "not_paid" && freeNone.Req.Add == good, "1.56 local form: a host built with neither rule is admitted by a paid reply (its proof ends not_this_app) and by a none reply");
             var refusedBadPt = await KhRun(kh, false, good.ToJson(), Honest(good.ToJson(), "subject-B"), cfg: config with { Apple = null });
             Check(refusedBadPt.Outcome == "other_account" && refusedBadPt.Req.Add is null && refusedBadPt.Back is null, "1.56, 1.57 local form: a refused proof with another account's pt exposes no add and the phone gets no taken");
             var noAdd = await KhRun(kh, false, null);
@@ -1138,7 +1142,7 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                 var outcome = await Got(waiting);
                 Check(outcome == "ok" && local.PaidUntil() is not null && await phone == Taken, "1.44 F2 local form: an accept that claimed the open request writes and completes it though the 10 minutes end meanwhile (the wait and the record agree: " + outcome + ")");
             }
-            // 1.44 F4: PaidUntil never fails: a record that does not parse pays nothing (a new QR then replaces it); a part with no store configured fails when it is constructed.
+            // 1.44 F4: PaidUntil never fails: a record that does not parse pays nothing (a new QR then replaces it). 1.56: a device that sells nothing may leave both rules out.
             {
                 var kept = new MemoryPassStore();
                 kept.Write(new StoredPass("this is not json", "local", null));
@@ -1147,7 +1151,7 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                 kept.Write(new StoredPass("[1]", "local", null));
                 Check(Paid(local.PaidUntil) == "null" && local.SignedInProvider is null, "1.44 F4 local form: a kept record that is JSON but no object pays nothing");
                 string Built() { try { _ = new DesktopLocal(new LocalConfig(config.Audiences, desktopClient), new MemoryPassStore(), google); return "built"; } catch (Exception e) { return e.GetType().Name; } }
-                Check(Built() == "ArgumentException", "1.44 F4 local form: a DesktopLocal with neither Apple nor Play is refused when it is constructed (ArgumentException)");
+                Check(Built() == "built", "1.56 local form: a DesktopLocal with neither Apple nor Play is built (a device that sells nothing)");
                 var onlyApple = new MemoryPassStore();
                 var playOnly = new DesktopLocal(config with { Apple = null }, onlyApple, google) { Clock = () => now, Addresses = () => [IPAddress.Loopback] };
                 onlyApple.Write(new StoredPass(new JsonObject { ["provider"] = "apple", ["sub"] = "s", ["reply"] = new JsonObject { ["s"] = "apple", ["jws"] = AppleJws() } }.ToJsonString(), "local", null));

@@ -133,7 +133,6 @@ public sealed class DesktopLocal
     public DesktopLocal(LocalConfig config, IPassStore store, HttpMessageHandler? transport = null)
     {
         if (config.GoogleDays < 1) throw new ArgumentOutOfRangeException(nameof(config));
-        if (config.Apple is null && config.Play is null) throw new ArgumentException("no store configured: give Apple or Play", nameof(config)); // F4: a part with no store fails here, not in PaidUntil
         if (config.AppleServicesId is { } services && (!config.Audiences.Contains(services) || !Uri.TryCreate(config.AppleReturnUrl, UriKind.Absolute, out var back) || back.Scheme != Uri.UriSchemeHttps))
             throw new ArgumentException("AppleServicesId must be among the audiences and AppleReturnUrl an https address", nameof(config)); // 1.46
         this.config = config;
