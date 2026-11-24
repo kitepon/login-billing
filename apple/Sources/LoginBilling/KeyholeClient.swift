@@ -1,0 +1,94 @@
+import CryptoKit
+import Foundation
+
+/// What the server answers to keys/start, keys/accept: the entry (b64u) and the caller's role.
+public struct KeyholeEntry: Decodable, Equatable, Sendable {
+    public let entry: String
+    public let role: KeyholeRole
+}
+
+/// The client of the keyholes routes (contract 1.47, docs/keyholes.md): every call is a signed request (Login-Billing-Key) to the product's base.
+/// The key is never sent to another origin. Nothing here logs; no key, signature or nonce goes into an error.
+public final class KeyholeClient: @unchecked Sendable {
+    private struct ErrorBody: Decodable { let error: String; let now: Int64? }
+    private struct Removed: Decodable { let removed: Int }
+    private struct Empty: Codable {}
+
+    private let base: URL
+    private let audience: String
+    private let appId: String
+    private let keys: DeviceKeys
+    private let session: URLSession
+    private let clock: @Sendable () -> Int64
+    private let lock = NSLock()
+    private var offset: Int64 = 0
+
+    /// origin is the product's base URL for the keyholes routes (scheme://host[:port] and the product's prefix); routes are POSTed to <origin>/keys/...
+    /// and the signed origin is its scheme://host[:port]. No session given: an ephemeral one that never follows a redirect.
+    public convenience init(origin: URL, appId: String, keys: DeviceKeys, session: URLSession? = nil) throws {
+        try self.init(origin: origin, appId: appId, keys: keys, session: session, clock: { Int64(Date().timeIntervalSince1970 * 1000) })
+    }
+
+    init(origin: URL, appId: String, keys: DeviceKeys, session: URLSession?, clock: @escaping @Sendable () -> Int64) throws {
+        try Keyholes.validate(appId: appId)
+        guard let audience = homeAudience(of: origin) else { throw LoginBillingError(code: "bad_request") }
+        self.base = origin; self.audience = audience; self.appId = appId; self.keys = keys; self.clock = clock
+        self.session = session ?? URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+    }
+
+    /// The Login-Billing-Key value for a product's own HTTP stack (as passHeader was): only for the configured origin, and nil when the device has no key.
+    public func header(method: String, url: URL, body: Data) -> String? {
+        guard homeAudience(of: url) == audience, let key = try? keys.privateKey(),
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        let path = (parts.percentEncodedPath.isEmpty ? "/" : parts.percentEncodedPath) + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")
+        let pub = Keyholes.publicKey(of: key), t = clock() + lock.withLock { offset }, nonce = Keyholes.newNonce()
+        let text = Keyholes.requestText(appId: appId, key: pub, method: method, path: path, body: body, origin: audience, t: t, nonce: nonce)
+        guard let s = try? Keyholes.sign(text, with: key) else { return nil }
+        return Keyholes.headerValue(key: pub, t: t, nonce: nonce, signature: s)
+    }
+
+    /// The first device of an entry: a parent. Answers the new entry.
+    public func start() async throws -> KeyholeEntry { try await post("keys/start", ["role": "parent"]) }
+
+    /// The wanting device sends the parent's add (the reply's `add`). Answers the entry the key went into.
+    public func sendAdd(_ add: Add) async throws -> KeyholeEntry { try await post("keys/accept", ["add": add]) }
+
+    /// A parent removes every other keyhole of its entry; answers how many.
+    public func signOutOthers() async throws -> Int { (try await post("keys/others", Empty()) as Removed).removed }
+
+    /// Removes this device's own keyhole, then deletes the key, also when the server cannot be reached (that error is thrown after the key is gone).
+    /// A device without a key has nothing to leave.
+    public func leave() async throws {
+        guard (try keys.publicKey()) != nil else { return }
+        let sent: Result<Empty, Error>
+        do { sent = .success(try await post("keys/leave", Empty())) } catch { sent = .failure(error) }
+        try keys.deleteKey()
+        _ = try sent.get()
+    }
+
+    /// One retry on time_off: the offset becomes the server's now minus this clock, and the call is signed again with a new nonce.
+    private func post<B: Encodable, R: Decodable>(_ route: String, _ body: B) async throws -> R {
+        let bytes = try JSONEncoder().encode(body), url = base.appending(path: route)
+        for attempt in 0..<2 {
+            guard let value = header(method: "POST", url: url, body: bytes) else { throw LoginBillingError(code: "key_missing") }
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(value, forHTTPHeaderField: "Login-Billing-Key")
+            request.httpBody = bytes
+            let data: Data, response: URLResponse
+            do { (data, response) = try await session.data(for: request) } catch { throw LoginBillingError(code: "network") }
+            guard let http = response as? HTTPURLResponse else { throw LoginBillingError(code: "bad_response") }
+            if (200..<300).contains(http.statusCode) {
+                do { return try JSONDecoder().decode(R.self, from: data) } catch { throw LoginBillingError(code: "bad_response", status: http.statusCode) }
+            }
+            let failure = try? JSONDecoder().decode(ErrorBody.self, from: data)
+            if attempt == 0, http.statusCode == 401, failure?.error == "time_off", let now = failure?.now {
+                lock.withLock { offset = now - clock() }
+                continue
+            }
+            throw LoginBillingError(code: failure?.error ?? "internal", status: http.statusCode)
+        }
+        throw LoginBillingError(code: "time_off", status: 401)
+    }
+}

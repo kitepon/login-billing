@@ -4,8 +4,8 @@ import Network
 // The local form's sockets (contract 1.36 section 10): Network.framework only, on the local network, never on a public address.
 // Product duty, not done here: NSLocalNetworkUsageDescription in the app's Info.plist (and, on a sandboxed Mac, the network server and client entitlements).
 
-/// What the wanting device sends first (sealed "hello"): its own identity token, or nothing.
-struct LocalHello: Codable, Sendable { var v = 1; var t: String? }
+/// What the wanting device sends first (sealed "hello"): its own identity token, or nothing; with keyholes configured also its own key (k) and role (r) (contract 1.47).
+struct LocalHello: Codable, Sendable { var v = 1; var t: String?; var k: String?; var r: String? }
 
 /// The phone's sealed reply. Never printed whole: it holds a store proof and tokens.
 public struct LocalReply: Codable, Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible {
@@ -16,8 +16,18 @@ public struct LocalReply: Codable, Sendable, Equatable, CustomStringConvertible,
     public var data: String?
     public var sig: String?
     public var pt: String?
-    public init(id: String, s: String, jws: String? = nil, data: String? = nil, sig: String? = nil, pt: String? = nil) {
-        self.id = id; self.s = s; self.jws = jws; self.data = data; self.sig = sig; self.pt = pt
+    /// 1.47: the parent phone's signed add statement for the wanting device's key; it never decides the reply (an add that does not parse reads as none).
+    public var add: Add?
+    public init(id: String, s: String, jws: String? = nil, data: String? = nil, sig: String? = nil, pt: String? = nil, add: Add? = nil) {
+        self.id = id; self.s = s; self.jws = jws; self.data = data; self.sig = sig; self.pt = pt; self.add = add
+    }
+    private enum CodingKeys: String, CodingKey { case v, id, s, jws, data, sig, pt, add }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        v = try c.decode(Int.self, forKey: .v); id = try c.decode(String.self, forKey: .id); s = try c.decode(String.self, forKey: .s)
+        jws = try c.decodeIfPresent(String.self, forKey: .jws); data = try c.decodeIfPresent(String.self, forKey: .data)
+        sig = try c.decodeIfPresent(String.self, forKey: .sig); pt = try c.decodeIfPresent(String.self, forKey: .pt)
+        add = (try? c.decodeIfPresent(Add.self, forKey: .add)) ?? nil
     }
     public var description: String { "LocalReply(s: \(s))" }
     public var debugDescription: String { description }

@@ -347,12 +347,15 @@ enum class LocalAnswered { Taken, NoPurchase, Declined }
  * own subject, [confirm], then the reply from [reply] (given the nonce for its token and whether the hello carried a token), sent and taken
  * (1.38: also a "none" reply, answered [LocalAnswered.NoPurchase] once taken).
  * [ownSubject] is the phone's own Google subject; null with a hello token is signin_required.
+ * 1.47: a phone whose [keyholes] role is parent and that has a key signs, after the confirm, the add of the key and role the hello carried (k, r) and puts it
+ * in the reply (a "none" reply too); a k that is not a point, or an r that is neither parent nor child, is request_invalid. It keeps nothing. Any other phone sends no add.
  */
 class LocalPhone(
     private val audiences: List<String>,
     private val jwks: JwksFetcher = HttpJwksFetcher(),
     private val clock: Clock = Clock.systemUTC(),
     private val connector: LocalConnector = LocalConnector(),
+    private val keyholes: LocalKeyholes? = null,
 ) {
     suspend fun answer(qr: LocalQr, ownSubject: String?, confirm: suspend () -> Boolean, reply: suspend (nonce: String, helloHadToken: Boolean) -> PhoneReply): LocalAnswered {
         val session = withContext(Dispatchers.IO) { connector.connect(qr) }
@@ -368,12 +371,19 @@ class LocalPhone(
             }
             if (ownSubject == null) throw LoginBillingException("signin_required")
             if (claims.sub != ownSubject) throw LoginBillingException("other_account")
+            val signer = keyholes?.takeIf { it.role == "parent" }?.key?.invoke()
+            val k = hello.str("k")
+            val role = hello.str("r")
+            if (signer != null && k != null && !Keyholes.isPoint(k)) throw LoginBillingException("request_invalid")
+            if (signer != null && k != null && role != "parent" && role != "child") throw LoginBillingException("request_invalid")
             if (!confirm()) return LocalAnswered.Declined
             val r = reply(localNonce("lbp2", qr.id), true)
+            val add = if (signer != null && k != null && role != null) Keyholes.signAdd(keyholes.appId, signer, k, role, clock.millis()) else null
             val json = buildJsonObject {
                 put("v", 1); put("id", qr.id); put("s", r.s)
                 r.jws?.let { put("jws", it) }; r.data?.let { put("data", it) }; r.sig?.let { put("sig", it) }
                 r.pt?.let { put("pt", it) }
+                add?.let { put("add", wireJson.encodeToJsonElement(Add.serializer(), it)) }
             }
             withContext(Dispatchers.IO) { session.send(json.toString()); session.readTaken() } // 1.38: taken for "none" too
             return if (r.s == "none") LocalAnswered.NoPurchase else LocalAnswered.Taken

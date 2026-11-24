@@ -5,7 +5,7 @@ import { build } from "esbuild";
 import { Miniflare } from "miniflare";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey, randomBytes, sign } from "node:crypto";
 import { createTestKit } from "../dist/testing/index.js";
 import { deriveKWith } from "../dist/server/index.js";
 
@@ -115,6 +115,28 @@ try {
   const rc = await store("receipt", { receipts: [{ store: "apple", transactionId: "2001" }] }, { authorization: "Bearer " + sBody.pass });
   assert.equal(rc.status, 200);
   assert.deepEqual((await rc.json()).receiptResults.map((r) => r.result), ["attached"]);
+  // 1.47 keyholes under workerd: a parent starts, a child is added by the parent's add and then removed by "others"; a replay is refused.
+  const kv = JSON.parse(readFileSync(new URL("../../vectors/keyholes/cases.json", import.meta.url), "utf8"));
+  const dev = (k) => createPrivateKey({ key: Buffer.concat([Buffer.from("3041020100301306072a8648ce3d020106082a8648ce3d030107042730250201010420", "hex"), Buffer.from(k.d, "base64url")]), format: "der", type: "pkcs8" });
+  const signB64 = (key, text) => sign("sha256", Buffer.from(text), { key, dsaEncoding: "ieee-p1363" }).toString("base64url");
+  const kreq = (who, route, body, n = randomBytes(16).toString("base64url")) => {
+    const path = "/kh/v1/keys/" + route, bytes = Buffer.from(JSON.stringify(body)), t = Date.now(), pub = kv.keys[who].pub;
+    const text = ["lbk1", "req", kv.appId, pub, "POST", path, createHash("sha256").update(bytes).digest("base64url"), "https://x", String(t), n].join("\n");
+    return { path, init: { method: "POST", headers: { "login-billing-key": `v1 k=${pub} t=${t} n=${n} s=${signB64(dev(kv.keys[who]), text)}` }, body: bytes } };
+  };
+  const kcall = async (who, route, body, n) => { const r = kreq(who, route, body, n); const res = await mf.dispatchFetch("https://x" + r.path, r.init); return { status: res.status, body: await res.json() }; };
+  const started = await kcall("parent", "start", { role: "parent" });
+  assert.equal(started.status, 200, "keyholes start under workerd");
+  assert.equal((await kcall("parent", "start", { role: "parent" })).body.error, "already_in_entry");
+  const add = { key: kv.keys.child.pub, role: "child", issued: Date.now(), signer: kv.keys.parent.pub };
+  add.s = signB64(dev(kv.keys.parent), ["lbk1", "add", kv.appId, add.key, add.role, String(add.issued), add.signer].join("\n"));
+  assert.deepEqual(await kcall("child", "accept", { add }), { status: 200, body: { entry: started.body.entry, role: "child" } });
+  assert.equal((await kcall("child", "accept", { add })).body.error, "add_used");
+  const kn = randomBytes(16).toString("base64url");
+  assert.equal((await kcall("child", "others", {}, kn)).body.error, "not_parent");
+  assert.equal((await kcall("child", "others", {}, kn)).body.error, "key_replayed");
+  assert.deepEqual((await kcall("parent", "others", {})).body, { removed: 1 });
+  assert.equal((await kcall("child", "leave", {})).body.error, "not_signed_in");
   console.log("workerd smoke: ok");
 } finally {
   await mf.dispose();

@@ -1,0 +1,55 @@
+using System.Text.Json;
+using Android.Content;
+using Dev.Kitepon.Loginbilling.Dotnet;
+
+namespace Kitepon.LoginBilling;
+
+// Contract 1.47, keyholes: the device's own key and its signed calls to a product server's keys routes (docs/keyholes.md). Every rule runs in the Kotlin part; this only translates.
+
+/// <summary>The entry a key is in on the product's server, and its role ("parent" or "child").</summary>
+public sealed record KeyholeEntry(string Entry, string Role);
+/// <summary>A parent's signed add of a device's key (the reply's "add"): Key, Role, Issued (ms), Signer and S are sent as they are. The signature is never printed.</summary>
+public sealed record KeyholeAdd(string Key, string Role, long Issued, string Signer, string S)
+{
+    public override string ToString() => "KeyholeAdd(" + Role + ")";
+}
+internal sealed record RemovedAnswer(int Removed);
+
+/// <summary>
+/// This device's key and its calls to a product server (contract 1.47). The key is an EC P-256 key in the Android Keystore that never leaves it.
+/// One per deployment, under the same <paramref name="storageName"/> as the rest. Answers arrive on the main thread.
+/// </summary>
+/// <param name="baseUrl">The product's keys prefix: the routes are baseUrl/keys/start, /accept, /others and /leave.</param>
+/// <param name="appId">The product's app id, as the server is configured with it (at most 128 characters, no new line).</param>
+public sealed class Keyholes(Context context, string baseUrl, string appId, string? storageName = null)
+{
+    private readonly DotnetKeyholes kh = new(context.ApplicationContext ?? context, baseUrl, appId, storageName);
+
+    private static KeyholeEntry Entry(string? json) => JsonSerializer.Deserialize(json!, Wire.Default.KeyholeEntry)!;
+
+    /// <summary>For the product's own HTTP stack: the value of the Login-Billing-Key header for a request to <paramref name="url"/>, signed now. Null for any other origin than baseUrl's, and while no key is kept.</summary>
+    public string? Header(string method, string url, byte[]? body = null) => kh.Header(method, url, body);
+
+    /// <summary>keys/start: this device (a parent) becomes the first keyhole of a new entry.</summary>
+    public async Task<KeyholeEntry> StartAsync() => Entry(await LoginBilling.Call(kh.Start));
+
+    /// <summary>keys/accept: the parent's add (the reply's "add") puts this device's key into the parent's entry.</summary>
+    public async Task<KeyholeEntry> SendAddAsync(KeyholeAdd add) =>
+        Entry(await LoginBilling.Call(cb => kh.SendAdd(JsonSerializer.Serialize(add, Wire.Default.KeyholeAdd), cb)));
+
+    /// <summary>keys/others (a parent only): removes every other keyhole of this device's entry; how many.</summary>
+    public async Task<int> SignOutOthersAsync() =>
+        JsonSerializer.Deserialize((await LoginBilling.Call(kh.SignOutOthers))!, Wire.Default.RemovedAnswer)!.Removed;
+
+    /// <summary>keys/leave, then this device's key is deleted, also when the server cannot be reached. True when the server took the keyhole out.</summary>
+    public async Task<bool> LeaveAsync() => await LoginBilling.Call(kh.Leave) == "removed";
+
+    /// <summary>The kept key's public point (87 characters), or null when none is kept.</summary>
+    public string? PublicKey() => kh.PublicKey();
+
+    /// <summary>The public key for this account (provider and subject). When another account's key is kept it leaves first (keys/leave), the key is deleted and a new one made.</summary>
+    public async Task<string> SwitchToAsync(string provider, string subject) => (await LoginBilling.Call(cb => kh.SwitchTo(provider, subject, cb)))!;
+
+    /// <summary>The product's account deletion calls this after <see cref="LeaveAsync"/>.</summary>
+    public void DeleteKey() => kh.DeleteKey();
+}

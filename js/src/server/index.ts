@@ -10,3 +10,4 @@ export type { PassKeys, PassKind, Ref, Store, Kind } from "./pass.js";
 export type { AppleStoreConfig } from "./stores/apple.js";
 export type { GoogleStoreConfig } from "./stores/google.js";
 export type { GoogleCodeConfig } from "./googlecode.js";
+export { createKeyholes, MemoryKeyholeStore, KeyholeError, type Keyholes, type KeyholesConfig, type KeyholeStore, type KeyholeEvent, type KeyholeRequest, type KeyholeRole, type Keyhole, type KeyholeOps, type KeyholeErrorCode } from "./keyholes.js";

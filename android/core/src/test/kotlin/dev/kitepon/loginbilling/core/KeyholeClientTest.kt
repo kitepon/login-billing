@@ -1,0 +1,182 @@
+package dev.kitepon.loginbilling.core
+
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import mockwebserver3.RecordedRequest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+
+/** Contract 1.47: the signed calls to a product's keys routes, against a server that checks every header the way the real one rebuilds it. */
+class KeyholeClientTest : ServerTest() {
+    private val appId = "dev.example.app"
+    private val now = 1_795_000_000_000L
+    private val clock = Clock.fixed(Instant.ofEpochMilli(now), ZoneOffset.UTC)
+    private val origin = Keyholes.origin(server.url("/").toString())!!
+    private val keys = MemoryDeviceKeys().also { it.keyFor("google", "sub-1") }
+    private val client = KeyholeClient(origin, appId, keys, wire, clock)
+    private val pub = keys.current()!!.pub()
+
+    /** What the server does with a header: parse, rebuild the text from the request received and its own origin, verify. Returns t and the nonce. */
+    private fun signed(req: RecordedRequest): Pair<Long, String> {
+        val m = Regex("^v1 k=(\\S+) t=(\\d+) n=(\\S+) s=(\\S+)$").matchEntire(req.headers[KEYHOLE_HEADER]!!)!!
+        val (k, t, n, s) = m.destructured
+        assertEquals(pub, k)
+        val path = req.url.encodedPath + (req.url.encodedQuery?.let { "?$it" } ?: "")
+        val text = Keyholes.reqText(appId, k, req.method!!, path, req.body!!.toByteArray(), origin, t.toLong(), n)
+        assertTrue(Keyholes.verify(k, text, s))
+        assertEquals(86, s.length)
+        assertEquals(16, Keyholes.unb64u(n)!!.size)
+        return t.toLong() to n
+    }
+
+    @Test fun startPostsTheRoleSignedAndReadsTheEntry() = runBlocking {
+        server.enqueue(reply(200, """{"entry":"ENTRY-1","role":"parent"}"""))
+        assertEquals(KeyholeEntry("ENTRY-1", "parent"), client.start())
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals("/auth/v1/keys/start", req.url.encodedPath)
+        assertEquals("parent", req.json()["role"]!!.jsonPrimitive.content)
+        assertEquals(now, signed(req).first)
+    }
+
+    @Test fun sendAddPostsTheAddAsItIs() = runBlocking {
+        val parent = MemoryDeviceKeys().also { it.keyFor("apple", "p") }.current()!!
+        val add = Keyholes.signAdd(appId, parent, pub, "child", now)
+        server.enqueue(reply(200, """{"entry":"E","role":"child"}"""))
+        assertEquals(KeyholeEntry("E", "child"), client.sendAdd(add))
+        val req = server.takeRequest()
+        assertEquals("/auth/v1/keys/accept", req.url.encodedPath)
+        val sent = req.json()["add"]!!.jsonObject
+        assertEquals(listOf("key", "role", "issued", "signer", "s"), sent.keys.toList())
+        assertEquals(pub, sent["key"]!!.jsonPrimitive.content)
+        assertEquals(now, sent["issued"]!!.jsonPrimitive.long)
+        assertTrue(Keyholes.verifyAdd(appId, Add(sent["key"]!!.jsonPrimitive.content, sent["role"]!!.jsonPrimitive.content, sent["issued"]!!.jsonPrimitive.long, sent["signer"]!!.jsonPrimitive.content, sent["s"]!!.jsonPrimitive.content)))
+        signed(req)
+        Unit
+    }
+
+    @Test fun signOutOthersAnswersTheCount() = runBlocking {
+        server.enqueue(reply(200, """{"removed":3}"""))
+        assertEquals(3, client.signOutOthers())
+        val req = server.takeRequest()
+        assertEquals("/auth/v1/keys/others", req.url.encodedPath)
+        assertEquals("{}", req.body!!.utf8())
+        signed(req)
+        Unit
+    }
+
+    @Test fun anErrorWordBecomesTheCodeWithItsStatus() = runBlocking {
+        server.enqueue(reply(403, """{"error":"not_parent"}"""))
+        val e = failure { client.signOutOthers() }
+        assertEquals("not_parent", e.code)
+        assertEquals(403, e.status)
+        server.enqueue(reply(409, """{"error":"already_in_entry"}"""))
+        assertEquals("already_in_entry", failure { client.start() }.code)
+        server.enqueue(reply(502, "<html>"))
+        assertEquals("internal", failure { client.start() }.code)
+        server.enqueue(reply(200, "[]"))
+        assertEquals("internal", failure { client.start() }.code)
+    }
+
+    @Test fun timeOffRetriesOnceWithTheServersClockAndANewNonce() = runBlocking {
+        val serverNow = now + 900_000
+        server.enqueue(reply(401, """{"error":"time_off","now":$serverNow}"""))
+        server.enqueue(reply(200, """{"entry":"E","role":"parent"}"""))
+        assertEquals("E", client.start().entry)
+        val (t1, n1) = signed(server.takeRequest())
+        val (t2, n2) = signed(server.takeRequest())
+        assertEquals(now, t1)
+        assertEquals(serverNow, t2)
+        assertNotEquals(n1, n2)
+        // The offset stays: the next call is signed with the corrected time at once.
+        server.enqueue(reply(200, """{"removed":0}"""))
+        client.signOutOthers()
+        assertEquals(serverNow, signed(server.takeRequest()).first)
+        assertTrue(client.header("GET", "${origin}/x")!!.contains(" t=$serverNow "))
+    }
+
+    @Test fun aSecondTimeOffGivesUp() = runBlocking {
+        server.enqueue(reply(401, """{"error":"time_off","now":${now + 900_000}}"""))
+        server.enqueue(reply(401, """{"error":"time_off","now":${now + 900_000}}"""))
+        val e = failure { client.start() }
+        assertEquals("time_off", e.code)
+        assertEquals(401, e.status)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun aTimeOffWithoutAUsableNowIsNotRetried() = runBlocking {
+        server.enqueue(reply(401, """{"error":"time_off"}"""))
+        assertEquals("time_off", failure { client.start() }.code)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun withoutAKeyNothingIsSent() = runBlocking {
+        keys.deleteKey()
+        assertEquals("not_signed_in", failure { client.start() }.code)
+        assertNull(client.header("GET", "$origin/x"))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun leaveDeletesTheKeyAfterTheServerTookItOut() = runBlocking {
+        server.enqueue(reply(200, "{}"))
+        assertTrue(client.leave())
+        assertEquals("/auth/v1/keys/leave", server.takeRequest().url.encodedPath)
+        assertNull(keys.current())
+    }
+
+    @Test fun leaveDeletesTheKeyWhenTheServerRefuses() = runBlocking {
+        server.enqueue(reply(401, """{"error":"not_signed_in"}"""))
+        assertEquals(false, client.leave())
+        assertNull(keys.current())
+    }
+
+    @Test fun leaveDeletesTheKeyWhenTheServerCannotBeReached() = runBlocking {
+        server.close()
+        assertEquals(false, client.leave())
+        assertNull(keys.current())
+    }
+
+    @Test fun headerIsGivenOnlyForTheConfiguredOrigin() {
+        val h = client.header("post", "$origin/api/v1/items?x=1&y=%20z", "{\"a\":1}".toByteArray())!!
+        val m = Regex("^v1 k=(\\S+) t=(\\d+) n=(\\S+) s=(\\S+)$").matchEntire(h)!!
+        val (k, t, n, s) = m.destructured
+        assertEquals(pub, k)
+        assertEquals(now.toString(), t)
+        val text = Keyholes.reqText(appId, k, "POST", "/api/v1/items?x=1&y=%20z", "{\"a\":1}".toByteArray(), origin, now, n)
+        assertTrue(Keyholes.verify(k, text, s))
+        // A GET with no body hashes the empty string.
+        val g = client.header("GET", "$origin/ws")!!
+        val (_, _, gn, gs) = Regex("^v1 k=(\\S+) t=(\\d+) n=(\\S+) s=(\\S+)$").matchEntire(g)!!.destructured
+        assertTrue(Keyholes.verify(pub, Keyholes.reqText(appId, pub, "GET", "/ws", ByteArray(0), origin, now, gn), gs))
+        for (other in listOf("https://evil.example/x", origin.replace("localhost", "evil.example") + "/x", "http://localhost:1/x", "mailto:a@b", "garbage")) {
+            assertNull(other, client.header("GET", other))
+        }
+    }
+
+    @Test fun theClientRefusesAWireOfAnotherOrigin() {
+        assertEquals("bad_request", try { KeyholeClient("https://api.example.com", appId, keys, wire, clock); "none" } catch (e: LoginBillingException) { e.code })
+        assertEquals("bad_request", try { KeyholeClient(origin, "a\nb", keys, wire, clock); "none" } catch (e: LoginBillingException) { e.code })
+        assertEquals("bad_request", try { KeyholeClient("nonsense", appId, keys, wire, clock); "none" } catch (e: LoginBillingException) { e.code })
+    }
+
+    @Test fun switchingAccountLeavesWithTheOldKeyThenAFreshKeySigns() = runBlocking {
+        server.enqueue(reply(200, "{}"))
+        val fresh = keys.switchTo("google", "sub-2") { client.leave() }
+        assertNotEquals(pub, fresh.pub())
+        val leaveReq = server.takeRequest()
+        assertEquals("/auth/v1/keys/leave", leaveReq.url.encodedPath)
+        signed(leaveReq) // signed by the old key
+        server.enqueue(reply(200, """{"entry":"E2","role":"parent"}"""))
+        client.start()
+        val m = Regex("k=(\\S+)").find(server.takeRequest().headers[KEYHOLE_HEADER]!!)!!
+        assertEquals(fresh.pub(), m.groupValues[1])
+    }
+}

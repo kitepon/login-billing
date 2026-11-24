@@ -4,13 +4,17 @@ import android.app.Activity
 import android.content.Context
 import androidx.activity.result.ActivityResultCaller
 import com.android.billingclient.api.ProductDetails
+import dev.kitepon.loginbilling.AndroidDeviceKeys
 import dev.kitepon.loginbilling.AndroidLocal
+import dev.kitepon.loginbilling.DEFAULT_STORAGE
 import dev.kitepon.loginbilling.DEFAULT_LOCAL_STORAGE
 import dev.kitepon.loginbilling.OwnPurchase
 import dev.kitepon.loginbilling.core.AppleRules
 import dev.kitepon.loginbilling.core.AppleWeb
 import dev.kitepon.loginbilling.core.LocalAnswered
+import dev.kitepon.loginbilling.core.Add
 import dev.kitepon.loginbilling.core.LocalConfig
+import dev.kitepon.loginbilling.core.LocalKeyholes
 import dev.kitepon.loginbilling.core.LocalPaid
 import dev.kitepon.loginbilling.core.LocalRequest
 import dev.kitepon.loginbilling.core.LoginBillingException
@@ -38,13 +42,22 @@ import java.util.concurrent.ConcurrentHashMap
  * The local form for a .NET Android app (contract 1.36): translation only, as [DotnetLoginBilling]; every rule stays in [AndroidLocal].
  * [configJson]: { audiences, apple?: { bundleIds, products, sandbox }, play?: { packageName, products, publicKey }, googleDays?, freeAccounts? (1.43: lowercase hex SHA-256 of provider:subject), appleWeb?: { servicesId, returnUrl } (1.46) }.
  * A request is held here under a handle; the QR is the only thing of it that crosses. Subject, tokens, proofs and keys never come out.
+ * [log] (1.46): the app's own log, one line per Apple return, from any thread; null for none. [keyholesAppId] and [keyholesRole] (1.47), both given or both null: the keyholes of the QR exchange,
+ * with the device key of [DotnetKeyholes] (the Android Keystore under the same [storageName]); a request's [addOf] then holds the parent's add.
  * shortcut: no cancellation of a started call from .NET (closeRequest ends a request); add a cancel handle if a product needs one.
  */
-class DotnetLocalForm(context: Context, serverClientId: String, configJson: String, storageName: String?) {
-    private val local = AndroidLocal(context, serverClientId, parseLocalConfig(configJson), storageName = storageName ?: DEFAULT_LOCAL_STORAGE)
+class DotnetLocalForm(context: Context, serverClientId: String, configJson: String, storageName: String?, log: LocalLog?, keyholesAppId: String?, keyholesRole: String?) {
+    private val local = run {
+        val keys = if (keyholesAppId != null && keyholesRole != null) AndroidDeviceKeys(context.applicationContext, storageName ?: DEFAULT_STORAGE) else null
+        AndroidLocal(
+            context, serverClientId, parseLocalConfig(configJson), storageName = storageName ?: DEFAULT_LOCAL_STORAGE, log = { log?.line(it) },
+            keyholes = keys?.let { k -> LocalKeyholes(keyholesAppId!!, keyholesRole!!) { k.current() } },
+        )
+    }
     private val bridge = Bridge(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
     private val requests = ConcurrentHashMap<String, LocalRequest>()
     private val products = ConcurrentHashMap<String, ProductDetails>()
+    private val adds = ConcurrentHashMap<String, Add>()
 
     /** A product duty: call in the activity's onCreate. The activity must be an androidx ComponentActivity. */
     fun registerLocalNetwork(activity: Activity) =
@@ -63,8 +76,11 @@ class DotnetLocalForm(context: Context, serverClientId: String, configJson: Stri
     /** { productId, until?, store } once the phone's reply was accepted; the request is used up either way. */
     fun awaitPaid(handle: String, cb: Callback) = bridge.run(cb) {
         val r = requests[handle] ?: throw LoginBillingException("request_gone")
-        try { r.awaitPaid().json().toString() } finally { requests.remove(handle) }
+        try { r.awaitPaid().json().toString() } finally { requests.remove(handle); r.add?.let { adds[handle] = it } }
     }
+
+    /** 1.47: the parent's add of this device's key as { key, role, issued, signer, s }, or null; read it once after [awaitPaid] answered (a not_paid too). The product sends it (keys/accept). */
+    fun addOf(handle: String): String? = adds.remove(handle)?.let { Json.encodeToString(Add.serializer(), it) }
 
     fun closeRequest(handle: String) { requests.remove(handle)?.close() }
 
@@ -119,6 +135,11 @@ internal fun parseLocalConfig(text: String): LocalConfig {
 
 private fun LocalPaid.json() = buildJsonObject { put("productId", productId); until?.let { put("until", it.toString()) }; put("store", store) }
 private fun OwnPurchase.json() = buildJsonObject { put("products", buildJsonArray { products.forEach { add(JsonPrimitive(it)) } }) }
+
+/** The app's own log: [line] gets one finished line (from any thread); never a token, a code or a subject. */
+interface LocalLog {
+    fun line(text: String)
+}
 
 /** The product's confirm screen: ask the person, then call [ConfirmAnswer.answer] once with the choice. */
 interface LocalConfirm {

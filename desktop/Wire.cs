@@ -40,10 +40,11 @@ internal sealed class Wire
         catch (System.Text.Json.JsonException) { throw new LoginBillingException("bad_response", status); }
     }
 
-    public async Task<(int Status, string Body, string? Renewed)> Send(string url, HttpMethod method, string? body, string contentType, string? pass, CancellationToken ct)
+    public async Task<(int Status, string Body, string? Renewed)> Send(string url, HttpMethod method, string? body, string contentType, string? pass, CancellationToken ct, string? keyHeader = null)
     {
         using var request = new HttpRequestMessage(method, url);
         if (pass is not null) request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + pass);
+        if (keyHeader is not null) request.Headers.TryAddWithoutValidation(Keyholes.HeaderName, keyHeader);
         if (body is not null) request.Content = new StringContent(body, Encoding.UTF8, contentType);
         HttpResponseMessage response;
         // The exception text can carry the URL; only the code leaves.

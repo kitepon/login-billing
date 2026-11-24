@@ -81,8 +81,25 @@ class FileLocalStore(file: File) : PassStore {
 /** Paid until [until] (null for a one-time purchase), in [store] ("apple" or "google"; "free" for an account of [LocalConfig.freeAccounts], with no product). */
 class LocalPaid(val productId: String, val until: Instant?, val store: String)
 
-/** One request: show [qr], then [awaitPaid]; [close] ends it (awaitPaid then fails with request_gone). */
-class LocalRequest internal constructor(val qr: String, val expiresAt: Instant, private val wait: suspend () -> LocalPaid, private val stop: () -> Unit) {
+/**
+ * Contract 1.47 (docs/keyholes.md) in the local form: this device's keyholes setting. [appId] is the product's app id, [role] ("parent" or "child") what the device's own app
+ * states, [key] the device's own key now (null while none is kept: then the hello carries no k and a phone signs no add).
+ */
+class LocalKeyholes(val appId: String, val role: String, val key: () -> DeviceKey?) {
+    init {
+        Keyholes.checkAppId(appId)
+        require(role == "parent" || role == "child") { "role must be parent or child" }
+    }
+    override fun toString() = "LocalKeyholes($role)"
+}
+
+/**
+ * One request: show [qr], then [awaitPaid]; [close] ends it (awaitPaid then fails with request_gone). [add] (1.47): the parent's signed add of this device's key,
+ * when the phone's reply carried one that verifies and names this device's own key and role; it is set before awaitPaid completes (also for a reply that ends not_paid),
+ * and the product (or its KeyholeClient.sendAdd) sends it: LocalForm never does.
+ */
+class LocalRequest internal constructor(val qr: String, val expiresAt: Instant, private val wait: suspend () -> LocalPaid, private val stop: () -> Unit, private val addOf: () -> Add? = { null }) {
+    val add: Add? get() = addOf()
     suspend fun awaitPaid(): LocalPaid = wait()
     fun close() = stop()
     override fun toString() = "LocalRequest"
@@ -100,9 +117,16 @@ class LocalForm(
     private val pollMs: Int = 200,
     private val openMs: Int = 5_000,
     private val connector: LocalConnector = LocalConnector(),
+    private val keyholes: LocalKeyholes? = null,
 ) {
-    /** [provider] and [sub]: the provider and subject of this request's own token (1.46: every request has one); the phone's pt must be the same account. */
-    private class Open(val id: String, val provider: String, val sub: String, val listener: LocalListener) { @Volatile var paid: LocalPaid? = null }
+    /**
+     * [provider] and [sub]: the provider and subject of this request's own token (1.46: every request has one); the phone's pt must be the same account.
+     * [k] and [role] (1.47): the key and role the hello carried, which a reply's add must name; null when the hello carried none.
+     */
+    private class Open(val id: String, val provider: String, val sub: String, val listener: LocalListener, val k: String?, val role: String?) {
+        @Volatile var paid: LocalPaid? = null
+        @Volatile var add: Add? = null
+    }
 
     @Volatile private var current: Open? = null
     // 1.38 (L3): one lock for signInLocal, signOutLocal, accept and a new request; [epoch] counts the sign-ins and sign-outs that end an account, so a reply
@@ -163,14 +187,15 @@ class LocalForm(
         try {
             val token = ownToken(provider, localNonce("lbl2", id))
             val sub = withContext(Dispatchers.IO) { verifyIdentityToken(token, provider, jwks.keys(provider), config.audiences, localNonce("lbl2", id), clock.instant()) }.sub
-            val open = Open(id, provider, sub, listener)
+            val own = keyholes?.key?.invoke()?.pub()
+            val open = Open(id, provider, sub, listener, own, keyholes?.role?.takeIf { own != null })
             synchronized(lock) {
                 if (epoch != seen) throw LoginBillingException("request_gone") // the catch below closes the listener; nothing is registered
                 current?.listener?.close(); current = open
             }
-            listener.serve(buildJsonObject { put("v", 1); put("t", token) }.toString()) { accept(it) }
+            listener.serve(buildJsonObject { put("v", 1); put("t", token); open.k?.let { put("k", it); put("r", open.role!!) } }.toString()) { accept(it) }
             val qr = makeQr(id, key, listener.addresses, listener.port, sha256(token))
-            return LocalRequest(qr, listener.expiresAt, { listener.await(); open.paid ?: throw LoginBillingException("request_gone") }, listener::close)
+            return LocalRequest(qr, listener.expiresAt, { listener.await(); open.paid ?: throw LoginBillingException("request_gone") }, listener::close) { open.add }
         } catch (e: Throwable) {
             listener.close(); throw e
         }
@@ -190,7 +215,7 @@ class LocalForm(
         }
         val now = clock.instant()
         val s = r.str("s")
-        if (s == "none") throw LoginBillingException("not_paid")
+        if (s == "none") { open.add = replyAdd(open, r); throw LoginBillingException("not_paid") } // 1.47: the add is readable on the request before it ends not_paid
         if (s != "apple" && s != "google") throw LoginBillingException("request_invalid")
         // 1.46: pt is required, of this request's own provider and subject; the kept sign-in is replaced by it below (1.37 as ruled).
         val provider = open.provider
@@ -216,8 +241,18 @@ class LocalForm(
             if (epoch != seen) throw LoginBillingException("request_gone")
             open.listener.settle { store.set(record.toString()) } // 1.44 F2: written only while the request is open; a reply that ends after the 10 minutes writes nothing
         }
+        open.add = replyAdd(open, r)
         open.paid = paid
         return paid
+    }
+
+    /** 1.47: the reply's add when it verifies and names this request's own key and role; any other add is ignored (it never fails a result). */
+    private fun replyAdd(open: Open, r: JsonObject): Add? {
+        val kh = keyholes ?: return null
+        val a = r["add"] as? JsonObject ?: return null
+        val add = Add(a.str("key") ?: return null, a.str("role") ?: return null, a.num("issued") ?: return null, a.str("signer") ?: return null, a.str("s") ?: return null)
+        if (open.k == null || add.key != open.k || add.role != open.role) return null
+        return add.takeIf { Keyholes.verifyAdd(kh.appId, it) }
     }
 
     private fun applePaid(jws: String, now: Instant): LocalPaid {
@@ -251,7 +286,7 @@ class LocalForm(
 
     /** The phone's role (see [LocalPhone]): this device's own Google subject is the one signInLocal kept. */
     suspend fun answer(qr: LocalQr, confirm: suspend () -> Boolean, reply: suspend (nonce: String, helloHadToken: Boolean) -> PhoneReply): LocalAnswered =
-        LocalPhone(config.audiences, jwks, clock, connector).answer(qr, kept()?.takeIf { it.str("p") == "google" }?.str("sub"), confirm, reply)
+        LocalPhone(config.audiences, jwks, clock, connector, keyholes).answer(qr, kept()?.takeIf { it.str("p") == "google" }?.str("sub"), confirm, reply)
 
     /** Removes provider, subject and the accepted reply; nothing to tell anyone. */
     fun signOutLocal() {

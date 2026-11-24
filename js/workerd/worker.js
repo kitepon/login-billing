@@ -1,5 +1,5 @@
 // Smoke only, never deploy: constant keys and an unauthenticated /demo-token route (h08). Smoke worker: the server part bundled for workerd, on the library's Durable Object storage (1.20), as a product would run it.
-import { createLoginBilling, createHandler, durableObjectStorage, LoginBillingStorageObject, DEFAULT_BUDGETS } from "../dist/server/index.js";
+import { createLoginBilling, createHandler, durableObjectStorage, LoginBillingStorageObject, DEFAULT_BUDGETS, createKeyholes, MemoryKeyholeStore } from "../dist/server/index.js";
 
 /** A small nonce budget, so the smoke can fill that kind and see the others still work. */
 export class LBStorage extends LoginBillingStorageObject {
@@ -64,6 +64,10 @@ function setup(env) {
   handler = createHandler(lb, { prefix: "/auth/v1", origins: ["https://app.example"] });
 }
 
+// Keyholes (1.47) under workerd: ECDSA P-256 raw-point import and verify, SHA-256, and the routes. The product's prefix stays in the signed path.
+let keyholes;
+const keyholesFor = () => (keyholes ??= createKeyholes({ appId: "dev.example.app", origin: "https://x", store: new MemoryKeyholeStore() }));
+
 export default {
   async fetch(request, env) {
     setup(env);
@@ -76,6 +80,7 @@ export default {
       const input = b64(enc.encode(JSON.stringify({ alg: "RS256", kid: "smoke" }))) + "." + b64(enc.encode(JSON.stringify({ iss: "https://appleid.apple.com", aud: "dev.example.app", sub: "smoke-subject", exp: Math.floor(Date.now() / 1000) + 600, nonce: hashed })));
       return Response.json({ idToken: input + "." + b64(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, enc.encode(input))) });
     }
+    if (url.pathname.startsWith("/kh/")) return keyholesFor().handle({ method: request.method, path: url.pathname + url.search, headers: request.headers, body: new Uint8Array(await request.arrayBuffer()) });
     if (url.pathname.startsWith("/store/")) return (await storeHandler.handle(request)) ?? new Response("not found", { status: 404 });
     if (url.pathname.startsWith("/web/")) return (await webHandler.handle(request)) ?? new Response("not found", { status: 404 });
     return (await handler.handle(request)) ?? new Response("not found", { status: 404 });

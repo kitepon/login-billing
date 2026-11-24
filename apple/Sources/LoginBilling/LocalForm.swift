@@ -25,6 +25,18 @@ public struct LocalRules: Sendable {
     }
 }
 
+/// 1.47: the device's keyholes for the local form. With it, a wanting device sends its own key and role in the hello, and a parent phone signs the add statement after the confirm.
+public struct LocalKeyholes: Sendable {
+    public let appId: String
+    public let role: KeyholeRole
+    public let keys: DeviceKeys
+    /// bad_request when appId is not 1 to 128 characters without a newline, as KeyholeClient.
+    public init(appId: String, role: KeyholeRole, keys: DeviceKeys) throws {
+        try Keyholes.validate(appId: appId)
+        self.appId = appId; self.role = role; self.keys = keys
+    }
+}
+
 /// What an accepted reply says: the product, until when (nil for a one-time purchase) and which store.
 public struct LocalPaid: Sendable, Equatable {
     public let productId: String
@@ -101,6 +113,11 @@ public final class LocalRequest: @unchecked Sendable {
     private let key: Data
     private let server: LocalServer
     private let form: LocalForm
+    private let lock = NSLock()
+    private var kept: Add?
+
+    /// 1.47: the parent phone's add statement for this device's key, set once awaitPaid has taken a reply (also a none reply); nil when the reply had none or it did not check. The product's KeyholeClient sends it.
+    public var add: Add? { lock.withLock { kept } }
 
     init(qr: String, expiresAt: Date, id: String, key: Data, server: LocalServer, form: LocalForm) {
         self.qr = qr; self.expiresAt = expiresAt; self.id = id; self.key = key; self.server = server; self.form = form
@@ -111,6 +128,8 @@ public final class LocalRequest: @unchecked Sendable {
         let (reply, channel) = try await server.firstReply()
         defer { channel.cancel() }
         let paid = try await form.accept(reply)
+        let add = await form.checkedAdd(reply.add)
+        lock.withLock { kept = add }
         try await channel.send(LocalSeal.seal(JSONEncoder().encode(LocalTaken()), key: key, id: id, direction: "taken"))
         return paid
     }
@@ -128,15 +147,16 @@ public actor LocalForm {
     private let rules: LocalRules
     private let store: PassStore
     private let seams: LocalSeams
+    private let keyholes: LocalKeyholes?
     private let book = RequestBook()
     /// Counts the sign-outs and account changes: an accept that started under an earlier count writes nothing (1.38, L3).
     private var epoch = 0
 
-    init(rules: LocalRules, store: PassStore, seams: LocalSeams) { self.rules = rules; self.store = store; self.seams = seams }
+    init(rules: LocalRules, store: PassStore, seams: LocalSeams, keyholes: LocalKeyholes? = nil) { self.rules = rules; self.store = store; self.seams = seams; self.keyholes = keyholes }
 
-    /// anchor: where the sign-in sheets show. The Keychain service is its own, apart from the hosted form's.
-    public init(rules: LocalRules, anchor: @escaping @MainActor () -> ASPresentationAnchor, store: PassStore = KeychainPassStore(service: "dev.kitepon.loginbilling.local")) {
-        self.init(rules: rules, store: store, seams: .live(rules: rules, anchor: anchor))
+    /// anchor: where the sign-in sheets show. The Keychain service is its own, apart from the hosted form's. keyholes (1.47): nil keeps the form as it was.
+    public init(rules: LocalRules, anchor: @escaping @MainActor () -> ASPresentationAnchor, store: PassStore = KeychainPassStore(service: "dev.kitepon.loginbilling.local"), keyholes: LocalKeyholes? = nil) {
+        self.init(rules: rules, store: store, seams: .live(rules: rules, anchor: anchor), keyholes: keyholes)
     }
 
     // MARK: sign in
@@ -204,7 +224,9 @@ public actor LocalForm {
         // 1.37: this request's token is made and checked, nothing is kept: the kept sign-in changes at accept.
         let started = epoch
         let own = try await identify(provider, nonce: localNonce(prefix: "lbl2", id: id))
-        let server = LocalServer(id: id, key: key, hello: LocalHello(t: own.token), openWait: seams.openWait)
+        // 1.47: with keyholes and a key the hello carries them; a device with no key sends none.
+        let ownKey = try? keyholes?.keys.publicKey()
+        let server = LocalServer(id: id, key: key, hello: LocalHello(t: own.token, k: ownKey, r: ownKey == nil ? nil : keyholes?.role.rawValue), openWait: seams.openWait)
         server.onClose = { [book] in book.remove(id) }
         let (port, bound) = try await server.start(addresses: addresses, lifetime: seams.lifetime)
         // Signed out, or the account changed, while the sheet and the listener ran: no request (1.38, L3).
@@ -235,6 +257,13 @@ public actor LocalForm {
             try store.write(Self.paidAccount, record)
         }
         return paid
+    }
+
+    /// 1.47: a reply's add counts only when it names this device's own key and role and its signature verifies; anything else is nil (never an error).
+    func checkedAdd(_ add: Add?) -> Add? {
+        guard let add, let keyholes, let own = try? keyholes.keys.publicKey(), add.key == own, add.role == keyholes.role,
+              Keyholes.verifyAdd(appId: keyholes.appId, add) else { return nil }
+        return add
     }
 
     /// The kept reply checked again against now; nil when none is kept, no sign-in is kept (1.40), or its period has ended.
@@ -288,6 +317,8 @@ public actor LocalForm {
         // 1.46: every wanting device signs in by itself, so a hello without its token (or a QR without its hash) is no request of this form.
         guard let t = hello.t, q.hash != nil else { throw LoginBillingError(code: "request_invalid") }
         let provider: String
+        // 1.47: a parent phone with keyholes and a key signs the wanting device's key after the confirm; a hello whose k is no point (or has no role) is no request.
+        let signer: (keyholes: LocalKeyholes, key: String, role: KeyholeRole)?
         do {
             guard Binding.b64u(Data(SHA256.hash(data: Data(t.utf8)))) == q.hash else { throw LoginBillingError(code: "request_invalid") }
             guard let p = Self.provider(of: t) else { throw LoginBillingError(code: "request_invalid") }
@@ -296,6 +327,11 @@ public actor LocalForm {
             guard let own = signedIn else { throw LoginBillingError(code: "signin_required") }
             guard own.provider == p, own.subject == sub else { throw LoginBillingError(code: "other_account") }
             provider = p
+            if let kh = keyholes, kh.role == .parent, (try? kh.keys.publicKey()) != nil, hello.k != nil || hello.r != nil {
+                guard let k = hello.k, let point = Binding.fromB64u(k), point.count == 65, (try? P256.Signing.PublicKey(x963Representation: point)) != nil,
+                      let role = hello.r.flatMap(KeyholeRole.init(rawValue:)) else { throw LoginBillingError(code: "request_invalid") }
+                signer = (kh, k, role)
+            } else { signer = nil }
         }
 
         guard await confirm() else { return .declined }
@@ -308,6 +344,7 @@ public actor LocalForm {
             // The phone's own fresh token of the hello's provider; the wanting device checks its subject is its own (1.46).
             reply.pt = try await seams.identity(provider, localNonce(prefix: "lbp2", id: q.id))
         }
+        if let signer { reply.add = try? Keyholes.signAdd(appId: signer.keyholes.appId, key: signer.key, role: signer.role, issued: now, keys: signer.keyholes.keys) }
         try await channel.send(LocalSeal.seal(JSONEncoder().encode(reply), key: q.key, id: q.id, direction: "reply"))
 
         let late = channel.deadline(seams.takenWait)

@@ -125,7 +125,11 @@ class WireClient(baseUrl: String, private val timeoutMs: Int = 15_000, plainHttp
     /** True only for a URL of the base origin (the pass may go there). */
     fun isBaseOrigin(url: String): Boolean = baseOrigin != null && originOf(url) == baseOrigin
 
-    suspend fun request(url: String, method: String = "GET", body: String? = null, pass: String? = null, contentType: String = "application/json"): HttpResult {
+    /** The URL of a wire path under the base (the keyholes routes of contract 1.47 sign the exact URL they send). */
+    internal fun urlOf(path: String) = "$base/$path"
+
+    /** [headers]: extra request headers (contract 1.47: the signed-request header). */
+    suspend fun request(url: String, method: String = "GET", body: String? = null, pass: String? = null, contentType: String = "application/json", headers: Map<String, String> = emptyMap()): HttpResult {
         if (pass != null && originOf(url) != baseOrigin) throw LoginBillingException("bad_request")
         return withContext(Dispatchers.IO) {
             var c: HttpURLConnection? = null
@@ -137,6 +141,7 @@ class WireClient(baseUrl: String, private val timeoutMs: Int = 15_000, plainHttp
                 c.readTimeout = timeoutMs
                 c.setRequestProperty("Accept", "application/json")
                 if (pass != null) c.setRequestProperty("Authorization", "Bearer $pass")
+                headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
                 if (body != null) {
                     c.doOutput = true
                     c.setRequestProperty("Content-Type", contentType)

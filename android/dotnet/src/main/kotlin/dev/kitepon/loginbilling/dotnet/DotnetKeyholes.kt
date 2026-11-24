@@ -1,0 +1,58 @@
+package dev.kitepon.loginbilling.dotnet
+
+import android.content.Context
+import dev.kitepon.loginbilling.AndroidDeviceKeys
+import dev.kitepon.loginbilling.DEFAULT_STORAGE
+import dev.kitepon.loginbilling.core.Add
+import dev.kitepon.loginbilling.core.KeyholeClient
+import dev.kitepon.loginbilling.core.KeyholeEntry
+import dev.kitepon.loginbilling.core.Keyholes
+import dev.kitepon.loginbilling.core.LoginBillingException
+import dev.kitepon.loginbilling.core.WireClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+/**
+ * The keyholes of contract 1.47 (docs/keyholes.md) for a .NET Android app: translation only, as [DotnetLoginBilling]; every rule stays in [KeyholeClient].
+ * [baseUrl] is the product's keys prefix (the routes are <baseUrl>/keys/...). The key lives in the Android Keystore under the [storageName] instance (1.24).
+ * Keys, signatures and nonces never come out, except the public key and the header value for the product's own HTTP stack.
+ */
+class DotnetKeyholes(context: Context, baseUrl: String, appId: String, storageName: String?) {
+    private val keys = AndroidDeviceKeys(context.applicationContext, storageName ?: DEFAULT_STORAGE)
+    private val client = KeyholeClient(Keyholes.origin(baseUrl) ?: throw LoginBillingException("bad_request"), appId, keys, WireClient(baseUrl))
+    private val bridge = Bridge(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+    private val json = Json { ignoreUnknownKeys = true }
+
+    /** For the product's own HTTP stack: the Login-Billing-Key value for a URL of the configured origin, else null (also while no key is kept). */
+    fun header(method: String, url: String, body: ByteArray?): String? = client.header(method, url, body)
+
+    /** keys/start: { entry, role }. */
+    fun start(cb: Callback) = bridge.run(cb) { entry(client.start()) }
+
+    /** keys/accept with the reply's add, as { key, role, issued, signer, s }: { entry, role }. */
+    fun sendAdd(addJson: String, cb: Callback) = bridge.run(cb) {
+        val add = try { json.decodeFromString(Add.serializer(), addJson) } catch (_: IllegalArgumentException) { throw LoginBillingException("bad_request") }
+        entry(client.sendAdd(add))
+    }
+
+    /** keys/others: { removed }. */
+    fun signOutOthers(cb: Callback) = bridge.run(cb) { buildJsonObject { put("removed", client.signOutOthers()) }.toString() }
+
+    /** keys/leave, then the key is deleted either way: "removed" when the server took it out, else "not_removed". */
+    fun leave(cb: Callback) = bridge.run(cb) { if (client.leave()) "removed" else "not_removed" }
+
+    /** This device's public key (b64u point) of the kept key, or null when none. */
+    fun publicKey(): String? = keys.current()?.pub()
+
+    /** The public key for this account. Another account's key is left first (keys/leave), deleted, and a new one made. */
+    fun switchTo(provider: String, subject: String, cb: Callback) = bridge.run(cb) { keys.switchTo(provider, subject) { client.leave() }.pub() }
+
+    /** The product's account deletion: after [leave]. */
+    fun deleteKey() = keys.deleteKey()
+
+    private fun entry(e: KeyholeEntry) = buildJsonObject { put("entry", e.entry); put("role", e.role) }.toString()
+}

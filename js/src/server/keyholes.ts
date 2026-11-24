@@ -1,0 +1,266 @@
+// Keyholes (contract 1.47, docs/keyholes.md): a device is known by its own key. The store holds only entry ids, public keys with roles and used numbers.
+// WebCrypto only (Node >= 22 and workerd). No node: imports. Nothing is ever logged and no input is echoed.
+import { b64u, fromB64u, randomBytes, sha256, utf8 } from "./crypto.js";
+
+export type KeyholeRole = "parent" | "child";
+export interface Keyhole { entry: string; role: KeyholeRole }
+export type KeyholeOps = { set: [string, Keyhole][]; delete: string[] };
+type Maybe<T> = T | Promise<T>;
+
+/** What the product gives (docs/keyholes.md, "The store"). `write` applies all of its ops or none (deletes first, then sets). */
+export interface KeyholeStore {
+  keyhole(key: string): Maybe<Keyhole | undefined>;
+  keys(entry: string): Maybe<{ key: string; role: KeyholeRole }[]>;
+  write(ops: KeyholeOps): Maybe<void>;
+  /** true when `id` was unused; the id is then kept until `untilMs`. */
+  useOnce(id: string, untilMs: number): Maybe<boolean>;
+}
+
+/** For tests (and one process). Expired used-number records are dropped on the next call. */
+export class MemoryKeyholeStore implements KeyholeStore {
+  private holes = new Map<string, Keyhole>();
+  private used = new Map<string, number>();
+  constructor(private readonly now: () => number = Date.now) {}
+  keyhole(key: string): Keyhole | undefined { const h = this.holes.get(key); return h && { ...h }; }
+  keys(entry: string): { key: string; role: KeyholeRole }[] {
+    const out: { key: string; role: KeyholeRole }[] = [];
+    for (const [key, h] of this.holes) if (h.entry === entry) out.push({ key, role: h.role });
+    return out;
+  }
+  write(ops: KeyholeOps): void {
+    for (const k of ops.delete) this.holes.delete(k);
+    for (const [k, h] of ops.set) this.holes.set(k, { entry: h.entry, role: h.role });
+  }
+  useOnce(id: string, untilMs: number): boolean {
+    const now = this.now();
+    for (const [k, until] of this.used) if (until < now) this.used.delete(k);
+    if (this.used.has(id)) return false;
+    this.used.set(id, untilMs);
+    return true;
+  }
+}
+
+export type KeyholeEvent =
+  | { type: "added" | "removed"; entry: string; key: string; role: KeyholeRole }
+  | { type: "joined"; from: string; into: string }
+  | { type: "emptied"; entry: string };
+
+export interface KeyholeRequest {
+  method: string;
+  /** Path with query, exactly as the device sent it (the product's prefix included): it is part of what was signed. */
+  path: string;
+  headers: Headers | Record<string, string | readonly string[] | undefined>;
+  body: Uint8Array;
+}
+
+export interface KeyholesConfig {
+  appId: string;
+  /** The server's own origin: scheme://host[:port]. The request's own URL is never read. */
+  origin: string;
+  store: KeyholeStore;
+  now?: () => number;
+  onEvent?: (event: KeyholeEvent) => unknown;
+  /** Entry ids only. */
+  random?: (n: number) => Uint8Array;
+}
+
+export interface Keyholes {
+  /** For the product's own routes: `{ entry, key, role }` or a thrown KeyholeError. */
+  verify(request: KeyholeRequest): Promise<{ entry: string; key: string; role: KeyholeRole }>;
+  /** keys/start, keys/accept, keys/others, keys/leave (matched on the end of the path). */
+  handle(request: KeyholeRequest): Promise<Response>;
+}
+
+const STATUS = {
+  bad_request: 400,
+  key_invalid: 401,
+  time_off: 401,
+  key_replayed: 401,
+  not_signed_in: 401,
+  not_parent: 403,
+  add_not_yours: 403,
+  add_invalid: 403,
+  signer_not_parent: 403,
+  not_found: 404,
+  already_in_entry: 409,
+  add_used: 409,
+  internal: 500,
+} as const;
+export type KeyholeErrorCode = keyof typeof STATUS;
+
+export class KeyholeError extends Error {
+  readonly code: KeyholeErrorCode;
+  readonly status: number;
+  /** Only on time_off: the server's clock, so that the device can say which clock is wrong. */
+  readonly now?: number;
+  constructor(code: KeyholeErrorCode, now?: number) {
+    super(code);
+    this.name = "KeyholeError";
+    this.code = code;
+    this.status = STATUS[code];
+    if (now !== undefined) this.now = now;
+  }
+  body(): { error: KeyholeErrorCode; now?: number } { return this.now === undefined ? { error: this.code } : { error: this.code, now: this.now }; }
+}
+const fail = (code: KeyholeErrorCode, now?: number): never => { throw new KeyholeError(code, now); };
+
+const SKEW_MS = 120_000;
+const ADD_WINDOW_MS = 600_000;
+const HEADER = /^v1 k=([A-Za-z0-9_-]{87}) t=(0|[1-9][0-9]{0,14}) n=([A-Za-z0-9_-]{22}) s=([A-Za-z0-9_-]{86})$/;
+const PUB = /^[A-Za-z0-9_-]{87}$/;
+const SIG = /^[A-Za-z0-9_-]{86}$/;
+const ROUTE = /\/keys\/(start|accept|others|leave)$/;
+const utf8Strict = new TextDecoder("utf-8", { fatal: true });
+
+const buf = (b: Uint8Array): ArrayBuffer => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+
+/** ECDSA P-256 / SHA-256 over `text`, the public key a 65-byte point and the signature 64-byte r||s, both b64u. Any malformed input is `false`. */
+async function verifies(pub: string, text: string, sig: string): Promise<boolean> {
+  try {
+    if (!PUB.test(pub) || !SIG.test(sig)) return false;
+    const raw = fromB64u(pub);
+    if (raw.length !== 65 || raw[0] !== 4) return false;
+    const key = await crypto.subtle.importKey("raw", buf(raw), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, buf(fromB64u(sig)), buf(utf8(text)));
+  } catch {
+    return false;
+  }
+}
+
+function headerValue(h: KeyholeRequest["headers"], name: string): string | undefined {
+  if (typeof (h as Headers).get === "function") return (h as Headers).get(name) ?? undefined;
+  for (const [k, v] of Object.entries(h as Record<string, string | readonly string[] | undefined>)) {
+    if (k.toLowerCase() !== name) continue;
+    return typeof v === "string" ? v : v?.length === 1 ? v[0] : undefined;
+  }
+  return undefined;
+}
+
+type Signed = { entry: string; key: string; role: KeyholeRole };
+const isRole = (r: unknown): r is KeyholeRole => r === "parent" || r === "child";
+
+export function createKeyholes(config: KeyholesConfig): Keyholes {
+  const { appId, store, onEvent } = config;
+  const now = config.now ?? Date.now;
+  const random = config.random ?? randomBytes;
+  if (appId.length === 0 || appId.length > 128 || appId.includes("\n")) throw new Error("keyholes: appId must be 1 to 128 characters without a newline");
+  if (!/^https?:\/\/[^/?#@]+$/i.test(config.origin)) throw new Error("keyholes: origin must be scheme://host[:port]");
+  const origin = new URL(config.origin).origin; // lower case, default port dropped, no trailing slash
+
+  /** The signed-request check, in the order of docs/keyholes.md. `hole` is undefined for a key in no entry. */
+  async function check(req: KeyholeRequest): Promise<{ key: string; hole: Keyhole | undefined }> {
+    const m = HEADER.exec(headerValue(req.headers, "login-billing-key") ?? "");
+    if (!m) return fail("key_invalid");
+    const [, k, t, n, s] = m as unknown as [string, string, string, string, string];
+    if (!req.path.startsWith("/") || /[\r\n]/.test(req.path) || !/^[A-Za-z]+$/.test(req.method)) return fail("key_invalid");
+    const text = ["lbk1", "req", appId, k, req.method.toUpperCase(), req.path, b64u(await sha256(req.body)), origin, t, n].join("\n");
+    if (!(await verifies(k, text, s))) return fail("key_invalid");
+    const at = now();
+    if (Math.abs(Number(t) - at) > SKEW_MS) return fail("time_off", at);
+    if (!(await store.useOnce(`n:${k}:${n}`, Number(t) + SKEW_MS))) return fail("key_replayed");
+    return { key: k, hole: await store.keyhole(k) };
+  }
+
+  async function verify(req: KeyholeRequest) {
+    const { key, hole } = await check(req);
+    if (!hole) return fail("not_signed_in");
+    return { entry: hole.entry, key, role: hole.role };
+  }
+
+  // Events go out after the write, one at a time and in order; a handler that throws or rejects never fails the change.
+  async function emit(events: KeyholeEvent[]): Promise<void> {
+    if (!onEvent) return;
+    for (const e of events) { try { await onEvent(e); } catch { /* the product's failure is the product's */ } }
+  }
+
+  const newEntry = () => b64u(random(16));
+
+  async function start(key: string, hole: Keyhole | undefined, body: Record<string, unknown>) {
+    if (!isRole(body.role)) return fail("bad_request");
+    if (hole) return fail("already_in_entry");
+    if (body.role !== "parent") return fail("not_parent");
+    const entry = newEntry();
+    await store.write({ set: [[key, { entry, role: "parent" }]], delete: [] });
+    await emit([{ type: "added", entry, key, role: "parent" }]);
+    return { entry, role: "parent" };
+  }
+
+  async function accept(key: string, body: Record<string, unknown>) {
+    const add = body.add as Record<string, unknown> | null | undefined;
+    if (typeof add !== "object" || add === null || Array.isArray(add)) return fail("bad_request");
+    const { key: addKey, role, issued, signer, s } = add;
+    if (typeof addKey !== "string" || !isRole(role) || typeof issued !== "number" || !Number.isSafeInteger(issued) || typeof signer !== "string" || typeof s !== "string") return fail("bad_request");
+    if (addKey !== key) return fail("add_not_yours");
+    if (!(await verifies(signer, ["lbk1", "add", appId, addKey, role, String(issued), signer].join("\n"), s))) return fail("add_invalid");
+    const into = await store.keyhole(signer);
+    if (into?.role !== "parent") return fail("signer_not_parent");
+    const at = now();
+    if (Math.abs(issued - at) > ADD_WINDOW_MS) return fail("time_off", at);
+    if (!(await store.useOnce(`a:${b64u(await sha256(fromB64u(s)))}`, issued + ADD_WINDOW_MS))) return fail("add_used");
+
+    const E = into.entry;
+    const cur = await store.keyhole(key);
+    const events: KeyholeEvent[] = [];
+    const ops: KeyholeOps = { set: [[key, { entry: E, role }]], delete: [] };
+    if (!cur) {
+      events.push({ type: "added", entry: E, key, role });
+    } else if (cur.entry === E) {
+      if (cur.role === role) ops.set = []; // nothing changes
+    } else if (cur.role === "child") {
+      const left = (await store.keys(cur.entry)).some((h) => h.key !== key);
+      events.push({ type: "removed", entry: cur.entry, key, role: cur.role }, { type: "added", entry: E, key, role });
+      if (!left) events.push({ type: "emptied", entry: cur.entry });
+    } else {
+      for (const h of await store.keys(cur.entry)) if (h.key !== key) ops.set.push([h.key, { entry: E, role: h.role }]);
+      events.push({ type: "joined", from: cur.entry, into: E });
+    }
+    if (ops.set.length) await store.write(ops);
+    await emit(events);
+    return { entry: E, role };
+  }
+
+  async function others({ entry, key, role }: Signed) {
+    if (role !== "parent") return fail("not_parent");
+    const gone = (await store.keys(entry)).filter((h) => h.key !== key);
+    if (gone.length) await store.write({ set: [], delete: gone.map((h) => h.key) });
+    await emit(gone.map((h): KeyholeEvent => ({ type: "removed", entry, key: h.key, role: h.role })));
+    return { removed: gone.length };
+  }
+
+  async function leave({ entry, key, role }: Signed) {
+    const last = (await store.keys(entry)).every((h) => h.key === key);
+    await store.write({ set: [], delete: [key] });
+    await emit([{ type: "removed", entry, key, role }, ...(last ? [{ type: "emptied", entry } as const] : [])]);
+    return {};
+  }
+
+  const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+
+  async function handle(req: KeyholeRequest): Promise<Response> {
+    try {
+      const route = req.method.toUpperCase() === "POST" ? ROUTE.exec(req.path.split("?")[0]!)?.[1] : undefined;
+      if (!route) return fail("not_found");
+      if (route === "others" || route === "leave") {
+        const who = await verify(req);
+        parseBody(req);
+        return json(200, route === "others" ? await others(who) : await leave(who));
+      }
+      const { key, hole } = await check(req);
+      const body = parseBody(req);
+      return json(200, route === "start" ? await start(key, hole, body) : await accept(key, body));
+    } catch (e) {
+      if (e instanceof KeyholeError) return json(e.status, e.body());
+      return json(STATUS.internal, { error: "internal" });
+    }
+  }
+
+  return { verify, handle };
+}
+
+function parseBody(req: KeyholeRequest): Record<string, unknown> {
+  try {
+    const v: unknown = JSON.parse(utf8Strict.decode(req.body));
+    if (typeof v === "object" && v !== null && !Array.isArray(v)) return v as Record<string, unknown>;
+  } catch { /* bad JSON is bad_request */ }
+  return fail("bad_request");
+}

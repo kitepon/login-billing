@@ -26,6 +26,11 @@ public sealed record LocalConfig(IReadOnlyList<string> Audiences, string GoogleC
     public override string ToString() => "LocalConfig(" + GoogleClientId + ")";
 }
 
+/// <summary>
+/// 1.47 (docs/keyholes.md section 10): what makes a request carry this device's keyhole. <paramref name="AppId"/>: the product's app id (the add's signed text); <paramref name="Role"/>: this device's role, "parent" or "child"; <paramref name="Keys"/>: the device's key.
+/// </summary>
+public sealed record LocalKeyholes(string AppId, string Role, DeviceKeys Keys);
+
 /// <summary>What a reply proved: the product, when it ends (null: no end, a one-time purchase) and the store ("apple" or "google").</summary>
 public sealed record LocalPaid(string ProductId, DateTimeOffset? Until, string Store);
 
@@ -33,9 +38,9 @@ public sealed record LocalPaid(string ProductId, DateTimeOffset? Until, string S
 /// The phone's reply (docs/local-form.md step 5). <paramref name="Store"/>: "apple", "google" or "none". An iPhone sends Jws, an Android phone Data and Sig;
 /// Pt is the phone's fresh identity token of the same provider as the hello's (1.46: every request carries one; a reply without it is proof_invalid).
 /// </summary>
-public sealed record LocalReply(string Id, string Store, string? Jws = null, string? Data = null, string? Sig = null, string? Pt = null)
+public sealed record LocalReply(string Id, string Store, string? Jws = null, string? Data = null, string? Sig = null, string? Pt = null, Add? Add = null)
 {
-    // No proof or token is ever printed.
+    // No proof, token or add is ever printed.
     public override string ToString() => "LocalReply(" + Store + ")";
 
     /// <summary>The reply from its JSON text; anything that is not a version 1 reply throws a FormatException.</summary>
@@ -44,7 +49,9 @@ public sealed record LocalReply(string Id, string Store, string? Jws = null, str
         var o = JsonNode.Parse(json)!.AsObject();
         if (o["v"]!.GetValue<int>() != 1) throw new FormatException();
         string? S(string k) => o[k]?.GetValue<string>();
-        return new LocalReply(S("id") ?? throw new FormatException(), S("s") ?? throw new FormatException(), S("jws"), S("data"), S("sig"), S("pt"));
+        Add? add = null;
+        if (o["add"] is { } a) { try { add = Add.FromJson(a); } catch (LoginBillingException) { } } // 1.47: a malformed add is no add; the reply stands
+        return new LocalReply(S("id") ?? throw new FormatException(), S("s") ?? throw new FormatException(), S("jws"), S("data"), S("sig"), S("pt"), add);
     }
 }
 
@@ -98,6 +105,15 @@ public sealed class DesktopLocal
 
     /// <summary>1.46: the app's own log on this device. Each Apple return gets one line: the time, which fields arrived, Apple's error code; never the token, the code or a subject. Nothing is sent anywhere.</summary>
     public Action<string>? Log { get; init; }
+
+    private LocalKeyholes? keyholeSetup;
+
+    /// <summary>1.47: with it (and a key on the device) each request's hello carries k and r, and a parent phone's add in the reply is exposed as <see cref="LocalRequest.Add"/>. Role other than parent or child: ArgumentException.</summary>
+    public LocalKeyholes? KeyholeSetup
+    {
+        get => keyholeSetup;
+        init => keyholeSetup = value is null || value.Role is "parent" or "child" ? value : throw new ArgumentException("role", nameof(value));
+    }
     internal Func<IReadOnlyList<IPAddress>> Addresses { get; set; } = LocalWire.PrivateAddresses;
     internal TimeSpan Lifetime { get; set; } = TimeSpan.FromMinutes(10);
     internal TimeSpan ReturnTimeout { get; set; } = TimeSpan.FromMinutes(10);
@@ -164,8 +180,10 @@ public sealed class DesktopLocal
         int started;
         lock (gate) started = generation; // F6: a sign-out or a sign-in of another account during the sheet changes this
         var (token, claims) = provider == "google" ? await GoogleTokenAsync(LocalProofs.Nonce("lbl2", id), openBrowser, ct).ConfigureAwait(false) : await AppleTokenAsync(LocalProofs.Nonce("lbl2", id), openBrowser, ct).ConfigureAwait(false);
+        var pub = keyholeSetup?.Keys.Pub; // 1.47: read when the request is made; a device with no key sends no k
         var request = new LocalRequest(id, RandomNumberGenerator.GetBytes(16), provider, token, Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(token))), claims.Sub,
-            addresses, Clock() + Lifetime, Lifetime, OpenTimeout, async (r, c) => { await KeysAsync(provider, c).ConfigureAwait(false); return Accept(r); }, Release, AcceptConnection);
+            addresses, Clock() + Lifetime, Lifetime, OpenTimeout, async (r, c) => { await KeysAsync(provider, c).ConfigureAwait(false); return Accept(r); }, Release, AcceptConnection,
+            pub, pub is null ? null : keyholeSetup!.Role);
         bool gone;
         lock (gate) { gone = generation != started; if (!gone) open[id] = request; }
         if (gone) { request.Dispose(); throw new LoginBillingException("request_gone"); } // never begun: only its listeners stop
@@ -198,7 +216,7 @@ public sealed class DesktopLocal
             LocalPaid paid;
             switch (reply.Store)
             {
-                case "none": throw new LoginBillingException("not_paid");
+                case "none": KeepAdd(request, reply); throw new LoginBillingException("not_paid");
                 case "apple":
                     var t = LocalProofs.VerifyAppleTransaction(reply.Jws ?? throw new LoginBillingException("proof_invalid"), config.Apple ?? throw new LoginBillingException("not_this_app"), now);
                     paid = new LocalPaid(t.ProductId, t.Until, "apple");
@@ -226,10 +244,21 @@ public sealed class DesktopLocal
             if (!request.TryClaim()) throw new LoginBillingException("request_gone");
             claimed = true;
             Keep(provider, who.Sub, JsonNode.Parse(StoredReply(reply))!, iat);
+            KeepAdd(request, reply);
             request.Complete(paid);
             return paid;
         }
         catch (Exception e) { if (claimed) request.Fail(e); else request.Settle(null, e); throw; }
+    }
+
+    /// <summary>1.47: exposes the reply's add on the request when it is a valid add for this request's key and role; anything else is ignored and never fails the result.</summary>
+    private void KeepAdd(LocalRequest request, LocalReply reply)
+    {
+        try
+        {
+            if (keyholeSetup is { } k && reply.Add is { } add && request.KeyPub is { } pub && add.Key == pub && add.Role == request.KeyRole && Keyholes.VerifyAdd(k.AppId, add)) request.Add = add;
+        }
+        catch (Exception) { }
     }
 
     private static readonly LocalPaid FreePaid = new("", null, "free");
