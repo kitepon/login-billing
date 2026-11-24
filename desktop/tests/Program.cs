@@ -483,7 +483,8 @@ foreach (var provider in new[] { "google", "apple" })
     while (!File.Exists(Path.Combine(dir, "vectors", "local", "cases.json"))) dir = Path.GetDirectoryName(dir) ?? throw new FileNotFoundException("vectors/local/cases.json");
     var cases = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "vectors", "local", "cases.json")))!;
     // The code a verifier answers: "ok", the error code, or "ok:" + the answer's values; it must equal the case's expectation.
-    string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBillingException e) { return "error:" + e.Code; } }
+    HashSet<int> LoopbackListeners() => System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Where(e => IPAddress.IsLoopback(e.Address)).Select(e => e.Port).ToHashSet();
+string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBillingException e) { return "error:" + e.Code; } }
     string Expect(JsonNode x) => x["error"] is { } er ? "error:" + er.GetValue<string>() : "ok:" + string.Join("|", ((JsonObject)x).Where(p => p.Key != "ok").Select(p => p.Key + "=" + p.Value));
     void Group(string name, IEnumerable<(string Name, string Got, string Want)> results)
     {
@@ -829,14 +830,14 @@ foreach (var provider in new[] { "google", "apple" })
             Group("accept of a play proof", p["cases"]!.AsArray().Select(c => (c!["name"]!.GetValue<string>(),
                 Asked("apple", id => new LocalReply(id, "google", Data: c["data"]!.GetValue<string>(), Sig: c["sig"]!.GetValue<string>(), At: At(id))).GetAwaiter().GetResult(), c["expect"]!["error"] is { } er ? "error:" + er.GetValue<string>() : "error:request_invalid")));
             Check(await Asked("apple", id => new LocalReply(id, "none")) == "error:not_paid", "1.36 local form: none is not_paid");
-            Check(await Asked("apple", id => new LocalReply(id, "apple", Jws: AppleJws())) == "error:request_invalid", "1.36 local form: a reply without at to a request without t is request_invalid");
+            Check(await Asked("apple", id => new LocalReply(id, "apple", Jws: AppleJws())) == "error:proof_invalid", "1.36 local form: a reply without at to a request without t is proof_invalid (1.44 F7)");
             Check(await Asked("apple", id => new LocalReply(id, "apple", Jws: AppleJws(), At: Jwt("dev.example.app", LocalProofs.Nonce("lbl2", id), "iphone-sub", apple: true))) == "error:other_request", "1.36 local form: at made for the lbl2 nonce is other_request");
             Check(await Asked("apple", id => new LocalReply(id, "apple", Jws: AppleJws(), At: Jwt("dev.example.app", LocalProofs.Nonce("lbp2", "another"), "iphone-sub", apple: true))) == "error:other_request", "1.36 local form: at of another request is other_request");
             Check(await Asked("apple", id => new LocalReply(id, "apple", Jws: AppleJws(), At: Jwt("not-this-app", LocalProofs.Nonce("lbp2", id), "iphone-sub", apple: true))) == "error:request_invalid", "1.36 local form: at for another audience is request_invalid");
             Check(await Asked("apple", id => new LocalReply(id, "apple", Jws: AppleJws(), At: Jwt("dev.example.app", LocalProofs.Nonce("lbp2", id), "iphone-sub"))) == "error:request_invalid", "1.36 local form: a Google token as at is request_invalid");
             Check(await Asked("apple", id => new LocalReply(id, "xyz", At: At(id))) == "error:request_invalid", "1.36 local form: an unknown store is request_invalid");
-            Check(await Asked("google", id => new LocalReply(id, "apple", Jws: AppleJws())) == "error:request_invalid", "1.36 local form: a reply without pt to a request with t is request_invalid");
-            Check(await Asked("google", id => new LocalReply(id, "apple", Jws: AppleJws(), At: At(id))) == "error:request_invalid", "1.36 local form: at does not stand for pt");
+            Check(await Asked("google", id => new LocalReply(id, "apple", Jws: AppleJws())) == "error:proof_invalid", "1.36 local form: a reply without pt to a request with t is proof_invalid (1.44 F7)");
+            Check(await Asked("google", id => new LocalReply(id, "apple", Jws: AppleJws(), At: At(id))) == "error:proof_invalid", "1.36 local form: at does not stand for pt (a reply without pt is proof_invalid)");
             Check(await Asked("google", id => new LocalReply(id, "apple", Jws: AppleJws(), Pt: Pt(id, "someone-else"))) == "error:other_account", "1.36 local form: pt of another subject is other_account");
             Check(await Asked("google", id => new LocalReply(id, "apple", Jws: AppleJws(), Pt: Jwt(androidClient, LocalProofs.Nonce("lbl2", id), "subject-A"))) == "error:other_request", "1.36 local form: the device's own token as pt is other_request");
             Check(await Asked("google", id => new LocalReply(id, "google", Data: play0["data"]!.GetValue<string>(), Sig: play0["sig"]!.GetValue<string>(), Pt: Pt(id))) == "ok", "1.36 local form: a Play proof with pt is accepted");
@@ -1061,6 +1062,58 @@ foreach (var provider in new[] { "google", "apple" })
                     await plain.GetAsync(q["redirect_uri"] + "?error=access_denied&state=" + Uri.EscapeDataString(q["state"]));
                 }))).Code == "signin_cancelled", "1.38 local form: the person's cancel (the right state) is still signin_cancelled");
             }
+
+            // 1.44 F2: the paid write happens only while the request is open, and the check and the write are one step. The record is written slowly (700 ms) and the request lasts 300 ms:
+            // the 10 minutes end while the accept is writing. The old code checked, then wrote, and the expiry answered request_expired for a record that was kept.
+            {
+                var kept = new MemoryPassStore();
+                var local = NewLocal(new SlowWriteStore(kept, 700));
+                local.Lifetime = TimeSpan.FromMilliseconds(300);
+                await local.KeysAsync("apple", default);
+                using var req = await local.MakeRequestAsync("apple");
+                var id = QrOf(req.Qr).Id;
+                var waiting = Soon(req);
+                var phone = Said(Phone(req.Qr, AppleReplyJson(id)));
+                var outcome = await Got(waiting);
+                Check(outcome == "ok" && local.PaidUntil() is not null && await phone == Taken, "1.44 F2 local form: an accept that claimed the open request writes and completes it though the 10 minutes end meanwhile (the wait and the record agree: " + outcome + ")");
+            }
+            // 1.44 F4: PaidUntil never fails: a record that does not parse pays nothing (a new QR then replaces it); a part with no store configured fails when it is constructed.
+            {
+                var kept = new MemoryPassStore();
+                kept.Write(new StoredPass("this is not json", "local", null));
+                var local = NewLocal(kept);
+                Check(Paid(local.PaidUntil) == "null" && local.SignedInProvider is null, "1.44 F4 local form: a kept record that is not JSON pays nothing; PaidUntil does not throw");
+                kept.Write(new StoredPass("[1]", "local", null));
+                Check(Paid(local.PaidUntil) == "null" && local.SignedInProvider is null, "1.44 F4 local form: a kept record that is JSON but no object pays nothing");
+                string Built() { try { _ = new DesktopLocal(new LocalConfig(config.Audiences, desktopClient), new MemoryPassStore(), google); return "built"; } catch (Exception e) { return e.GetType().Name; } }
+                Check(Built() == "ArgumentException", "1.44 F4 local form: a DesktopLocal with neither Apple nor Play is refused when it is constructed (ArgumentException)");
+                var onlyApple = new MemoryPassStore();
+                var playOnly = new DesktopLocal(config with { Apple = null }, onlyApple, google) { Clock = () => now, Addresses = () => [IPAddress.Loopback] };
+                onlyApple.Write(new StoredPass(new JsonObject { ["provider"] = "apple", ["sub"] = "s", ["reply"] = new JsonObject { ["s"] = "apple", ["jws"] = AppleJws() } }.ToJsonString(), "local", null));
+                Check(Paid(playOnly.PaidUntil) == "null", "1.44 F4 local form: a kept apple reply of a part that has no Apple configured pays nothing (no InvalidOperationException)");
+                using var req = await playOnly.MakeRequestAsync("apple");
+                await playOnly.KeysAsync("apple", default);
+                Check(Late(playOnly, AppleReply(QrOf(req.Qr).Id)) == "error:not_this_app", "1.44 F4 local form: a reply of a store that is not configured is not_this_app");
+            }
+            // 1.44 F6: a sign-out (or a sign-in of another account) while the sign-in sheet is open ends the request: request_gone, nothing registered, no listener left.
+            {
+                var local = NewLocal();
+                var before = LoopbackListeners();
+                var e = await Got(local.MakeRequestAsync("google", async u => { local.SignOutLocal(); await OpenBrowser(u); }));
+                Check(e == "request_gone" && LoopbackListeners().SetEquals(before), "1.44 F6 local form: a sign-out during the sheet ends the request (request_gone) and leaves no listener (" + e + ")");
+                using var again = await local.MakeRequestAsync("google", OpenBrowser);
+                Check(!again.IsSettled, "1.44 F6 local form: a request made after it is not touched (control)");
+            }
+            // 1.44 F7: a reply that lacks pt (to a request with the device's own token) or at is proof_invalid.
+            {
+                var local = NewLocal();
+                await local.KeysAsync("apple", default);
+                using var withT = await local.MakeRequestAsync("google", OpenBrowser);
+                using var noT = await local.MakeRequestAsync("apple");
+                var noPt = Late(local, new LocalReply(QrOf(withT.Qr).Id, "apple", Jws: AppleJws(), At: AppleAt(QrOf(withT.Qr).Id)));
+                var noAt = Late(local, new LocalReply(QrOf(noT.Qr).Id, "apple", Jws: AppleJws()));
+                Check(noPt == "error:proof_invalid" && noAt == "error:proof_invalid", "1.44 F7 local form: a reply without pt, or without at, is proof_invalid (" + noPt + ", " + noAt + ")");
+            }
             signSub = "subject-A";
         }
     }
@@ -1173,6 +1226,14 @@ sealed class SignOutAnswer(int status) : DelegatingHandler(new SocketsHttpHandle
         if (status == 0) throw new HttpRequestException("connection refused");
         return new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent("{\"error\":\"internal\"}"), RequestMessage = request };
     }
+}
+
+// 1.44 F2: a store whose write takes a while, so that the request's own end can come while the accept is writing.
+sealed class SlowWriteStore(IPassStore inner, int ms) : IPassStore
+{
+    public StoredPass? Read() => inner.Read();
+    public void Write(StoredPass p) { Thread.Sleep(ms); inner.Write(p); }
+    public void Delete() => inner.Delete();
 }
 
 // A record that exists and cannot be removed (contract 1.22, 1.23).

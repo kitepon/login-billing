@@ -280,14 +280,14 @@ class LocalDirectTest {
             Try("a foreign id", "request_gone", "google") { _, n -> reply("AAAAAAAAAAAAAAAAAAAAAA", "google", "data" to data, "sig" to sig, "pt" to google("subject-A", n)) },
             Try("not json", "request_invalid", "google") { _, _ -> "nope" },
             Try("another account", "other_account", "google") { id, n -> reply(id, "google", "data" to data, "sig" to sig, "pt" to google("subject-B", localNonce("lbp2", id))) },
-            Try("no pt with a hello token", "request_invalid", "google") { id, _ -> reply(id, "google", "data" to data, "sig" to sig) },
+            Try("no pt with a hello token", "proof_invalid", "google") { id, _ -> reply(id, "google", "data" to data, "sig" to sig) },
             Try("the wanting device's own token as pt", "other_request", "google") { id, _ -> reply(id, "google", "data" to data, "sig" to sig, "pt" to google("subject-A", localNonce("lbl2", id))) },
             Try("a changed proof", "proof_invalid", "google") { id, _ -> reply(id, "google", "data" to data.replace("monthly", "unlock"), "sig" to sig, "pt" to google("subject-A", localNonce("lbp2", id))) },
             Try("another app", "not_this_app", "google") { id, _ -> reply(id, "google", "data" to playOther.p("data"), "sig" to playOther.p("sig"), "pt" to google("subject-A", localNonce("lbp2", id))) },
             Try("no purchase", "not_paid", "google") { id, _ -> reply(id, "none") },
             Try("an unknown store", "request_invalid", "google") { id, _ -> reply(id, "samsung") },
             Try("a Play proof to a request with no hello token", "request_invalid", "apple") { id, _ -> reply(id, "google", "data" to data, "sig" to sig, "at" to apple("apple-subject", localNonce("lbp2", id))) },
-            Try("an iPhone's reply with no at", "request_invalid", "apple") { id, _ -> reply(id, "apple", "jws" to appleJws) },
+            Try("an iPhone's reply with no at", "proof_invalid", "apple") { id, _ -> reply(id, "apple", "jws" to appleJws) },
             Try("an at of another request", "other_request", "apple") { id, _ -> reply(id, "apple", "jws" to appleJws, "at" to apple("apple-subject", localNonce("lbl2", id))) },
             Try("an at with Google's issuer", "request_invalid", "apple") { id, _ -> reply(id, "apple", "jws" to appleJws, "at" to google("s", localNonce("lbp2", id))) },
             Try("a changed Apple proof", "proof_invalid", "apple") { id, _ -> reply(id, "apple", "jws" to appleJws.dropLast(6) + "AAAAAA", "at" to apple("apple-subject", localNonce("lbp2", id))) },
@@ -506,5 +506,105 @@ class LocalDirectTest {
         val appleRoot = Base64.getMimeDecoder().decode(APPLE_ROOT_CA_G3_PEM.lines().filter { !it.startsWith("-----") }.joinToString(""))
         // the intermediate is signed by the test root, yet x5c[2] names Apple's: it must not pass under the test root
         assertEquals("proof_invalid", assertThrows(LoginBillingException::class.java) { verifyAppleChain(chain.take(2) + appleRoot, listOf(APPLE_ROOT_CA_G3_PEM, testRoot), at) }.code)
+    }
+
+    // ---- 1.44 (t10v): the repairs of the diagram reading of 0.20.4 ----
+
+    // F1: a loop that ends on an accept error is an exit; the last one ends the request, so awaitPaid never needs the product's close().
+    @Test fun aRequestWhoseEveryLoopEndedOnAnAcceptErrorExpires() = blocking {
+        val l = LocalListener.open(Binding.b64u(randomBytes(16)), randomBytes(16), loopback, pollMs = 20)
+        try {
+            l.serve("{}") { }
+            l.sockets.forEach { it.close() } // accept now throws a SocketException, not a timeout
+            val e = runCatching { withTimeout(3_000) { l.await() } }.exceptionOrNull()
+            assertEquals("await ended with $e", "request_expired", (e as? LoginBillingException)?.code)
+        } finally { l.close() }
+    }
+
+    // F2: the check and the write are one step: an accept that ends after the 10 minutes writes nothing. pollMs is long, so only settle can see the expiry.
+    @Test fun aReplyThatIsCheckedAfterTheTenMinutesWritesNothing() = blocking {
+        val clock = TestClock(now0)
+        val store = MemoryPassStore()
+        val held = HeldJwks(jwks)
+        val f = LocalForm(config(), GoogleTokenSource { n -> google("subject-A", n, clock.instant()) }, store, held, loopback, clock, pollMs = 60_000)
+        f.signInLocal("google")
+        val req = f.makeRequest("google")
+        val qr = readQr(req)
+        try {
+            val paid = async { runCatching { req.awaitPaid() } }
+            held.arm()
+            keyHolder(qr).use { s ->
+                s.sendReply(qr, reply(qr.id, "google", "data" to playOk.p("data"), "sig" to playOk.p("sig"), "pt" to google("subject-A", localNonce("lbp2", qr.id))))
+                assertTrue(held.entered.await(5, TimeUnit.SECONDS))
+                clock.t = now0.plus(Duration.ofMinutes(10)) // the reply is being checked when the request ends
+                held.releaseIt()
+                assertEquals("request_expired", (paid.await().exceptionOrNull() as? LoginBillingException)?.code)
+            }
+            assertNull(f.paidUntil())
+            assertFalse(store.get()!!.contains("\"sig\""))
+        } finally { req.close() }
+    }
+
+    // F5: an open or a reply that is not v 1 (or a reply with no string s) is dropped; the request stays open and a good reply is still taken.
+    @Test fun anOpenOrAReplyThatIsNotV1WithAStringSIsDroppedAndTheRequestStaysOpen() = blocking {
+        val f = form()
+        f.signInLocal("google")
+        val req = f.makeRequest("google")
+        val qr = readQr(req)
+        val paid = async { runCatching { req.awaitPaid() } }
+        for (bad in listOf("nope", """{"v":2}""", """{"id":"x"}""", """{"v":"1"}""")) {
+            Socket("127.0.0.1", qr.port).use { s -> // no hello comes
+                s.soTimeout = 5_000
+                s.getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "open", bad)); flush() }
+                assertEquals(bad, -1, s.getInputStream().read())
+            }
+        }
+        for (bad in listOf("""{"v":1,"id":"${qr.id}"}""", """{"v":1,"id":"${qr.id}","s":1}""", """{"v":2,"id":"${qr.id}","s":"none"}""", """{"id":"${qr.id}","s":"none"}""", """{"v":"1","id":"${qr.id}","s":"none"}""")) {
+            keyHolder(qr).use { s -> s.sendReply(qr, bad); assertEquals(bad, -1, s.getInputStream().read()) }
+        }
+        assertEquals(LocalAnswered.Taken, phone().answer(qr, "subject-A", { true }) { n, _ -> playReply(n) })
+        assertEquals("monthly", paid.await().getOrThrow().productId)
+    }
+
+    // F6: the sheet comes after the bind and before the 10 minutes; a sign-out during it ends the request.
+    @Test fun aSignOutWhileTheSheetIsOpenEndsTheRequestAndRegistersNothing() = blocking {
+        lateinit var f: LocalForm
+        f = LocalForm(config(), GoogleTokenSource { n -> f.signOutLocal(); google("subject-A", n) }, MemoryPassStore(), jwks, loopback, TestClock(now0), pollMs = 20)
+        assertEquals("request_gone", failure { f.makeRequest("google") }.code)
+        assertEquals("request_gone", failure { f.accept("""{"v":1,"id":"AAAAAAAAAAAAAAAAAAAAAA","s":"none"}""") }.code) // nothing is registered
+    }
+
+    @Test fun theTenMinutesStartAfterTheSheet() = blocking {
+        val clock = TestClock(now0)
+        val f = LocalForm(config(), GoogleTokenSource { n -> clock.t = clock.t.plus(Duration.ofMinutes(5)); google("subject-A", n, clock.instant()) }, MemoryPassStore(), jwks, loopback, clock, pollMs = 20)
+        val req = f.makeRequest("google")
+        try { assertEquals(now0.plus(Duration.ofMinutes(15)), req.expiresAt) } finally { req.close() }
+    }
+
+    // F7: one code per step: a missing proof field is proof_invalid.
+    @Test fun aMissingProofFieldIsProofInvalid() = blocking {
+        val data = playOk.p("data"); val sig = playOk.p("sig")
+        val tries = listOf(
+            Triple("no pt", "google", { id: String -> reply(id, "google", "data" to data, "sig" to sig) }),
+            Triple("no data", "google", { id: String -> reply(id, "google", "sig" to sig, "pt" to google("subject-A", localNonce("lbp2", id))) }),
+            Triple("no sig", "google", { id: String -> reply(id, "google", "data" to data, "pt" to google("subject-A", localNonce("lbp2", id))) }),
+            Triple("no at", "apple", { id: String -> reply(id, "apple", "jws" to appleJws) }),
+            Triple("no jws", "apple", { id: String -> reply(id, "apple", "at" to apple("apple-subject", localNonce("lbp2", id))) }),
+        )
+        for ((name, provider, make) in tries) {
+            val f = form()
+            val (id, req) = open(f, provider)
+            assertEquals(name, "proof_invalid", failure { f.accept(make(id)) }.code)
+            req.close()
+        }
+    }
+
+    // F7: once connected, a peer that closes after reading the open is connection_closed, not the next address or sealed_invalid.
+    @Test fun aWantingDeviceThatClosesAfterTheOpenIsConnectionClosed() = blocking {
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val id = Binding.b64u(randomBytes(16)); val key = randomBytes(16)
+        Thread { server.use { sv -> sv.accept().use { s -> s.soTimeout = 5_000; LocalFrames.read(s.getInputStream(), key, id, "open") } } }.apply { isDaemon = true; start() }
+        val qr = parseQr(makeQr(id, key, listOf("127.0.0.1"), server.localPort, null)) { true }
+        assertEquals("connection_closed", failure { phone().answer(qr, null, { true }) { _, _ -> PhoneReply("none") } }.code)
     }
 }

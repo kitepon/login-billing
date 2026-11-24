@@ -85,6 +85,7 @@ public sealed class DesktopLocal
     private readonly HttpClient http;
     private readonly object gate = new();
     private readonly Dictionary<string, LocalRequest> open = [];
+    private int generation; // raised under gate by SettleOpen
     private readonly Dictionary<string, (JsonNode Keys, DateTimeOffset At)> keys = [];
     internal Func<DateTimeOffset> Clock { get; set; } = () => DateTimeOffset.UtcNow;
     internal Func<IReadOnlyList<IPAddress>> Addresses { get; set; } = LocalWire.PrivateAddresses;
@@ -99,6 +100,7 @@ public sealed class DesktopLocal
     public DesktopLocal(LocalConfig config, IPassStore store, HttpMessageHandler? transport = null)
     {
         if (config.GoogleDays < 1) throw new ArgumentOutOfRangeException(nameof(config));
+        if (config.Apple is null && config.Play is null) throw new ArgumentException("no store configured: give Apple or Play", nameof(config)); // F4: a part with no store fails here, not in PaidUntil
         this.config = config;
         this.store = store;
         http = new HttpClient(transport ?? new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(15) };
@@ -138,6 +140,8 @@ public sealed class DesktopLocal
         var addresses = Addresses();
         if (addresses.Count == 0) throw new LoginBillingException("unreachable_same_wifi");
         var id = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16));
+        int started;
+        lock (gate) started = generation; // F6: a sign-out or a sign-in of another account during the sheet changes this
         string? token = null, sub = null;
         if (provider == "google")
         {
@@ -146,7 +150,9 @@ public sealed class DesktopLocal
         }
         var request = new LocalRequest(id, RandomNumberGenerator.GetBytes(16), token, token is null ? null : Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(token))), sub,
             addresses, Clock() + Lifetime, Lifetime, OpenTimeout, async (r, c) => { await WarmKeysAsync(r, c).ConfigureAwait(false); return Accept(r); }, Release, AcceptConnection);
-        lock (gate) open[id] = request;
+        bool gone;
+        lock (gate) { gone = generation != started; if (!gone) open[id] = request; }
+        if (gone) { request.Dispose(); throw new LoginBillingException("request_gone"); } // never begun: only its listeners stop
         request.Begin();
         return request;
     }
@@ -157,7 +163,7 @@ public sealed class DesktopLocal
     /// Checks a reply against its open request and keeps it. request_gone: no open request has the reply's id (also a second reply: the first ends the request, whatever it proved; and a request that ended while the reply was checked: nothing is written).
     /// The store proof (Apple jws; Play data and sig) is checked, then the token that follows the hello: with the device's own Google token, pt (Google, nonce lbp2) must be the same
     /// account (other_account); without one, at (Apple) is checked and kept as this device's sign-in. A Play proof ends at pt's iat plus GoogleDays, an Apple proof at its own end.
-    /// "none" is not_paid. A Google period that is not after now is ended. A reply that lacks what the hello asked for is request_invalid. The provider's public keys must be fetched already (<see cref="MakeRequestAsync"/> fetches Google's,
+    /// "none" is not_paid. A Google period that is not after now is ended. A reply that lacks what the hello asked for (pt or at) is proof_invalid. The provider's public keys must be fetched already (<see cref="MakeRequestAsync"/> fetches Google's,
     /// <see cref="LocalRequest.AwaitPaidAsync"/> fetches Apple's when the reply carries at); with none it is unreachable. Public for tests; <see cref="LocalRequest.AwaitPaidAsync"/> calls it.
     /// </summary>
     public LocalPaid Accept(LocalReply reply)
@@ -169,6 +175,7 @@ public sealed class DesktopLocal
     {
         LocalRequest? request;
         lock (gate) { if (!open.Remove(reply.Id, out request)) throw new LoginBillingException("request_gone"); }
+        var claimed = false;
         try
         {
             var now = Clock();
@@ -177,11 +184,11 @@ public sealed class DesktopLocal
             {
                 case "none": throw new LoginBillingException("not_paid");
                 case "apple":
-                    var t = LocalProofs.VerifyAppleTransaction(reply.Jws ?? throw new LoginBillingException("proof_invalid"), config.Apple ?? throw new InvalidOperationException("not_configured"), now);
+                    var t = LocalProofs.VerifyAppleTransaction(reply.Jws ?? throw new LoginBillingException("proof_invalid"), config.Apple ?? throw new LoginBillingException("not_this_app"), now);
                     paid = new LocalPaid(t.ProductId, t.Until, "apple");
                     break;
                 case "google":
-                    var p = LocalProofs.VerifyPlayPurchase(reply.Data ?? throw new LoginBillingException("proof_invalid"), reply.Sig ?? throw new LoginBillingException("proof_invalid"), config.Play ?? throw new InvalidOperationException("not_configured"));
+                    var p = LocalProofs.VerifyPlayPurchase(reply.Data ?? throw new LoginBillingException("proof_invalid"), reply.Sig ?? throw new LoginBillingException("proof_invalid"), config.Play ?? throw new LoginBillingException("not_this_app"));
                     paid = new LocalPaid(p.ProductId, null, "google");
                     break;
                 default: throw new LoginBillingException("request_invalid");
@@ -191,13 +198,13 @@ public sealed class DesktopLocal
             IdentityClaims who;
             if (request.OwnSub is { } own)
             {
-                who = LocalProofs.VerifyIdentityToken(reply.Pt ?? throw new LoginBillingException("request_invalid"), "google", CachedKeys("google"), config.Audiences, nonce, now);
+                who = LocalProofs.VerifyIdentityToken(reply.Pt ?? throw new LoginBillingException("proof_invalid"), "google", CachedKeys("google"), config.Audiences, nonce, now);
                 if (who.Sub != own) throw new LoginBillingException("other_account");
                 provider = "google";
             }
             else
             {
-                who = LocalProofs.VerifyIdentityToken(reply.At ?? throw new LoginBillingException("request_invalid"), "apple", CachedKeys("apple"), config.Audiences, nonce, now);
+                who = LocalProofs.VerifyIdentityToken(reply.At ?? throw new LoginBillingException("proof_invalid"), "apple", CachedKeys("apple"), config.Audiences, nonce, now);
                 provider = "apple";
             }
             // A Play proof states no end: it counts from the time Google signed the phone's token, so it needs pt (a request without one is answered by an iPhone only).
@@ -209,36 +216,40 @@ public sealed class DesktopLocal
                 paid = paid with { Until = DateTimeOffset.FromUnixTimeSeconds(who.Iat).AddDays(config.GoogleDays) };
                 if (paid.Until <= now) throw new LoginBillingException("ended"); // 1.38: refused here, not only by PaidUntil
             }
-            if (request.IsSettled) throw new LoginBillingException("request_gone"); // 1.38 (L3): ended meanwhile (its 10 minutes, a sign-out ...): nothing is written
+            // F2 (1.38 L3): the check and the claim are one step; a request that ended meanwhile (its 10 minutes, a sign-out ...) writes nothing, and the expiry that comes after the claim finds it taken.
+            if (!request.TryClaim()) throw new LoginBillingException("request_gone");
+            claimed = true;
             Keep(provider, who.Sub, JsonNode.Parse(StoredReply(reply))!, iat);
-            request.Settle(paid, null);
+            request.Complete(paid);
             return paid;
         }
-        catch (Exception e) { request.Settle(null, e); throw; }
+        catch (Exception e) { if (claimed) request.Fail(e); else request.Settle(null, e); throw; }
     }
 
     /// <summary>What the kept reply proves now (the proof checked again against this device's clock), or null: nothing kept, no sign-in kept (1.40), or the period ended. Call it at every app opening; when null, make a new request.</summary>
     public LocalPaid? PaidUntil()
     {
-        // 1.38: a malformed record (a field missing or of another type) pays nothing; it never throws.
-        if (Kept() is not { } k || k["reply"] is not JsonObject r) return null;
-        // 1.40: a paid record never pays without its sign-in (1.31: a sign-out always leaves the device signed out).
-        if (new[] { "provider", "sub" }.Any(f => k[f] is not JsonValue v || !v.TryGetValue<string>(out var x) || x.Length == 0)) return null;
-        string? S(string key) => r[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
-        var now = Clock();
+        // 1.38, F4: whatever is wrong (a record that does not parse, a field missing or of another type, a store that cannot be read, a proof that no longer holds, a store not configured) pays nothing; it never throws.
         try
         {
+            if (Kept() is not { } k || k["reply"] is not JsonObject r) return null;
+            // 1.40: a paid record never pays without its sign-in (1.31: a sign-out always leaves the device signed out).
+            if (new[] { "provider", "sub" }.Any(f => k[f] is not JsonValue v || !v.TryGetValue<string>(out var x) || x.Length == 0)) return null;
+            string? S(string key) => r[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+            var now = Clock();
             if (S("s") == "apple")
             {
-                var t = LocalProofs.VerifyAppleTransaction(S("jws") ?? "", config.Apple ?? throw new InvalidOperationException("not_configured"), now);
+                if (config.Apple is not { } apple) return null;
+                var t = LocalProofs.VerifyAppleTransaction(S("jws") ?? "", apple, now);
                 return new LocalPaid(t.ProductId, t.Until, "apple");
             }
-            var p = LocalProofs.VerifyPlayPurchase(S("data") ?? "", S("sig") ?? "", config.Play ?? throw new InvalidOperationException("not_configured"));
+            if (config.Play is not { } play) return null;
+            var p = LocalProofs.VerifyPlayPurchase(S("data") ?? "", S("sig") ?? "", play);
             if (k["iat"] is not JsonValue iat || !iat.TryGetValue<long>(out var issued)) return null;
             var until = DateTimeOffset.FromUnixTimeSeconds(issued).AddDays(config.GoogleDays);
             return until > now ? new LocalPaid(p.ProductId, until, "google") : null;
         }
-        catch (LoginBillingException) { return null; } // a proof that no longer holds (ended, revoked ...) pays nothing
+        catch (Exception) { return null; }
     }
 
     /// <summary>Removes what this device keeps: provider, subject and the accepted reply, and ends every open request (a reply after this is discarded). Nothing to tell anyone.</summary>
@@ -250,6 +261,7 @@ public sealed class DesktopLocal
     // Ends every open request (request_gone): stops its listener and forgets its id.
     private void SettleOpen()
     {
+        generation++; // F6: a request still behind its sign-in sheet is not in open yet; it compares this at registration
         foreach (var r in open.Values.ToArray()) r.Settle(null, new LoginBillingException("request_gone"));
     }
 
@@ -265,8 +277,14 @@ public sealed class DesktopLocal
 
     private JsonObject? Kept()
     {
-        try { lock (gate) return store.Read() is { Kind: "local" } p ? JsonNode.Parse(p.Pass)!.AsObject() : null; }
-        catch (System.Text.Json.JsonException) { throw new LoginBillingException("pass_store_unavailable"); }
+        // F4: a record that does not parse (or is no object) is no record: null, so SignedInProvider and PaidUntil read none and the next sign-in replaces it.
+        lock (gate) return store.Read() is { Kind: "local" } p && ParseObject(p.Pass) is { } o ? o : null;
+    }
+
+    private static JsonObject? ParseObject(string text)
+    {
+        try { return JsonNode.Parse(text) as JsonObject; }
+        catch (System.Text.Json.JsonException) { return null; }
     }
 
     private void Keep(string provider, string sub, JsonNode? reply, long? iat)

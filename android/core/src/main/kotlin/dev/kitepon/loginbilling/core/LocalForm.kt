@@ -139,7 +139,8 @@ class LocalForm(
         if (provider != "google" && provider != "apple") throw LoginBillingException("bad_request")
         val id = Binding.b64u(randomBytes(16))
         val key = randomBytes(16)
-        val listener = LocalListener.open(id, key, addresses, clock, lifetime, pollMs, openMs)
+        val listener = LocalListener.open(id, key, addresses, clock, lifetime, pollMs, openMs) // bound before any sheet: no private address fails before it
+        val seen = synchronized(lock) { epoch } // 1.44 F6: a sign-out or another account's sign-in while the sheet is open ends this request
         try {
             var sub: String? = null
             val token = if (provider == "google") {
@@ -148,7 +149,10 @@ class LocalForm(
                 t
             } else null
             val open = Open(id, token != null, sub, listener)
-            synchronized(lock) { current?.listener?.close(); current = open }
+            synchronized(lock) {
+                if (epoch != seen) throw LoginBillingException("request_gone") // the catch below closes the listener; nothing is registered
+                current?.listener?.close(); current = open
+            }
             listener.serve(buildJsonObject { put("v", 1); token?.let { put("t", it) } }.toString()) { accept(it) }
             val qr = makeQr(id, key, listener.addresses, listener.port, token?.let(::sha256))
             return LocalRequest(qr, listener.expiresAt, { listener.await(); open.paid ?: throw LoginBillingException("request_gone") }, listener::close)
@@ -178,23 +182,23 @@ class LocalForm(
         val provider: String
         if (open.helloHadToken) {
             provider = "google"
-            claims = verifyIdentityToken(r.str("pt") ?: throw LoginBillingException("request_invalid"), provider, jwks.keys(provider), config.audiences, localNonce("lbp2", open.id), now)
+            claims = verifyIdentityToken(r.str("pt") ?: throw LoginBillingException("proof_invalid"), provider, jwks.keys(provider), config.audiences, localNonce("lbp2", open.id), now)
             // The same account as this request's own token; the kept sign-in is replaced by it below (1.37 as ruled).
             if (claims.sub != open.sub) throw LoginBillingException("other_account")
         } else {
             provider = "apple"
-            claims = verifyIdentityToken(r.str("at") ?: throw LoginBillingException("request_invalid"), provider, jwks.keys(provider), config.audiences, localNonce("lbp2", open.id), now)
+            claims = verifyIdentityToken(r.str("at") ?: throw LoginBillingException("proof_invalid"), provider, jwks.keys(provider), config.audiences, localNonce("lbp2", open.id), now)
         }
         val paid: LocalPaid
         val record = buildJsonObject {
             put("p", provider); put("sub", claims.sub); put("s", s)
             if (s == "apple") {
-                val jws = r.str("jws") ?: throw LoginBillingException("request_invalid")
+                val jws = r.str("jws") ?: throw LoginBillingException("proof_invalid")
                 paid = applePaid(jws, now)
                 put("jws", jws)
             } else {
-                val data = r.str("data") ?: throw LoginBillingException("request_invalid")
-                val sig = r.str("sig") ?: throw LoginBillingException("request_invalid")
+                val data = r.str("data") ?: throw LoginBillingException("proof_invalid")
+                val sig = r.str("sig") ?: throw LoginBillingException("proof_invalid")
                 // A Play proof states no end: it counts from pt's iat, and an iPhone's request (no pt) cannot be answered by one.
                 if (!open.helloHadToken) throw LoginBillingException("request_invalid")
                 paid = googlePaid(data, sig, claims.iat, now)
@@ -203,7 +207,7 @@ class LocalForm(
         }
         synchronized(lock) {
             if (epoch != seen) throw LoginBillingException("request_gone")
-            store.set(record.toString())
+            open.listener.settle { store.set(record.toString()) } // 1.44 F2: written only while the request is open; a reply that ends after the 10 minutes writes nothing
         }
         open.paid = paid
         return paid

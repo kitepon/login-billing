@@ -5,17 +5,17 @@ func scannerAccepts(_ payload: String) -> Bool {
         || (payload.hasPrefix(LocalQR.prefix) && (try? LocalQR.parse(payload)) != nil)
 }
 
-// VisionKit's DataScannerViewController does not exist on Mac Catalyst; a Mac approves by the typed code (contract 1.17).
+// VisionKit's DataScannerViewController does not exist on Mac Catalyst. A Mac approves a handoff by the typed code (contract 1.17) and never answers a local-form QR (1.44 F8).
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import SwiftUI
 import VisionKit
 
-/// Scans one QR code (lbq1:, lbq2: or the local form's lbq4:) and hands its payload string to onPayload (once). The Mac uses short-code entry instead.
+/// Scans one QR code (lbq1:, lbq2: or the local form's lbq4:) and hands its payload string to onPayload (once). The product routes it (1.44 F8): lbq4: to LocalForm.answer, lbq1:/lbq2: to approve.
 public struct QRScannerView: UIViewControllerRepresentable {
     public let onPayload: @MainActor (String) -> Void
     public init(onPayload: @escaping @MainActor (String) -> Void) { self.onPayload = onPayload }
 
-    /// False on the simulator and on devices without a camera; show the short-code field then.
+    /// False on the simulator and on devices without a camera; show the handoff's short-code field then (a local-form QR has no typed form).
     @MainActor public static var isAvailable: Bool { DataScannerViewController.isSupported && DataScannerViewController.isAvailable }
 
     public func makeCoordinator() -> Coordinator { Coordinator(onPayload) }

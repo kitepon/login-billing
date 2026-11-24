@@ -52,6 +52,13 @@ enum LF {
         return LocalForm(rules: rules, store: store, seams: seams)
     }
 
+    /// A phone that is already signed in (1.44 F7: answer opens no sheet of its own).
+    static func phone(_ provider: String = "google", purchases: [OwnPurchase] = []) async throws -> LocalForm {
+        let d = device(purchases: purchases)
+        try await d.signInLocal(provider)
+        return d
+    }
+
     static func code(_ body: () async throws -> Void) async -> String? {
         do { try await body(); return nil } catch let e as LoginBillingError { return e.code } catch { return "other:\(error)" }
     }
@@ -71,7 +78,7 @@ enum LF {
     // MARK: the good paths
 
     @Test(arguments: ["google", "apple"]) func goodPathEndToEnd(_ provider: String) async throws {
-        let wanting = LF.device(), phone = LF.device(purchases: LF.purchase())
+        let wanting = LF.device(), phone = try await LF.phone(provider, purchases: LF.purchase())
         let request = try await wanting.makeRequest(provider: provider)
         let waiting = Task { try await request.awaitPaid() }
         #expect(try await phone.answer(qr: request.qr, confirm: { true }) == .sent)
@@ -85,7 +92,7 @@ enum LF {
     }
 
     @Test func noPurchaseIsNotPaid() async throws {
-        let wanting = LF.device(), phone = LF.device()
+        let wanting = LF.device(), phone = try await LF.phone()
         let request = try await wanting.makeRequest(provider: "google")
         let waiting = Task { try await request.awaitPaid() }
         #expect(try await phone.answer(qr: request.qr, confirm: { true }) == .noPurchase)
@@ -94,7 +101,7 @@ enum LF {
     }
 
     @Test func declinedSendsNothing() async throws {
-        let wanting = LF.device(), phone = LF.device(purchases: LF.purchase())
+        let wanting = LF.device(), phone = try await LF.phone(purchases: LF.purchase())
         let request = try await wanting.makeRequest(provider: "google")
         #expect(try await phone.answer(qr: request.qr, confirm: { false }) == .declined)
         request.close()
@@ -134,7 +141,7 @@ enum LF {
         let server = LocalServer(id: id, key: key, hello: LocalHello(t: token))
         let (port, bound) = try await server.start(addresses: ["127.0.0.1"], lifetime: 30)
         let qr = LocalQR(id: id, key: key, addresses: bound, port: port, hash: hashGiven ? Binding.b64u(Data(count: 32)) : nil).encoded()
-        #expect(await LF.code { _ = try await LF.device(purchases: LF.purchase()).answer(qr: qr, confirm: { true }) } == "other_request")
+        #expect(await LF.code { _ = try await LF.device(purchases: LF.purchase()).answer(qr: qr, confirm: { true }) } == "request_invalid")
         server.finish(LoginBillingError(code: "request_gone"))
     }
 
@@ -166,7 +173,7 @@ enum LF {
 
     /// A connection that does not open under the key, or whose reply is not for this request, is dropped and the listener waits on for the good phone.
     @Test func aFrameThatDoesNotOpenIsDroppedAndTheListenerWaitsOn() async throws {
-        let wanting = LF.device(), phone = LF.device(purchases: LF.purchase())
+        let wanting = LF.device(), phone = try await LF.phone(purchases: LF.purchase())
         let request = try await wanting.makeRequest(provider: "google")
         let waiting = Task { try await request.awaitPaid() }
         let open = Data(#"{"v":1}"#.utf8), none = { (id: String) in Data(#"{"v":1,"id":"\#(id)","s":"none"}"#.utf8) }
@@ -223,7 +230,7 @@ enum LF {
 
     /// 1.36 step 3b: eight silent connections are dropped after the open wait (injected short), and then the good phone gets in.
     @Test func silentConnectionsDoNotKeepTheGoodPhoneOut() async throws {
-        let wanting = LF.device(openWait: 0.5), phone = LF.device(purchases: LF.purchase())
+        let wanting = LF.device(openWait: 0.5), phone = try await LF.phone(purchases: LF.purchase())
         let request = try await wanting.makeRequest(provider: "google")
         let waiting = Task { try await request.awaitPaid() }
         var held: [LocalChannel] = []
@@ -247,7 +254,7 @@ enum LF {
     }
 
     @Test func aSecondReplyIsRefused() async throws {
-        let wanting = LF.device(), phone = LF.device(purchases: LF.purchase())
+        let wanting = LF.device(), phone = try await LF.phone(purchases: LF.purchase())
         let request = try await wanting.makeRequest(provider: "google")
         let waiting = Task { try await request.awaitPaid() }
         #expect(try await phone.answer(qr: request.qr, confirm: { true }) == .sent)

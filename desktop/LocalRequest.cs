@@ -87,7 +87,20 @@ public sealed class LocalRequest : IDisposable
     /// <summary>Ends the request once: stops listening, forgets the id and answers the wait.</summary>
     internal void Settle(LocalPaid? paid, Exception? error)
     {
-        if (Interlocked.Exchange(ref settled, 1) == 1) return;
+        if (TryClaim()) Finish(paid, error);
+    }
+
+    /// <summary>F2: takes the end of the request without completing it: true for the one caller that wins. The caller then writes what it must and calls <see cref="Complete"/> or <see cref="Fail"/>; a later Settle finds it taken.</summary>
+    internal bool TryClaim() => Interlocked.CompareExchange(ref settled, 1, 0) == 0;
+
+    /// <summary>Completes a request this caller claimed, as paid.</summary>
+    internal void Complete(LocalPaid paid) => Finish(paid, null);
+
+    /// <summary>Completes a request this caller claimed, with the error.</summary>
+    internal void Fail(Exception error) => Finish(null, error);
+
+    private void Finish(LocalPaid? paid, Exception? error)
+    {
         foreach (var l in listeners) l.Stop();
         release(id);
         if (paid is not null) result.TrySetResult(paid); else result.TrySetException(error!);
