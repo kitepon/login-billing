@@ -829,16 +829,25 @@ class LocalDirectTest {
         assertEquals(childKey.pub(), add.key); assertEquals("child", add.role); assertEquals(parentKey.pub(), add.signer); assertEquals(now0.toEpochMilli(), add.issued)
     }
 
-    // 1.56: the add is taken once pt has verified, before the proof is judged; a refused proof ends with its own code and leaves the add.
+    // 1.56, 1.57: the add is taken once pt has verified, before the proof is judged; the wanting device still sends taken (the phone reports it), a refused proof ends with its own code and leaves the add.
     @Test fun aParentPhonesAddIsTakenAlsoWhenTheDevicesRulesRefuseTheProof() = blocking {
         val childKey = jca(); val parentKey = jca()
         val f = form(keyholes = kh("child", childKey))
         val req = f.makeRequest("google")
         val paid = async { runCatching { req.awaitPaid() } }
-        runCatching { phone(keyholes = kh("parent", parentKey)).answer(readQr(req), own("subject-A"), { true }) { n, _ -> playReply(n, data = playOther) } }
+        assertEquals(LocalAnswered.Taken, phone(keyholes = kh("parent", parentKey)).answer(readQr(req), own("subject-A"), { true }) { n, _ -> playReply(n, data = playOther) })
         assertEquals("not_this_app", (paid.await().exceptionOrNull() as LoginBillingException).code)
         val add = req.add!!
         assertTrue(Keyholes.verifyAdd(appId, add)); assertEquals(childKey.pub(), add.key); assertEquals(parentKey.pub(), add.signer)
+    }
+
+    // A failure before the add was taken (here a pt that is not for this request) sends nothing: the phone ends device_refused.
+    @Test fun aBadPtIsStillDeviceRefused() = blocking {
+        val req = form(keyholes = kh("child", jca())).makeRequest("google")
+        val paid = async { runCatching { req.awaitPaid() } }
+        assertEquals("device_refused", failure { phone(keyholes = kh("parent", jca())).answer(readQr(req), own("subject-A"), { true }) { _, _ -> playReply("not-this-nonce") } }.code)
+        assertEquals("other_request", (paid.await().exceptionOrNull() as LoginBillingException).code)
+        assertNull(req.add)
     }
 
     @Test fun aNoneReplyCarriesTheAddAndItIsReadableWhenTheRequestEndsNotPaid() = blocking {
@@ -1157,7 +1166,7 @@ class LocalDirectTest {
         val keys = MemoryDeviceKeys()
         val left = mutableListOf<String>()
         val who = arrayOf("subject-A")
-        val f = LocalForm(config(), GoogleTokenSource { n -> google(who[0], n) }, null, MemoryPassStore(), jwks, loopback, TestClock(now0), pollMs = 20, keyholes = LocalKeyholes(appId, keys) { k -> left += k.pub() })
+        val f = LocalForm(config(), GoogleTokenSource { n -> google(who[0], n) }, null, MemoryPassStore(), jwks, loopback, TestClock(now0), pollMs = 20, keyholes = LocalKeyholes(appId, keys, leave = { k -> left += k.pub() }))
         f.signInLocal("google")
         val keyA = keys.current()!!.pub()
         assertEquals(keys.keptFor("google", "subject-A")!!.pub(), keyA)

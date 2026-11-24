@@ -92,8 +92,9 @@ class LocalPaid(val productId: String, val until: Instant?, val store: String)
  * Contract 1.47 (docs/keyholes.md) in the local form: this device's keyholes setting. [appId] is the product's app id, [keys] the part's own store of the device key.
  * 1.49: no role here: the hello asks for child, or parent with makeRequest(handOver = true); the server knows the one parent of an entry. 1.48: the local form itself binds the key to each sign-in it makes (switchTo: another account's key leaves
  * with [leave], the product's KeyholeClient leave, then is deleted; with no [leave] the key is deleted with no server call), so the hello's k is the key of its own account.
+ * 1.57: [admit] (the product's KeyholeClient admit) is how a phone sends the add of a browser's key; without it a browser's QR is admit_missing.
  */
-class LocalKeyholes(val appId: String, val keys: DeviceKeys, val leave: (suspend (DeviceKey) -> Unit)? = null) {
+class LocalKeyholes(val appId: String, val keys: DeviceKeys, val leave: (suspend (DeviceKey) -> Unit)? = null, val admit: (suspend (Add) -> Unit)? = null) {
     init { Keyholes.checkAppId(appId) }
     override fun toString() = "LocalKeyholes"
 }
@@ -233,7 +234,7 @@ class LocalForm(
                 if (epoch != seen) throw LoginBillingException("request_gone") // the catch below closes the listener; nothing is registered
                 current?.listener?.close(); current = open
             }
-            listener.serve(buildJsonObject { put("v", 1); put("t", token); open.k?.let { put("k", it); put("r", open.role!!) } }.toString()) { accept(it) }
+            listener.serve(buildJsonObject { put("v", 1); put("t", token); open.k?.let { put("k", it); put("r", open.role!!) } }.toString(), takenOnRefusal = { open.add != null }) { accept(it) }
             // 1.49: the join link of the product's app id (config, else the keyholes' one), the lbq4 text in its fragment
             val qr = joinLink(config.appId ?: keyholes?.appId, makeQr(id, key, listener.addresses, listener.port, Keyholes.helloHash(token, open.k, open.role)))
             return LocalRequest(qr, listener.expiresAt, { listener.await(); open.paid ?: throw LoginBillingException("request_gone") }, listener::close, { open.add }) { keepRequestSignIn(open) }
@@ -347,6 +348,18 @@ class LocalForm(
     /** 1.54: [answer] whose confirm receives the hello's role, "parent" (a hand-over) or "child"; null when the hello carried none. */
     suspend fun answerWithRole(qr: LocalQr, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered =
         LocalPhone(config.audiences, jwks, clock, connector, keyholes).answerWithRole(qr, { kept()?.let { k -> k.str("p")?.let { p -> k.str("sub")?.let { p to it } } } }, confirm, reply)
+
+    /** 1.57: [answer] for the text a scanner gave: a browser's join link (lbw1) goes to [answerBrowser] (confirm is asked for role child), any other text is read by [parseQr]. */
+    suspend fun answer(text: String, confirm: suspend () -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered =
+        if (isBrowserQR(text)) answerBrowser(text) { confirm() } else answer(parseQr(text), confirm, reply)
+
+    /** 1.57: [answerWithRole] for the text a scanner gave, as [answer] does. */
+    suspend fun answerWithRole(text: String, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered =
+        if (isBrowserQR(text)) answerBrowser(text) { confirm(it) } else answerWithRole(parseQr(text), confirm, reply)
+
+    /** 1.57: the phone's role for a browser's QR (see [LocalPhone.answerBrowser]); this device's own kept sign-in is the one signInLocal kept. */
+    suspend fun answerBrowser(text: String, confirm: suspend (role: String) -> Boolean): LocalAnswered =
+        LocalPhone(config.audiences, jwks, clock, connector, keyholes).answerBrowser(text, { kept()?.let { k -> k.str("p")?.let { p -> k.str("sub")?.let { p to it } } } }, confirm)
 
     /** 1.48 11.10: whether this device is signed in, with which provider, and the account's hash; null when no sign-in is kept. */
     fun keptSignIn(): LocalSignIn? {

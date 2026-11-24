@@ -25,7 +25,10 @@ class DotnetKeyholes(context: Context, baseUrl: String, appId: String, storageNa
     private val name = storageName ?: DEFAULT_STORAGE
     private val keys = KeyRegistry.process.keysFor(name) { AndroidDeviceKeys(context.applicationContext, name) } // 1.48: shared with DotnetLocalForm under this name (one lock)
     private val client = KeyholeClient(Keyholes.origin(baseUrl) ?: throw LoginBillingException("bad_request"), appId, keys, WireClient(baseUrl))
-        .also { c -> KeyRegistry.process.registerLeave(name) { c.leave() } } // 1.48: the local form's key binding leaves through this client
+        .also { c ->
+            KeyRegistry.process.registerLeave(name) { c.leave() } // 1.48: the local form's key binding leaves through this client
+            KeyRegistry.process.registerAdmit(name) { c.admit(it) } // 1.57: the phone admits a browser's key through this client
+        }
     private val bridge = Bridge(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
     private val json = Json { ignoreUnknownKeys = true }
 

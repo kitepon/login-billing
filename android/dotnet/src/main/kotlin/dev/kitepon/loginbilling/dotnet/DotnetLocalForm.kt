@@ -53,7 +53,7 @@ class DotnetLocalForm(context: Context, serverClientId: String, configJson: Stri
         // 1.48: the one store of this storage name (shared with DotnetKeyholes) and, when a DotnetKeyholes of that name exists, its client's leave.
         val keyName = storageName ?: DEFAULT_STORAGE
         val keyholes = if (keyholesAppId != null) {
-            LocalKeyholes(keyholesAppId, KeyRegistry.process.keysFor(keyName) { AndroidDeviceKeys(context.applicationContext, keyName) }, KeyRegistry.process.leaveFor(keyName))
+            LocalKeyholes(keyholesAppId, KeyRegistry.process.keysFor(keyName) { AndroidDeviceKeys(context.applicationContext, keyName) }, KeyRegistry.process.leaveFor(keyName), KeyRegistry.process.admitFor(keyName))
         } else null
         AndroidLocal(context, serverClientId, parseLocalConfig(configJson), storageName = storageName ?: DEFAULT_LOCAL_STORAGE, log = { log?.line(it) }, keyholes = keyholes)
     }
@@ -96,7 +96,7 @@ class DotnetLocalForm(context: Context, serverClientId: String, configJson: Stri
     /** { productId, until?, store } or null (none kept, or its period ended: make a new request). */
     fun paidUntilJson(): String? = local.paidUntil()?.json()?.toString()
 
-    /** "taken", "no_purchase" or "declined". [confirm] is the product's screen; it answers through ConfirmAnswer. */
+    /** "taken", "no_purchase" or "declined". [confirm] is the product's screen; it answers through ConfirmAnswer. 1.57: [qr] may be a browser's join link (lbw1): then "taken" is the browser admitted, no purchase is looked at. */
     fun answer(activity: Activity, qr: String, confirm: LocalConfirm, cb: Callback) = bridge.run(cb) {
         answered(local.answer(activity, qr) {
             val answer = CompletableDeferred<Boolean>()
@@ -172,7 +172,7 @@ interface LocalRoleConfirm {
     fun confirm(role: String?, answer: ConfirmAnswer)
 }
 
-/** 1.53: the library's own reading of a scanned text (core isLibraryQR), for a .NET Android in-app reader. */
+/** 1.53, 1.57: the library's own reading of a scanned text (core isLibraryQR), for a .NET Android in-app reader. */
 object DotnetQr {
     @JvmStatic fun isLibraryQR(text: String): Boolean = dev.kitepon.loginbilling.core.isLibraryQR(text)
 }

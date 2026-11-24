@@ -63,6 +63,22 @@ class KeyholeClientTest : ServerTest() {
         Unit
     }
 
+    @Test fun admitPostsTheAddToTheAdmitRoute() = runBlocking {
+        val browser = Keyholes.newSoftwareKey().second
+        val add = Keyholes.signAdd(appId, keys.current()!!, browser, "child", now)
+        server.enqueue(reply(200, """{"entry":"E","role":"child"}"""))
+        assertEquals(KeyholeEntry("E", "child"), client.admit(add))
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals("/auth/v1/keys/admit", req.url.encodedPath)
+        val sent = req.json()["add"]!!.jsonObject
+        assertEquals(listOf("key", "role", "issued", "signer", "s"), sent.keys.toList())
+        assertEquals(browser, sent["key"]!!.jsonPrimitive.content)
+        assertEquals("child", sent["role"]!!.jsonPrimitive.content)
+        signed(req)
+        Unit
+    }
+
     @Test fun signOutOthersAnswersTheCount() = runBlocking {
         server.enqueue(reply(200, """{"removed":3}"""))
         assertEquals(3, client.signOutOthers())

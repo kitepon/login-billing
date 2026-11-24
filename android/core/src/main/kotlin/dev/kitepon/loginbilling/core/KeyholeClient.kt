@@ -54,6 +54,9 @@ class KeyholeClient(origin: String, private val appId: String, private val keys:
     /** keys/accept: the parent's [add] of this device's key into the parent's entry. */
     suspend fun sendAdd(add: Add): KeyholeEntry = entry(post("accept", buildJsonObject { put("add", wireJson.encodeToJsonElement(Add.serializer(), add)) }))
 
+    /** 1.57 keys/admit: the [add] of a browser's key as a child of this device's entry (this device is a parent); the entry and role the server answers. */
+    suspend fun admit(add: Add): KeyholeEntry = entry(post("admit", buildJsonObject { put("add", wireJson.encodeToJsonElement(Add.serializer(), add)) }))
+
     /** keys/others: removes every other keyhole of this device's entry (a parent only); how many were removed. */
     suspend fun signOutOthers(): Int =
         post("others", JsonObject(emptyMap()))["removed"]?.jsonPrimitive?.longOrNull?.toInt() ?: throw LoginBillingException("internal")
