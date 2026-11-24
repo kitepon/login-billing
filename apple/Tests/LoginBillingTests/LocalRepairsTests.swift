@@ -197,7 +197,7 @@ func within(_ seconds: Double, _ body: @escaping @Sendable () async throws -> Vo
     /// A reply that opens under the key but does not parse (or has no id) is dropped; the listener waits on for the good phone.
     @Test(arguments: ["not json", #"{"v":1,"s":"none"}"#, #"{"v":2,"id":"x","s":"none"}"#])
     func aReplyThatDoesNotParseIsDroppedAndTheListenerWaitsOn(_ body: String) async throws {
-        let wanting = LF.device(), phone = LF.device(purchases: LF.purchase())
+        let wanting = LF.device(), phone = try await LF.phone(purchases: LF.purchase())
         let request = try await wanting.makeRequest(provider: "google")
         let waiting = Task { try await request.awaitPaid() }
         let (c, q) = try await LF.channel(request)
@@ -232,7 +232,8 @@ func within(_ seconds: Double, _ body: @escaping @Sendable () async throws -> Vo
         let server = LocalServer(id: id, key: key, hello: LocalHello(t: token))
         let (port, bound) = try await server.start(addresses: ["127.0.0.1"], lifetime: 30)
         let qr = LocalQR(id: id, key: key, addresses: bound, port: port, hash: Binding.b64u(Data(SHA256.hash(data: Data(token.utf8))))).encoded()
-        let answering = Task { try await LF.device().answer(qr: qr, confirm: { true }) }
+        let phone = try await LF.phone()
+        let answering = Task { try await phone.answer(qr: qr, confirm: { true }) }
         let (reply, channel) = try await server.firstReply()
         #expect(reply.s == "none")
         try await channel.send(LocalSeal.seal(JSONEncoder().encode(LocalTaken()), key: key, id: id, direction: "taken"))
@@ -298,6 +299,55 @@ func within(_ seconds: Double, _ body: @escaping @Sendable () async throws -> Vo
         #expect(!asked.value)
         #expect(sheets.value == ["google"])
         #expect(await phone.signedIn?.provider == "google")
+        server.finish(LoginBillingError(code: "request_gone"))
+    }
+
+    // MARK: 1.44 F2 and F7
+
+    /// F2: a reply whose check ends after the request's 10 minutes (short here) writes nothing: awaitPaid says request_expired and nothing is paid.
+    @Test func anAcceptThatFinishesAfterTheLifetimeWritesNothing() async throws {
+        let hold = KeysHold()
+        let wanting = LF.device(lifetime: 1.5, jwks: { _ in await hold.pass(); return LF.idp.jwks })
+        let phone = try await LF.phone(purchases: LF.purchase())
+        let request = try await wanting.makeRequest(provider: "google")
+        hold.arm()
+        let waiting = Task { try await request.awaitPaid() }
+        let answering = Task { try await phone.answer(qr: request.qr, confirm: { true }) }
+        await hold.arrival()                                    // the reply is delivered and is being checked
+        try await Task.sleep(nanoseconds: 2_000_000_000)        // past the lifetime
+        hold.release()
+        #expect(await LF.code { _ = try await waiting.value } == "request_expired")
+        #expect(await wanting.paidUntil() == nil)
+        #expect(await wanting.signedIn == nil)
+        _ = await LF.code { _ = try await answering.value }     // the phone is refused: no taken
+    }
+
+    /// F7: a QR whose hash does not match the hello's token is request_invalid; the hello has a token and the QR another hash.
+    @Test func aHelloTokenThatDoesNotMatchTheQRHashIsRequestInvalid() async throws {
+        let id = Binding.b64u(randomBytes(16)), key = randomBytes(16)
+        let token = LF.idp.token("google", sub: "acct-1", nonce: localNonce(prefix: "lbl2", id: id), now: LF.now)
+        let server = LocalServer(id: id, key: key, hello: LocalHello(t: token))
+        let (port, bound) = try await server.start(addresses: ["127.0.0.1"], lifetime: 30)
+        let qr = LocalQR(id: id, key: key, addresses: bound, port: port, hash: Binding.b64u(Data(count: 32))).encoded()
+        let phone = try await LF.phone()
+        #expect(await LF.code { _ = try await phone.answer(qr: qr, confirm: { true }) } == "request_invalid")
+        server.finish(LoginBillingError(code: "request_gone"))
+    }
+
+    /// F7: a phone that is not signed in answers signin_required and opens no sheet; the product signs in first.
+    @Test func aPhoneThatIsNotSignedInAnswersSigninRequiredAndOpensNoSheet() async throws {
+        let sheets = Locked<[String]>([])
+        let phone = LF.device(purchases: LF.purchase(), sheet: { sheets.append($0) })
+        let id = Binding.b64u(randomBytes(16)), key = randomBytes(16)
+        let token = LF.idp.token("google", sub: "acct-1", nonce: localNonce(prefix: "lbl2", id: id), now: LF.now)
+        let server = LocalServer(id: id, key: key, hello: LocalHello(t: token))
+        let (port, bound) = try await server.start(addresses: ["127.0.0.1"], lifetime: 30)
+        let qr = LocalQR(id: id, key: key, addresses: bound, port: port, hash: Binding.b64u(Data(SHA256.hash(data: Data(token.utf8))))).encoded()
+        let asked = Locked(false)
+        #expect(await LF.code { _ = try await phone.answer(qr: qr, confirm: { asked.value = true; return true }) } == "signin_required")
+        #expect(!asked.value)
+        #expect(sheets.value.isEmpty)
+        #expect(await phone.signedIn == nil)
         server.finish(LoginBillingError(code: "request_gone"))
     }
 

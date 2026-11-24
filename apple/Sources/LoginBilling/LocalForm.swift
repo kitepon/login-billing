@@ -227,6 +227,8 @@ public actor LocalForm {
         // 1.38, L3: a sign-out or an account change while this reply was checked discards it; nothing awaits from here to the writes.
         // The kept sign-in may be another account's: this request's token replaces it (1.37), the other open requests end.
         guard epoch == started else { throw LoginBillingError(code: "request_gone") }
+        // 1.44 F2: the request must still be open at the write: its 10 minutes, a close() or a drop that came while this was checked leave nothing written.
+        if let ended = open.server.endedBy { throw ended }
         try keep(open.provider, open.subject)
         try store.write(Self.paidAccount, JSONEncoder().encode(kept))
         return paid
@@ -258,7 +260,8 @@ public actor LocalForm {
     // MARK: authenticating phone
 
     /// Reads the QR, connects, checks the wanting device's token against this phone's own sign-in, asks `confirm`, then sends this phone's store proof and a fresh token.
-    /// The sheets (Sign in with Apple, Google's browser) and the store show here; confirm is the product's screen.
+    /// The phone must already be signed in (`signInLocal`): a phone that is not throws signin_required, and this call opens no sign-in sheet (1.44 F7); the product signs in first.
+    /// The store and a fresh token's sheet show here; confirm is the product's screen.
     public func answer(qr: String, confirm: @Sendable () async -> Bool) async throws -> LocalAnswer {
         let q = try LocalQR.parse(qr, allow: seams.allow)
         let channel = try await connect(q)
@@ -273,15 +276,14 @@ public actor LocalForm {
 
         var provider: String?
         if let t = hello.t {
-            guard Binding.b64u(Data(SHA256.hash(data: Data(t.utf8)))) == q.hash else { throw LoginBillingError(code: "other_request") }
+            guard Binding.b64u(Data(SHA256.hash(data: Data(t.utf8)))) == q.hash else { throw LoginBillingError(code: "request_invalid") }
             guard let p = Self.provider(of: t) else { throw LoginBillingError(code: "request_invalid") }
             let sub = try await verify(t, provider: p, nonce: localNonce(prefix: "lbl2", id: q.id)).sub
-            // 1.38: another provider than this phone's own sign-in is refused before any sheet, which would overwrite that sign-in.
-            if let own = signedIn, own.provider != p { throw LoginBillingError(code: "other_account") }
-            if signedIn == nil { try await signInLocal(p) }
-            guard signedIn?.provider == p, signedIn?.subject == sub else { throw LoginBillingError(code: "other_account") }
+            // 1.44 F7: no sign-in is signin_required (no sheet opens here); another provider's or subject's is other_account.
+            guard let own = signedIn else { throw LoginBillingError(code: "signin_required") }
+            guard own.provider == p, own.subject == sub else { throw LoginBillingError(code: "other_account") }
             provider = p
-        } else if q.hash != nil { throw LoginBillingError(code: "other_request") }
+        } else if q.hash != nil { throw LoginBillingError(code: "request_invalid") }
 
         guard await confirm() else { return .declined }
 

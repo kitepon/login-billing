@@ -113,6 +113,7 @@ final class LocalServer: @unchecked Sendable {
     private var waiter: CheckedContinuation<(LocalReply, LocalChannel), Error>?
     private var claimed = false
     private var closed = false
+    private var ended: LoginBillingError?
     /// Called when the request ends without a taken reply (closed, expired); the form forgets the request.
     var onClose: @Sendable () -> Void = {}
     /// Tests only: runs once a reply is read, before it is delivered.
@@ -212,9 +213,13 @@ final class LocalServer: @unchecked Sendable {
         waiting?.resume(returning: (reply, channel))
     }
 
-    /// The request ends with this error unless it already ended (a taken reply ended it: nothing then).
+    /// The error that first ended this request (its lifetime, close, a sign-out), also when a reply had already been delivered: accept writes nothing then (1.44 F2).
+    var endedBy: LoginBillingError? { lock.withLock { ended } }
+
+    /// The request ends with this error unless it already ended (a taken reply ended it: nothing then); the first error is kept in endedBy either way.
     func finish(_ error: LoginBillingError, notify: Bool = true) {
         let (first, waiting): (Bool, CheckedContinuation<(LocalReply, LocalChannel), Error>?) = lock.withLock {
+            if ended == nil { ended = error }
             guard !closed else { return (false, nil) }
             closed = true
             outcome = .failure(error)
