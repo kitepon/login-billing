@@ -177,16 +177,21 @@ private class DeadlineInput(private val s: Socket, ms: Int) : InputStream() {
 class LocalListener private constructor(
     val id: String,
     private val key: ByteArray,
-    private val sockets: List<ServerSocket>,
+    internal val sockets: List<ServerSocket>,
     private val clock: Clock,
-    val expiresAt: Instant,
+    private val lifetime: Duration,
     private val openMs: Int,
 ) : Closeable {
+    /** 1.44 F6: the lifetime counts from when listening starts ([serve]), after any sign-in sheet; before that it counts from the bind. */
+    @Volatile var expiresAt: Instant = clock.instant().plus(lifetime)
+        private set
     val addresses: List<String> = sockets.map { addressText(it.inetAddress) }
     val port: Int = sockets[0].localPort
     private val outcome = CompletableDeferred<Unit>()
     private val closed = AtomicBoolean()
     private val claimed = AtomicBoolean()
+    private var settled = false // under this monitor: the reply was written, so no failure may replace it (1.44 F2)
+    private val live = AtomicInteger() // loops still accepting (1.44 F1)
     private val active = AtomicInteger()
     private val connections = ConcurrentHashMap.newKeySet<Socket>()
     private val pool = Executors.newCachedThreadPool { r -> Thread(r, "lb-local").apply { isDaemon = true } }
@@ -209,13 +214,24 @@ class LocalListener private constructor(
                 } catch (_: IOException) { s.close() } // an address that cannot bind is skipped; the QR lists the ones that did
             }
             if (bound.isEmpty()) throw LoginBillingException("unreachable_same_wifi")
-            return LocalListener(id, key, bound, clock, clock.instant().plus(lifetime), openMs)
+            return LocalListener(id, key, bound, clock, lifetime, openMs)
         }
     }
 
     /** Starts listening. [hello] is the plain hello each connection gets first; [accept] checks a reply that opened (throws to refuse it, which ends the request; a not_paid for a "none" reply is still taken). */
     fun serve(hello: String, accept: (String) -> Unit) {
-        sockets.forEach { s -> pool.execute { loop(s, hello, accept) } }
+        expiresAt = clock.instant().plus(lifetime)
+        live.set(sockets.size)
+        // 1.44 F1: every exit of a loop counts; the last one ends the request (a no-op when it already ended or was settled).
+        sockets.forEach { s -> pool.execute { try { loop(s, hello, accept) } finally { if (live.decrementAndGet() == 0) fail(LoginBillingException("request_expired")) } } }
+    }
+
+    /** 1.44 F2: runs [write] only while the request is still open, as one step with that check: closed is request_gone, past the lifetime request_expired. After it the request is settled and fail does nothing. */
+    @Synchronized fun settle(write: () -> Unit) {
+        if (closed.get()) throw LoginBillingException("request_gone")
+        if (!clock.instant().isBefore(expiresAt)) throw LoginBillingException("request_expired")
+        write()
+        settled = true
     }
 
     /** Returns when a reply was taken; throws the refusal of the reply, request_expired, or request_gone when closed first. */
@@ -234,15 +250,17 @@ class LocalListener private constructor(
 
     private fun handle(s: Socket, hello: String, accept: (String) -> Unit) {
         try {
-            try { LocalFrames.read(DeadlineInput(s, openMs), key, id, "open") } catch (_: LoginBillingException) { return }
+            val opened = try { LocalFrames.read(DeadlineInput(s, openMs), key, id, "open") } catch (_: LoginBillingException) { return }
+            // 1.44 F5: an open that does not parse or is not v 1 is dropped.
+            if ((try { localJsonOf(opened) } catch (_: Exception) { return }).num("v") != 1L) return
             // A phone that holds the key may take minutes for its person to confirm: from here the connection lives as long as the request.
             s.soTimeout = Duration.between(clock.instant(), expiresAt).toMillis().coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
             val out = s.getOutputStream()
             out.write(LocalFrames.seal(key, id, "hello", hello)); out.flush()
             val reply = try { LocalFrames.read(s.getInputStream(), key, id, "reply") } catch (_: LoginBillingException) { return }
-            // 1.38: a reply that does not parse or names another request is dropped and the listener waits on; only a reply of this request claims it.
+            // 1.38, 1.44 F5: a reply that does not parse, is not v 1, has no string s or names another request is dropped and the listener waits on; only a reply of this request claims it.
             val r = try { localJsonOf(reply) } catch (_: Exception) { return }
-            if (r.str("id") != id) return
+            if (r.num("v") != 1L || r.str("s") == null || r.str("id") != id) return
             if (!clock.instant().isBefore(expiresAt) || !claimed.compareAndSet(false, true)) return
             val refusal = try { accept(reply); null } catch (e: LoginBillingException) { e } catch (_: Exception) { LoginBillingException("internal") }
             // 1.38: a "none" reply is taken too: the phone gets taken, and the request then ends not_paid.
@@ -255,9 +273,12 @@ class LocalListener private constructor(
         }
     }
 
-    private fun fail(e: LoginBillingException) { outcome.completeExceptionally(e); close() }
+    @Synchronized private fun fail(e: LoginBillingException) {
+        if (settled) return
+        outcome.completeExceptionally(e); close()
+    }
 
-    override fun close() {
+    @Synchronized override fun close() {
         if (!closed.compareAndSet(false, true)) return
         outcome.completeExceptionally(LoginBillingException("request_gone"))
         sockets.forEach { try { it.close() } catch (_: IOException) {} }
@@ -273,14 +294,20 @@ class LocalConnector(private val connectTimeoutMs: Int = 3_000, private val read
             val address = addressLiteral(a) ?: continue
             val s = Socket()
             try {
-                s.connect(InetSocketAddress(address, qr.port), connectTimeoutMs)
-                s.soTimeout = readTimeoutMs
-                s.getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "open", "{\"v\":1}")); flush() }
-                return LocalSession(s, qr, LocalFrames.read(s.getInputStream(), qr.key, qr.id, "hello"))
+                try { s.connect(InetSocketAddress(address, qr.port), connectTimeoutMs) } catch (_: IOException) { s.close(); continue } // a failed connect tries the next address
+                // 1.44 F7: once connected, a peer that goes away is connection_closed, not another address.
+                val input = EofSeen(s.getInputStream())
+                try {
+                    s.soTimeout = readTimeoutMs
+                    s.getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "open", "{\"v\":1}")); flush() }
+                    return LocalSession(s, qr, LocalFrames.read(input, qr.key, qr.id, "hello"))
+                } catch (_: IOException) {
+                    throw LoginBillingException("connection_closed")
+                } catch (e: LoginBillingException) {
+                    throw if (e.code == "sealed_invalid" && input.eof) LoginBillingException("connection_closed") else e
+                }
             } catch (e: SecurityException) {
                 s.close(); throw LoginBillingException("local_network_denied")
-            } catch (e: IOException) {
-                s.close()
             } catch (e: LoginBillingException) {
                 s.close(); throw e
             }
@@ -289,9 +316,16 @@ class LocalConnector(private val connectTimeoutMs: Int = 3_000, private val read
     }
 }
 
+/** Remembers that the stream ended: the frame reader answers sealed_invalid for a short frame, and a frame cut by the peer's end is connection_closed (1.44 F7). */
+private class EofSeen(private val input: InputStream) : InputStream() {
+    @Volatile var eof = false
+    override fun read(): Int = input.read().also { if (it < 0) eof = true }
+    override fun read(b: ByteArray, off: Int, len: Int): Int = input.read(b, off, len).also { if (it < 0) eof = true }
+}
+
 class LocalSession internal constructor(private val socket: Socket, private val qr: LocalQr, val hello: String) : Closeable {
     fun send(reply: String) {
-        try { socket.getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "reply", reply)); flush() } } catch (_: IOException) { throw LoginBillingException("unreachable_same_wifi") }
+        try { socket.getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "reply", reply)); flush() } } catch (_: IOException) { throw LoginBillingException("connection_closed") } // 1.44 F7
     }
 
     /** The wanting device's sealed "taken"; anything else (it refused the reply, or closed) is device_refused. */
