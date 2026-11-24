@@ -45,11 +45,11 @@ enum LF {
     /// One device. The provider's token carries `sub` (a box, so a test can change account between two sheets).
     static func device(sub: Locked<String> = Locked("acct-1"), store: PassStore = InMemoryPassStore(), purchases: [OwnPurchase] = [], addresses: [String] = ["127.0.0.1"],
                        clock: Locked<Date> = Locked(now), lifetime: TimeInterval = 600, openWait: TimeInterval = 5, freeAccounts: [String] = [],
-                       jwks: @escaping @Sendable (String) async throws -> Data = { _ in idp.jwks }, sheet: @escaping @Sendable (String) -> Void = { _ in }) -> LocalForm {
+                       keyholes: LocalKeyholes? = nil, jwks: @escaping @Sendable (String) async throws -> Data = { _ in idp.jwks }, sheet: @escaping @Sendable (String) -> Void = { _ in }) -> LocalForm {
         let rules = LocalRules(apple: LocalVectors.appleRules(sandbox: false), play: LocalVectors.playRules(), audiences: ["ios-client.apps.googleusercontent.com", "dev.example.app"], freeAccounts: freeAccounts)
         let seams = LocalSeams(jwks: jwks, identity: { provider, nonce in sheet(provider); return idp.token(provider, sub: sub.value, nonce: nonce, now: clock.value) },
                                now: { clock.value }, addresses: { addresses }, allow: { allow($0) }, purchases: { purchases }, lifetime: lifetime, connectTimeout: 2, openWait: openWait, helloWait: 5, takenWait: 5)
-        return LocalForm(rules: rules, store: store, seams: seams)
+        return LocalForm(rules: rules, store: store, seams: seams, keyholes: keyholes)
     }
 
     /// A phone that is already signed in (1.44 F7: answer opens no sheet of its own).
