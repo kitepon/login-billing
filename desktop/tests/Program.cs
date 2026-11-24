@@ -991,6 +991,74 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                 Check(await Got(waiting) == "not_paid" && await Refuses(port) && kept.Read() is null, "1.38 local form: after the taken the wait reports not_paid, the listener is closed, nothing is kept");
             }
 
+            // 1.43 accounts outside billing: the config lists SHA-256(provider:subject) in hex (one in capitals: compared in lowercase). Google "free-g" and Apple "iphone-free" are listed.
+            {
+                string H(string provider, string sub) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(provider + ":" + sub)));
+                var freeConfig = config with { FreeAccounts = [H("google", "free-g"), H("apple", "iphone-free").ToUpperInvariant()] };
+                DesktopLocal FreeLocal(MemoryPassStore kept) => new(freeConfig, kept, google) { Clock = () => now, Addresses = () => [IPAddress.Loopback], ReturnTimeout = TimeSpan.FromSeconds(10) };
+                var freePaid = new LocalPaid("", null, "free");
+
+                // 1: a kept listed sign-in is free with no reply; an unlisted one is paid by nothing.
+                foreach (var (sub, expect) in new[] { ("free-g", freePaid), ("subject-A", null) })
+                {
+                    signSub = sub;
+                    var kept = new MemoryPassStore();
+                    var local = FreeLocal(kept);
+                    await local.SignInLocalAsync("google", OpenBrowser);
+                    Check(local.PaidUntil() == expect && JsonNode.Parse(kept.Read()!.Pass)!["reply"] is null, "1.43 local form: a kept " + (expect is null ? "unlisted" : "listed") + " Google sign-in is " + (expect is null ? "paid by nothing (null)" : "free with no reply"));
+                }
+
+                // 2: none with the device's own listed Google token as pt: free, kept; unlisted: not_paid, nothing kept. The phone is answered with taken either way.
+                foreach (var (sub, ok) in new[] { ("free-g", true), ("subject-A", false) })
+                {
+                    signSub = sub;
+                    var kept = new MemoryPassStore();
+                    var local = FreeLocal(kept);
+                    using var req = await local.MakeRequestAsync("google", OpenBrowser);
+                    var id = QrOf(req.Qr).Id;
+                    var waiting = Soon(req);
+                    var back = await Said(Phone(req.Qr, ReplyJson(id, "none", pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", id), sub))));
+                    if (ok) Check(await Got(waiting) == "ok" && waiting.Result == freePaid && back == Taken && local.PaidUntil() == freePaid && local.SignedInProvider == "google" && KeptSub(kept) == "free-g" && JsonNode.Parse(kept.Read()!.Pass)!["reply"] is null,
+                        "1.43 local form: a none reply with the listed pt is free, kept without a reply, taken, PaidUntil free");
+                    else Check(await Got(waiting) == "not_paid" && back == Taken && local.PaidUntil() is null && kept.Read() is null, "1.43 local form: a none reply with an unlisted pt is not_paid, nothing kept");
+                }
+
+                // 3: none with a listed Apple at to a request without a token: free, kept as this device's sign-in.
+                {
+                    signSub = "subject-A";
+                    var kept = new MemoryPassStore();
+                    var local = FreeLocal(kept);
+                    using var req = await local.MakeRequestAsync("apple");
+                    var id = QrOf(req.Qr).Id;
+                    var waiting = Soon(req);
+                    var back = await Said(Phone(req.Qr, ReplyJson(id, "none", at: Jwt("dev.example.app", LocalProofs.Nonce("lbp2", id), "iphone-free", apple: true))));
+                    Check(await Got(waiting) == "ok" && waiting.Result == freePaid && back == Taken && local.SignedInProvider == "apple" && KeptSub(kept) == "iphone-free" && local.PaidUntil() == freePaid, "1.43 local form: a none reply with the listed Apple at is free and kept as this device's sign-in");
+                }
+
+                // 4: a listed identity whose token fails: its code, nothing kept, nothing paid, no taken. (Google: another nonce; another subject than the own one, which is listed itself. Apple: another nonce.)
+                {
+                    signSub = "subject-A";
+                    var bad = new (string Provider, Func<string, LocalReply> Reply, string Code)[]
+                    {
+                        ("google", id => new LocalReply(id, "none", Pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", "another"), "subject-A")), "other_request"),
+                        ("google", id => new LocalReply(id, "none", Pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", id), "free-g")), "other_account"),
+                        ("apple", id => new LocalReply(id, "none", At: Jwt("dev.example.app", LocalProofs.Nonce("lbp2", "another"), "iphone-free", apple: true)), "other_request"),
+                    };
+                    foreach (var (provider, makeReply, code) in bad)
+                    {
+                        var kept = new MemoryPassStore();
+                        var local = FreeLocal(kept);
+                        using var req = await local.MakeRequestAsync(provider, OpenBrowser);
+                        var id = QrOf(req.Qr).Id;
+                        var waiting = Soon(req);
+                        var r = makeReply(id);
+                        var back = await Said(Phone(req.Qr, ReplyJson(id, "none", pt: r.Pt, at: r.At)));
+                        Check(await Got(waiting) == code && back is null && local.PaidUntil() is null && kept.Read() is null, "1.43 local form: a none reply of a listed identity whose token fails (" + provider + ", " + code + ") pays nothing, keeps nothing, no taken");
+                    }
+                }
+                signSub = "subject-A";
+            }
+
             // Notes: a Google period that is not after now is refused at acceptance.
             {
                 var kept = new MemoryPassStore();
