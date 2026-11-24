@@ -36,7 +36,7 @@ A product that has a server knows a device by the device's own key. The server k
 Login-Billing-Key: v1 k=<pub> t=<ms> n=<nonce> s=<sig>
 ```
 
-The fields are in this order, separated by single spaces. The nonce is 16 random bytes, b64u.
+The fields are in this order, separated by single spaces. The nonce is exactly 16 random bytes, b64u (22 characters); k is 87 characters, s 86, t a plain decimal. Anything else is `key_invalid`.
 
 **Signed text** (type `req`):
 
@@ -113,7 +113,7 @@ add
 
 **leave:** removes the caller's own keyhole (`removed`; `emptied` when it was the last). The client deletes its key afterwards, also when the server cannot be reached.
 
-**Errors** are `{ "error": code }` with the status above. Bad JSON is 400 `bad_request`. The handler never echoes input.
+**Errors** are `{ "error": code }` with the status above. Bad JSON, a role other than parent or child, or an add with fields of the wrong type is 400 `bad_request`; a malformed signer key or add signature is 403 `add_invalid`. A failing store is 500 `internal`. The handler never echoes input.
 
 ## Events (the server part to the product)
 `{ type: "added" | "removed", entry, key, role }`, `{ type: "joined", from, into }`, `{ type: "emptied", entry }`. They are called after the write. A handler that throws or rejects never fails the change.
@@ -121,7 +121,7 @@ add
 ## The store (the product gives it; `MemoryKeyholeStore` for tests)
 - `keyhole(key) -> { entry, role } | undefined`
 - `keys(entry) -> [{ key, role }]`
-- `write(ops)`: one atomic step. ops are `{ set: [[key, { entry, role }]], delete: [key] }`, and the product's storage must apply all or none.
+- `write(ops)`: one atomic step. ops are `{ set: [[key, { entry, role }]], delete: [key] }`, and the product's storage must apply all or none. The interface has no conditional write, so the product's storage serializes the keyhole calls (one Durable Object, one transaction, or one lock); two parallel starts or accepts must not both pass their reads.
 - `useOnce(id, untilMs) -> boolean`: true when id was unused; the id is kept until untilMs.
 
 Entry ids are 16 random bytes, b64u, and never change. The store holds nothing else.
@@ -129,6 +129,6 @@ Entry ids are 16 random bytes, b64u, and never change. The store holds nothing e
 ## Server part API (`@kitepon/login-billing/server`)
 - `createKeyholes({ appId, origin, store, now?, onEvent? })`. It returns:
   - `verify(request)`: `{ entry, key, role }`, or throws the error above, for the product's own routes.
-  - `handle(request)`: answers the four routes; the prefix is stripped by the product.
+  - `handle(request)`: answers the four routes. `request.path` is the full path with query as received (the prefix is part of the signed text, so the product never strips it); the route is the path's end `/keys/start`, `/keys/accept`, `/keys/others` or `/keys/leave`. Any other route or method: 404 `not_found`, before any signature check. It answers a web Response (JSON, no-store).
 - request = `{ method, path, headers, body: Uint8Array }`.
 - WebCrypto only (workerd).
