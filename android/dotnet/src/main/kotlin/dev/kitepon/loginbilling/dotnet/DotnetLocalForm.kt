@@ -8,6 +8,7 @@ import dev.kitepon.loginbilling.AndroidLocal
 import dev.kitepon.loginbilling.DEFAULT_LOCAL_STORAGE
 import dev.kitepon.loginbilling.OwnPurchase
 import dev.kitepon.loginbilling.core.AppleRules
+import dev.kitepon.loginbilling.core.AppleWeb
 import dev.kitepon.loginbilling.core.LocalAnswered
 import dev.kitepon.loginbilling.core.LocalConfig
 import dev.kitepon.loginbilling.core.LocalPaid
@@ -35,7 +36,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The local form for a .NET Android app (contract 1.36): translation only, as [DotnetLoginBilling]; every rule stays in [AndroidLocal].
- * [configJson]: { audiences, apple?: { bundleIds, products, sandbox }, play?: { packageName, products, publicKey }, googleDays?, freeAccounts? (1.43: lowercase hex SHA-256 of provider:subject) }.
+ * [configJson]: { audiences, apple?: { bundleIds, products, sandbox }, play?: { packageName, products, publicKey }, googleDays?, freeAccounts? (1.43: lowercase hex SHA-256 of provider:subject), appleWeb?: { servicesId, returnUrl } (1.46) }.
  * A request is held here under a handle; the QR is the only thing of it that crosses. Subject, tokens, proofs and keys never come out.
  * shortcut: no cancellation of a started call from .NET (closeRequest ends a request); add a cancel handle if a product needs one.
  */
@@ -112,6 +113,7 @@ internal fun parseLocalConfig(text: String): LocalConfig {
         play = (o["play"] as? JsonObject)?.let { PlayRules(it["packageName"]!!.jsonPrimitive.content, strings(it, "products"), it["publicKey"]!!.jsonPrimitive.content) },
         googleDays = (o["googleDays"] as? JsonPrimitive)?.longOrNull ?: 31,
         freeAccounts = (o["freeAccounts"] as? JsonArray)?.map { it.jsonPrimitive.content } ?: emptyList(), // 1.43: SHA-256 hex of provider:subject; missing or null: none
+        appleWeb = (o["appleWeb"] as? JsonObject)?.let { AppleWeb(it["servicesId"]!!.jsonPrimitive.content, it["returnUrl"]!!.jsonPrimitive.content) },
     )
 }
 

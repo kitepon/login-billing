@@ -8,13 +8,16 @@ namespace Kitepon.LoginBilling.Desktop;
 /// <summary>
 /// The desktop return of a web sign-in (contract 1.20): a raw socket on the literal 127.0.0.1, a free port and a random path made for this
 /// login. One matching GET is answered with a page that loads nothing from outside (no referrer, no cache, its icon inline), then the socket closes;
-/// other requests get 404, and a connection that has not sent its whole request head within 5 s (in all, not per byte) is dropped while the wait goes on. Nothing can be typed in.
+/// other requests get 404, and a connection that has not sent its whole request (head, and for a POST its body) within 5 s (in all, not per byte) is dropped while the wait goes on. Nothing can be typed in.
+/// 1.46: besides the GET, a POST of application/x-www-form-urlencoded (at most 16 KiB, a Content-Length required) to the same path is the return too: its fields are the parameters
+/// (the static page of Apple's web sign-in passes id_token, state and error on this way). A POST whose state is not the awaited one is 404; a missing, oversized or other-typed body is 400.
 /// </summary>
 internal sealed class LoopbackReturn : IDisposable
 {
     private readonly TcpListener listener = new(IPAddress.Loopback, 0);
     private readonly string path;
     private readonly byte[] pathBytes;
+    private const int MaxForm = 16384;
     public string Address { get; }
 
     public LoopbackReturn()
@@ -26,7 +29,7 @@ internal sealed class LoopbackReturn : IDisposable
         Address = "http://127.0.0.1:" + ((IPEndPoint)listener.LocalEndpoint).Port + path;
     }
 
-    /// <summary>The return's query parameters, or null when nothing came within <paramref name="timeout"/>. With <paramref name="state"/> (1.38), an <c>error</c> return that does not carry it is not the return: it gets 404 and the wait goes on.</summary>
+    /// <summary>The return's query parameters (a POST's form fields, 1.46), or null when nothing came within <paramref name="timeout"/>. With <paramref name="state"/> (1.38), a GET <c>error</c> return that does not carry it is not the return: it gets 404 and the wait goes on; a POST (1.46) is the return only when it carries it.</summary>
     public async Task<Dictionary<string, string>?> AwaitAsync(TimeSpan timeout, CancellationToken ct, string? state = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -38,23 +41,25 @@ internal sealed class LoopbackReturn : IDisposable
                 using var client = await listener.AcceptTcpClientAsync(deadline.Token).ConfigureAwait(false);
                 var stream = client.GetStream();
                 stream.ReadTimeout = 5000;
-                string? target;
+                Request? req;
                 // A connection that sends no request in time or goes away (a browser's spare socket) is not the return: drop it and wait on.
-                try { target = await RequestTarget(stream, deadline.Token).ConfigureAwait(false); }
+                try { req = await ReadRequest(stream, path, deadline.Token).ConfigureAwait(false); }
                 catch (Exception e) when ((e is OperationCanceledException or IOException) && !deadline.IsCancellationRequested) { continue; }
-                var q = target?.Split('?', 2);
-                if (q is null || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(q[0]), pathBytes))
+                if (req is null || req.Status != 0)
+                {
+                    await Respond(stream, req?.Status ?? 404, req?.Status == 400 ? "Bad request." : "Not found.").ConfigureAwait(false);
+                    continue;
+                }
+                var p = Parse(req.Query);
+                if (state is not null && (req.Post || p.ContainsKey("error")) && p.GetValueOrDefault("state") != state)
                 {
                     await Respond(stream, 404, "Not found.").ConfigureAwait(false);
                     continue;
                 }
-                var p = Parse(q.Length > 1 ? q[1] : "");
-                if (state is not null && p.ContainsKey("error") && p.GetValueOrDefault("state") != state)
-                {
-                    await Respond(stream, 404, "Not found.").ConfigureAwait(false);
-                    continue;
-                }
-                await Respond(stream, 200, p.ContainsKey("result") ? "You are signed in. You can close this window and return to the app." : "The sign-in ended. Return to the app.").ConfigureAwait(false);
+                var page = p.ContainsKey("result") ? "You are signed in. You can close this window and return to the app." : "The sign-in ended. Return to the app.";
+                // 1.46: Apple's error code is shown on the screen at that moment, and kept nowhere.
+                if (req.Post && p.TryGetValue("error", out var apple)) page += "</p><p>Apple: " + WebUtility.HtmlEncode(apple.Length > 64 ? apple[..64] : apple);
+                await Respond(stream, 200, page).ConfigureAwait(false);
                 return p;
             }
         }
@@ -64,27 +69,49 @@ internal sealed class LoopbackReturn : IDisposable
 
     public void Dispose() => listener.Stop();
 
-    /// <summary>The target of "GET target HTTP/1.x". The whole head is read, to its empty line (at most 8 KB): a close with unread bytes resets
-    /// the connection, and a browser that has not read the page yet then shows an error instead of it.</summary>
-    private static async Task<string?> RequestTarget(NetworkStream stream, CancellationToken ct)
+    /// <summary>What <see cref="ReadRequest"/> found: a Status other than 0 is the answer to give (404 or 400); otherwise the request is for our path and Query holds its query string (GET) or its form body (POST).</summary>
+    private sealed record Request(int Status, bool Post, string Query);
+
+    /// <summary>Reads "GET target HTTP/1.x" or "POST target HTTP/1.x" with its form body. The whole head is read, to its empty line (at most 8 KB): a close with unread bytes resets
+    /// the connection, and a browser that has not read the page yet then shows an error instead of it. Null: not a GET or POST. A POST to another path is 404 and its body is not read.</summary>
+    private static async Task<Request?> ReadRequest(NetworkStream stream, string path, CancellationToken ct)
     {
         var line = new List<byte>();
+        var headers = new List<string>();
         var one = new byte[1];
         int lines = 0, length = 0;
-        // 1.34: one deadline for the whole head, not per read, so a peer that sends a byte now and then cannot hold the wait.
+        // 1.34: one deadline for the whole request, not per read, so a peer that sends a byte now and then cannot hold the wait.
         using var t = CancellationTokenSource.CreateLinkedTokenSource(ct);
         t.CancelAfter(5000);
         for (var n = 0; n < 8192; n++)
         {
             if (await stream.ReadAsync(one, t.Token).ConfigureAwait(false) == 0) break;
             if (one[0] == '\r') continue;
-            if (one[0] != '\n') { if (lines == 0) line.Add(one[0]); length++; continue; }
+            if (one[0] != '\n') { line.Add(one[0]); length++; continue; }
             if (length == 0 && lines > 0) break;
+            headers.Add(Encoding.ASCII.GetString(line.ToArray()));
+            line.Clear();
             lines++;
             length = 0;
         }
-        var parts = Encoding.ASCII.GetString(line.ToArray()).Split(' ');
-        return parts.Length == 3 && parts[0] == "GET" && parts[2].StartsWith("HTTP/", StringComparison.Ordinal) ? parts[1] : null;
+        var parts = headers.Count > 0 ? headers[0].Split(' ') : [];
+        if (parts.Length != 3 || !parts[2].StartsWith("HTTP/", StringComparison.Ordinal) || parts[0] is not ("GET" or "POST")) return null;
+        var target = parts[1].Split('?', 2);
+        if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(target[0]), Encoding.ASCII.GetBytes(path))) return null;
+        if (parts[0] == "GET") return new Request(0, false, target.Length > 1 ? target[1] : "");
+        string? type = null, size = null;
+        foreach (var h in headers.Skip(1))
+        {
+            var kv = h.Split(':', 2);
+            if (kv.Length != 2) continue;
+            if (kv[0].Trim().Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) type = kv[1].Trim();
+            else if (kv[0].Trim().Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) size = kv[1].Trim();
+        }
+        if (!int.TryParse(size, System.Globalization.NumberStyles.None, null, out var count) || count > MaxForm
+            || !"application/x-www-form-urlencoded".Equals(type?.Split(';')[0].Trim(), StringComparison.OrdinalIgnoreCase)) return new Request(400, true, "");
+        var body = new byte[count];
+        await stream.ReadExactlyAsync(body, t.Token).ConfigureAwait(false);
+        return new Request(0, true, Encoding.UTF8.GetString(body));
     }
 
     private static Dictionary<string, string> Parse(string query)
@@ -101,7 +128,7 @@ internal sealed class LoopbackReturn : IDisposable
     private static async Task Respond(NetworkStream stream, int status, string text)
     {
         var body = Encoding.UTF8.GetBytes("<!doctype html><meta charset=\"utf-8\"><link rel=\"icon\" href=\"data:,\"><title>Sign-in</title><p>" + text + "</p>");
-        var head = Encoding.ASCII.GetBytes("HTTP/1.1 " + status + (status == 200 ? " OK" : " Not Found") + "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + body.Length +
+        var head = Encoding.ASCII.GetBytes("HTTP/1.1 " + status + (status == 200 ? " OK" : status == 400 ? " Bad Request" : " Not Found") + "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + body.Length +
             "\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
         try
         {

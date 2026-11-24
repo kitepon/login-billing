@@ -108,19 +108,15 @@ enum LF {
         #expect(await LF.code { _ = try await request.awaitPaid() } == "request_gone")
     }
 
-    /// A hello without a token (a device that is not Apple's): the phone's reply carries `at`, not `pt`.
-    @Test func helloWithoutTokenGetsAt() async throws {
+    /// 1.46: every wanting device signs in by itself; a hello without its token is no request of this form, and nothing is sent.
+    @Test func helloWithoutTokenIsRequestInvalid() async throws {
         let id = Binding.b64u(randomBytes(16)), key = randomBytes(16)
         let server = LocalServer(id: id, key: key, hello: LocalHello(t: nil))
         let (port, bound) = try await server.start(addresses: ["127.0.0.1"], lifetime: 30)
         let qr = LocalQR(id: id, key: key, addresses: bound, port: port, hash: nil).encoded()
-        let phone = LF.device(purchases: LF.purchase())
-        let waiting = Task { try await server.firstReply() }
-        let answering = Task { try await phone.answer(qr: qr, confirm: { true }) }
-        let (reply, channel) = try await waiting.value
-        #expect(reply.s == "apple" && reply.jws == LF.jws() && reply.pt == nil && reply.at != nil)
-        try await channel.send(LocalSeal.seal(JSONEncoder().encode(LocalTaken()), key: key, id: id, direction: "taken"))
-        #expect(try await answering.value == .sent)
+        let phone = try await LF.phone(purchases: LF.purchase())
+        #expect(await LF.code { _ = try await phone.answer(qr: qr, confirm: { true }) } == "request_invalid")
+        server.finish(LoginBillingError(code: "request_gone"))
     }
 
     // MARK: refusals on the phone
