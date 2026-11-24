@@ -2,7 +2,7 @@
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
-Shared login and billing library for kitepon products, to Mint's public contract (version 1.52). Every device signs in by itself with Apple or Google; the paid check is settled between the person's own devices by a QR over the same network (the same LAN) (the local form, docs/local-form.md); a product that has a server keeps only keyholes there (public keys and roles, docs/keyholes.md) and never checks a sign-in or a payment. App Store and Google Play only. The older operator form (a server pass, the handoff QR lbq1/lbq2) takes no new product and is described further down for its remaining users.
+Shared login and billing library for kitepon products, to Mint's public contract (version 1.53). Every device signs in by itself with Apple or Google; the paid check is settled between the person's own devices by a QR over the same network (the same LAN) (the local form, docs/local-form.md); a product that has a server keeps only keyholes there (public keys and roles, docs/keyholes.md) and never checks a sign-in or a payment. App Store and Google Play only. The older operator form (a server pass, the handoff QR lbq1/lbq2) takes no new product and is described further down for its remaining users.
 
 | Part | Path | Form |
 |---|---|---|
@@ -114,6 +114,7 @@ For a product whose users keep no account anywhere: the device that wants in (Wi
   - Give Mint its app id, Apple Team ID and bundle ids, Android package and signing certificate fingerprints. The library's team places them in the site's `/.well-known/apple-app-site-association` and `/.well-known/assetlinks.json`.
   - Configure the app id in the local form (Kotlin and .NET `LocalConfig.appId` / `AppId`, Swift `LocalRules.appId`, desktop `LocalConfig.AppId`). A product with keyholes may leave it out: the keyholes' app id is used.
   - Apple: the associated domain `applinks:login-billing.kitepon.dev`. Android: an App Link intent filter (`autoVerify`) for `https://login-billing.kitepon.dev/join/<your app id>`.
+  - An in-app reader (1.53): hand every scanned text to the library's `isLibraryQR(text)` first (Kotlin core `isLibraryQR`, Swift `isLibraryQR(_:)`, desktop `DesktopLocal.IsLibraryQR`, .NET Android `LocalForm.IsLibraryQR`) and, when it is true, to answer. Never match the library's forms (`lbq4:`, the join link, the handoff QR) yourself: they change with the library.
   - Pass the link the app is opened with to the library's answer (`answer(qr:)`, `answer(activity, qr, confirm)`, `AnswerAsync`), as the scanned text was before. Both the link and the bare text are taken.
   - A phone without the app lands on the library's static `/join/` page. It has no program and keeps no log; it says the QR is read with the product's app on the parent device.
 - **Apple sign-in on a device that is not Apple's:** register https://login-billing.kitepon.dev/apple-return and its domain on the product's own Services ID. The page is the library's; a product does not host it.

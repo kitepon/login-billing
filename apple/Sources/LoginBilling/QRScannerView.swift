@@ -1,3 +1,7 @@
+/// 1.53 (11.12): true for exactly what the library's own scanner accepts: the join link, the bare lbq4 text, and the older form's handoff QR (lbq1:, a checked lbq2: that parses)
+/// while it lasts. An in-app reader hands every scanned text here first and, when true, to answer; it never matches the library's forms itself.
+public func isLibraryQR(_ text: String) -> Bool { scannerAccepts(text) }
+
 /// What the library's scanner hands on: lbq1:, a checked lbq2: that parses, or the local form's lbq4: that LocalQR.parse accepts (1.36). Outside the #if so it is tested on every platform.
 func scannerAccepts(_ payload: String) -> Bool {
     payload.hasPrefix("lbq1:")

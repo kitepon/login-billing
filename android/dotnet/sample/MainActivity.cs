@@ -47,6 +47,7 @@ public class MainActivity : Activity
             using (var request = await local.MakeRequestAsync(this)) { Android.Util.Log.Info("sample", request.Qr + request.ExpiresAt); _ = (await request.AwaitPaidAsync()).Until; }
             _ = local.PaidUntil()?.Store;
             _ = local.KeptSignIn()?.Account; // 1.48 11.10
+            _ = LocalForm.IsLibraryQR("https://login-billing.kitepon.dev/join/dev.example.app#lbq4:x"); // 1.53: a reader asks the library first
             using (var handOver = await local.MakeRequestAsync(this, "google", handOver: true)) { }
             using (var first = await local.MakeRequestAsync(this)) { await first.KeepSignInAsync(); } // 1.52: "start here" keeps the request's sign-in, then start
             var keyholes = new Keyholes(this, "https://api.example.com/auth/v1/", "dev.example.app");

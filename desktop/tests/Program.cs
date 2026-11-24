@@ -565,6 +565,10 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
     Group("qr", cases["qr"]!["cases"]!.AsArray().Select(c => (c!["name"]!.GetValue<string>(),
         Outcome(() => { var q = LocalWire.ParseQr(c["qr"]!.GetValue<string>()); return "ok:id=" + q.Id + "|addresses=" + string.Join(",", q.Addresses) + "|port=" + q.Port + "|hash=" + (q.Hash ?? "null"); }),
         QrWant(c["expect"]!))));
+    // 1.53: IsLibraryQR is true for exactly the cases the parse takes (link and bare text) and for a handoff QR; false for a foreign text
+    Check(cases["qr"]!["cases"]!.AsArray().All(c => DesktopLocal.IsLibraryQR(c!["qr"]!.GetValue<string>()) == (c["expect"]!["error"] is null))
+        && DesktopLocal.IsLibraryQR("lbq1:AAAAAAAAAAAAAAAAAAAAAA") && DesktopLocal.IsLibraryQR("lbq2:AAAAAAAAAAAAAAAAAAAAAA.0123456789ABCDEF")
+        && !DesktopLocal.IsLibraryQR("https://example.com/") && !DesktopLocal.IsLibraryQR("WIFI:S:home;;"), "1.53 IsLibraryQR: the join link, the bare text and a handoff QR are the library's; a foreign text is not");
     {
         var made = LocalWire.ParseQr(LocalWire.MakeQr(fid, fkey, [IPAddress.Parse("192.168.1.20"), IPAddress.Parse("fd12:3456:789a::5")], 4321, "cmEC2Iir2IofvEStNOQwW8fHv7RUhokZwRTrzm2Tz50"));
         Check(made.Id == fid && made.Key.SequenceEqual(fkey) && made.Port == 4321 && made.Addresses.Count == 2 && made.Hash is not null, "1.36 local form: a made QR is parsed back as made");

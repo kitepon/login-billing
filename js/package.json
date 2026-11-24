@@ -1,6 +1,6 @@
 {
   "name": "@kitepon/login-billing",
-  "version": "0.22.3",
+  "version": "0.22.4",
   "private": true,
   "type": "module",
   "description": "Shared login and billing library: server and web parts (WebCrypto + fetch only).",
