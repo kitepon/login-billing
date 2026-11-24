@@ -787,12 +787,14 @@ export function createLoginBilling(config: LoginBillingConfig) {
 
   /**
    * 1.32: ends every login of the pass's K, the caller's included, for a product's account deletion; not on the wire, no client call.
-   * The stop-all-others record of K, after the caller's own start, so a login begun in this same millisecond dies too. It is never lowered:
-   * a valid caller started at or after any kept notBefore, so its start + 1 is above it. Nothing is issued or renewed.
+   * The stop-all-others record of K, after the caller's own start and after this millisecond, so a login begun in this same millisecond, the caller's
+   * or another device's, dies too (0.21.3: now() alone let another device's login of this millisecond stand). It is never lowered: a valid caller
+   * started at or after any kept notBefore, so its start + 1 is above it. Nothing is issued or renewed. (stop-all-others keeps notBefore = its own
+   * new pass's start, which must stand.)
    */
   async function endAllLogins(token: string) {
     const body = await openValid(token);
-    await config.storage.put("notbefore:" + body.k, String(Math.max(now(), body.iat + 1)), lifetimeMs);
+    await config.storage.put("notbefore:" + body.k, String(Math.max(now() + 1, body.iat + 1)), lifetimeMs);
     passEnded({ k: body.k, all: true });
     return { ok: true as const };
   }
