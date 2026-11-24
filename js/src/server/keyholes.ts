@@ -197,6 +197,7 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
     const { key: addKey, role, issued, signer, s } = add;
     if (typeof addKey !== "string" || !isRole(role) || typeof issued !== "number" || !Number.isSafeInteger(issued) || typeof signer !== "string" || typeof s !== "string") return fail("bad_request");
     if (addKey !== key) return fail("add_not_yours");
+    if (addKey === signer) return fail("add_invalid"); // 1.49: a parent never adds itself (as a child it would leave its entry with no parent)
     const text = ["lbk1", "add", appId, addKey, role, String(issued), signer].join("\n");
     if (!(await verifies(signer, text, s))) return fail("add_invalid");
     const into = await store.keyhole(signer);
@@ -206,20 +207,23 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
     // 1.48 K3: the record is the signed content, so no other spelling of one signature, and no second signature of one add, is a new add.
     if (!(await store.useOnce(`a:${b64u(await sha256(utf8(text)))}`, issued + ADD_WINDOW_MS))) return fail("add_used");
 
+    // 1.49 (11.12): one parent per entry. role "parent" is a hand-over: the key becomes the entry's parent and the signer a child.
+    // A parent of another entry brings that entry's devices along as children; its old entry is gone (joined).
     const E = into.entry;
     const cur = await store.keyhole(key);
     const events: KeyholeEvent[] = [];
     const ops: KeyholeOps = { set: [[key, { entry: E, role }]], delete: [] };
+    if (role === "parent") ops.set.push([signer, { entry: E, role: "child" }]);
     if (!cur) {
       events.push({ type: "added", entry: E, key, role });
     } else if (cur.entry === E) {
-      if (cur.role === role) ops.set = []; // nothing changes
+      if (cur.role === role) ops.set = ops.set.filter(([k]) => k !== key); // the key is already so; only a hand-over still makes the signer a child (an entry kept from 0.21.x may hold two parents)
     } else if (cur.role === "child") {
       const left = (await store.keys(cur.entry)).some((h) => h.key !== key);
       events.push({ type: "removed", entry: cur.entry, key, role: cur.role }, { type: "added", entry: E, key, role });
       if (!left) events.push({ type: "emptied", entry: cur.entry });
     } else {
-      for (const h of await store.keys(cur.entry)) if (h.key !== key) ops.set.push([h.key, { entry: E, role: h.role }]);
+      for (const h of await store.keys(cur.entry)) if (h.key !== key) ops.set.push([h.key, { entry: E, role: "child" }]);
       events.push({ type: "joined", from: cur.entry, into: E });
     }
     if (ops.set.length) await store.write(ops);
