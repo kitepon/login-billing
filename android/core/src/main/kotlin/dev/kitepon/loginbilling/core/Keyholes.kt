@@ -112,7 +112,15 @@ object Keyholes {
     fun verifyAdd(appId: String, add: Add): Boolean =
         (add.role == "parent" || add.role == "child") && verify(add.signer, addText(appId, add.key, add.role, add.issued, add.signer), add.s)
 
-    internal fun isPoint(pub: String) = unb64u(pub)?.let { it.size == 65 && it[0] == 4.toByte() } == true
+    /** A 65-byte uncompressed point that lies on P-256 (the same check the apple part's CryptoKit makes). */
+    internal fun isPoint(pub: String): Boolean {
+        val b = unb64u(pub)?.takeIf { it.size == 65 && it[0] == 4.toByte() } ?: return false
+        val f = curve.curve.field as java.security.spec.ECFieldFp
+        val p = f.p
+        val x = BigInteger(1, b.copyOfRange(1, 33)); val y = BigInteger(1, b.copyOfRange(33, 65))
+        if (x >= p || y >= p) return false
+        return y.modPow(BigInteger.TWO, p) == x.modPow(BigInteger.valueOf(3), p).add(curve.curve.a.multiply(x)).add(curve.curve.b).mod(p)
+    }
 
     /** True when [sig] (b64u r||s, 64 bytes) is [pub]'s ECDSA P-256 / SHA-256 signature of [text]. Any malformed input is false. */
     fun verify(pub: String, text: String, sig: String): Boolean {

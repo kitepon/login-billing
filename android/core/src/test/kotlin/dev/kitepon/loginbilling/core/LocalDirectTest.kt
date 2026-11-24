@@ -847,7 +847,9 @@ class LocalDirectTest {
 
     @Test fun aHelloKThatIsNotAPointIsRequestInvalidForASigningPhone() = blocking {
         val parent = phone(keyholes = kh("parent", jca()))
-        for (extra in listOf(",\"k\":\"AAAA\",\"r\":\"child\"", ",\"k\":\"${jca().pub().dropLast(1)}\",\"r\":\"child\"", ",\"k\":\"${jca().pub()}\",\"r\":\"admin\"", ",\"k\":\"${jca().pub()}\"")) {
+        // 1.47: 65 bytes with 0x04 that are not on P-256 (x = 1, y = 1) are no point either, as on the apple part.
+        val offCurve = Binding.b64u(ByteArray(65).also { it[0] = 4; it[32] = 1; it[64] = 1 })
+        for (extra in listOf(",\"k\":\"$offCurve\",\"r\":\"child\"", ",\"k\":\"AAAA\",\"r\":\"child\"", ",\"k\":\"${jca().pub().dropLast(1)}\",\"r\":\"child\"", ",\"k\":\"${jca().pub()}\",\"r\":\"admin\"", ",\"k\":\"${jca().pub()}\"")) {
             assertEquals(extra, "request_invalid", failure { parent.answer(fakeWanting(sendTaken = true, helloExtra = extra), "subject-A", { true }) { _, _ -> error("not asked") } }.code)
         }
         // A phone that would sign nothing does not read k at all.
