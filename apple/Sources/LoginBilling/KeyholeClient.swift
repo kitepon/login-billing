@@ -66,6 +66,9 @@ public final class KeyholeClient: @unchecked Sendable {
     /// The wanting device sends the parent's add (the reply's `add`). Answers the entry the key went into.
     public func sendAdd(_ add: Add) async throws -> KeyholeEntry { try await post("keys/accept", ["add": add]) }
 
+    /// 1.57: a parent phone admits a browser: sends the add it signed for the browser's key (role child) to keys/admit; the browser's key becomes a child of this phone's entry.
+    public func admit(_ add: Add) async throws { _ = try await post("keys/admit", ["add": add]) as Empty }
+
     /// A parent removes every other keyhole of its entry; answers how many.
     public func signOutOthers() async throws -> Int { (try await post("keys/others", Empty()) as Removed).removed }
 

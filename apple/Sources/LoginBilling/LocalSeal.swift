@@ -123,6 +123,14 @@ struct LocalQR: Equatable, Sendable {
         (1...128).contains(s.count) && s.unicodeScalars.allSatisfy { ($0.isASCII && (CharacterSet.alphanumerics.contains($0))) || $0 == "." || $0 == "_" || $0 == "-" }
     }
 
+    /// The text after "#" of the library's join link; nil when text is not that link (the app id fits a path segment, the fragment is there).
+    static func fragment(of text: String) -> Substring? {
+        guard text.hasPrefix(joinPrefix) else { return nil }
+        let rest = text.dropFirst(joinPrefix.count)
+        guard let hash = rest.firstIndex(of: "#"), appIdFits(rest[..<hash]) else { return nil }
+        return rest[rest.index(after: hash)...]
+    }
+
     /// The join link when the app id fits a path segment, else the bare lbq4 text.
     static func link(appId: String?, _ lbq4: String) -> String {
         guard let appId, appIdFits(Substring(appId)) else { return lbq4 }
@@ -138,13 +146,12 @@ struct LocalQR: Equatable, Sendable {
     /// `allow` is the address rule (tests widen it to 127.0.0.1 only).
     static func parse(_ text: String, allow: (String) -> Bool = LocalAddress.isPrivate) throws -> LocalQR {
         let bad = LoginBillingError(code: "qr_invalid")
-        var text = Substring(text)
+        var body = Substring(text)
         if text.hasPrefix(joinPrefix) { // 1.49: the join link's fragment is the lbq4 text; the bare text is still taken
-            let rest = text.dropFirst(joinPrefix.count)
-            guard let hash = rest.firstIndex(of: "#"), appIdFits(rest[..<hash]) else { throw bad }
-            text = rest[rest.index(after: hash)...]
+            guard let fragment = fragment(of: text) else { throw bad }
+            body = fragment
         }
-        guard text.hasPrefix(prefix), let json = Binding.fromB64u(String(text.dropFirst(prefix.count))),
+        guard body.hasPrefix(prefix), let json = Binding.fromB64u(String(body.dropFirst(prefix.count))),
               let o = try? JSONSerialization.jsonObject(with: json) as? [String: Any], o["v"] as? Int == 1,
               let id = o["id"] as? String, Binding.fromCanonicalB64u(id)?.count == 16, // 1.48: canonical base64url
               let k = (o["k"] as? String).flatMap(Binding.fromCanonicalB64u), k.count == 16,
@@ -154,4 +161,34 @@ struct LocalQR: Equatable, Sendable {
         guard o["h"] == nil || (hash.flatMap(Binding.fromCanonicalB64u)?.count == 32) else { throw bad }
         return LocalQR(id: id, key: k, addresses: a, port: UInt16(p), hash: hash)
     }
+}
+
+/// 1.57: what a browser's QR carries: lbw1:<id>.<key>.<provider>.<token> in the join link's fragment, never bare. The browser's role is always child.
+struct BrowserQR: Equatable, Sendable {
+    /// base64url of 16 bytes.
+    let id: String
+    /// The browser's public key: base64url of its 65-byte P-256 point.
+    let key: String
+    let provider: String
+    /// The identity token; it holds two dots.
+    let token: String
+
+    static let prefix = "lbw1:"
+
+    /// What the token's nonce claim must be: base64url SHA-256 of "lbw1|" + id + "|" + key.
+    var nonce: String { localNonce(prefix: "lbw1", id: id + "|" + key) }
+
+    static func parse(_ text: String) throws -> BrowserQR {
+        let bad = LoginBillingError(code: "qr_invalid")
+        guard let fragment = LocalQR.fragment(of: text), fragment.hasPrefix(prefix) else { throw bad }
+        let f = fragment.dropFirst(prefix.count).split(separator: ".", maxSplits: 3, omittingEmptySubsequences: false).map(String.init)
+        guard f.count == 4, Binding.fromCanonicalB64u(f[0])?.count == 16,
+              let point = Binding.fromCanonicalB64u(f[1]), point.count == 65, (try? P256.Signing.PublicKey(x963Representation: point)) != nil,
+              f[2] == "google" || f[2] == "apple" else { throw bad }
+        let parts = f[3].split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts.allSatisfy({ !$0.isEmpty && Binding.fromB64u(String($0)) != nil }) else { throw bad }
+        return BrowserQR(id: f[0], key: f[1], provider: f[2], token: f[3])
+    }
+
+    static func accepts(_ text: String) -> Bool { (try? parse(text)) != nil }
 }

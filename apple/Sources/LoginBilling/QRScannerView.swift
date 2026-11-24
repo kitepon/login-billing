@@ -1,10 +1,10 @@
-/// 1.53 (11.12): true for exactly what the library's own scanner accepts: the join link and the bare lbq4 text that LocalQR.parse takes.
+/// 1.53 (11.12): true for exactly what the library's own scanner accepts: the join link and the bare lbq4 text that LocalQR.parse takes, and (1.57) a browser's lbw1 join link.
 /// An in-app reader hands every scanned text here first and, when true, to answer; it never matches the library's forms itself.
 public func isLibraryQR(_ text: String) -> Bool { scannerAccepts(text) }
 
-/// What the library's scanner hands on: the local form's lbq4: that LocalQR.parse accepts (1.36), as the join link or bare. Outside the #if so it is tested on every platform.
+/// What the library's scanner hands on: the local form's lbq4: that LocalQR.parse accepts (1.36), as the join link or bare, and the browser's lbw1 join link (1.57). Outside the #if so it is tested on every platform.
 func scannerAccepts(_ payload: String) -> Bool {
-    (payload.hasPrefix(LocalQR.prefix) || payload.hasPrefix(LocalQR.joinPrefix)) && (try? LocalQR.parse(payload)) != nil
+    (payload.hasPrefix(LocalQR.prefix) || payload.hasPrefix(LocalQR.joinPrefix)) && ((try? LocalQR.parse(payload)) != nil || BrowserQR.accepts(payload))
 }
 
 // VisionKit's DataScannerViewController does not exist on Mac Catalyst. A Mac never answers a local-form QR (1.44 F8).
