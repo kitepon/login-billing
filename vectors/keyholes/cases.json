@@ -1,0 +1,84 @@
+{
+  "note": "docs/keyholes.md. Keys: d is the private scalar (b64u, tests only), pub the 65-byte point. Each part: rebuild `text` from the fields byte for byte, verify `s` under the key, refuse every `tampered` signature, and verify its own fresh signature of `text` with node's or its own verifier.",
+  "appId": "dev.example.app",
+  "keys": {
+    "parent": {
+      "d": "ERERERERERERERERERERERERERERERERERERERERERE",
+      "pub": "BAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q"
+    },
+    "child": {
+      "d": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+      "pub": "BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoU"
+    },
+    "stranger": {
+      "d": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+      "pub": "BFGnWAgziY6hsYPL1zUKQJkHjG7xweGOlwzXaDA18l59ARBSJxKwtafP8IFoVIaYSpTmgx7axG5zYPqdg0p6gaE"
+    }
+  },
+  "requests": [
+    {
+      "name": "a POST with a JSON body",
+      "k": "BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoU",
+      "method": "POST",
+      "path": "/api/v1/items?x=1&y=%20z",
+      "body": "{\"a\":1}",
+      "origin": "https://api.example.com",
+      "t": 1795000000000,
+      "n": "AAECAwQFBgcICQoLDA0ODw",
+      "text": "lbk1\nreq\ndev.example.app\nBNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoU\nPOST\n/api/v1/items?x=1&y=%20z\nAVq9f1zFei3ZS3WQ8ErYCEJzkF7jPsXOvq5iJ2qX-GI\nhttps://api.example.com\n1795000000000\nAAECAwQFBgcICQoLDA0ODw",
+      "header": "v1 k=BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoU t=1795000000000 n=AAECAwQFBgcICQoLDA0ODw s=KLXE30I_xyUFcKkyOMoofDVA7Q-g5kzuVm6S7GUOmTdx7tV--kv-dQZ7o39uBrsUXJlOa8ZVPKNyXWIJRgw0ag",
+      "s": "KLXE30I_xyUFcKkyOMoofDVA7Q-g5kzuVm6S7GUOmTdx7tV--kv-dQZ7o39uBrsUXJlOa8ZVPKNyXWIJRgw0ag",
+      "tampered": {
+        "s": "KLXE30I_xyUFcKgyOMoofDVA7Q-g5kzuVm6S7GUOmTdx7tV--kv-dQZ7o39uBrsUXJlOa8ZVPKNyXWIJRgw0ag",
+        "otherPath": "lbk1\nreq\ndev.example.app\nBNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoU\nPOST\n/api/v1/items?x=1&y=%20zx\nAVq9f1zFei3ZS3WQ8ErYCEJzkF7jPsXOvq5iJ2qX-GI\nhttps://api.example.com\n1795000000000\nAAECAwQFBgcICQoLDA0ODw",
+        "otherOrigin": "lbk1\nreq\ndev.example.app\nBNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoU\nPOST\n/api/v1/items?x=1&y=%20z\nAVq9f1zFei3ZS3WQ8ErYCEJzkF7jPsXOvq5iJ2qX-GI\nhttps://evil.example\n1795000000000\nAAECAwQFBgcICQoLDA0ODw"
+      }
+    },
+    {
+      "name": "a GET with no body (the hash of the empty string)",
+      "k": "BAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q",
+      "method": "get",
+      "path": "/api/v1/ws",
+      "body": "",
+      "origin": "https://api.example.com:8443",
+      "t": 1795000000001,
+      "n": "EBESExQVFhcYGRobHB0eHw",
+      "text": "lbk1\nreq\ndev.example.app\nBAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q\nGET\n/api/v1/ws\n47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU\nhttps://api.example.com:8443\n1795000000001\nEBESExQVFhcYGRobHB0eHw",
+      "header": "v1 k=BAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q t=1795000000001 n=EBESExQVFhcYGRobHB0eHw s=07QZlbq9NixthqQ8A7eIFLhvxhlRAMqfSOtEISD_0FMwi5s_hWlpWMBuAK6YAGXSBTcyg5_rRwmhIPK__d_XWA",
+      "s": "07QZlbq9NixthqQ8A7eIFLhvxhlRAMqfSOtEISD_0FMwi5s_hWlpWMBuAK6YAGXSBTcyg5_rRwmhIPK__d_XWA",
+      "tampered": {
+        "s": "07QZlbq9NixthqU8A7eIFLhvxhlRAMqfSOtEISD_0FMwi5s_hWlpWMBuAK6YAGXSBTcyg5_rRwmhIPK__d_XWA",
+        "otherPath": "lbk1\nreq\ndev.example.app\nBAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q\nGET\n/api/v1/wsx\n47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU\nhttps://api.example.com:8443\n1795000000001\nEBESExQVFhcYGRobHB0eHw",
+        "otherOrigin": "lbk1\nreq\ndev.example.app\nBAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q\nGET\n/api/v1/ws\n47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU\nhttps://evil.example\n1795000000001\nEBESExQVFhcYGRobHB0eHw"
+      }
+    }
+  ],
+  "adds": [
+    {
+      "name": "a parent adds a child",
+      "key": "BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoU",
+      "role": "child",
+      "issued": 1795000000000,
+      "signer": "BAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q",
+      "text": "lbk1\nadd\ndev.example.app\nBNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoU\nchild\n1795000000000\nBAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q",
+      "s": "cqGQ9TLNT-OagIdiQRK-GecmVjpYc3wDV3CVr0m1lu72K2l3LflEuppFlBhR3tOL9vbBq_lDOMPEhA1JGNWSuw",
+      "tampered": {
+        "s": "RWjPdgB0f58nSorCULspCG-06e4LZvMiIjlSCcTpSEYe0m-TlwyLhSD_qJRoraYepoUdp2aT06ug0IPQUcDC0A",
+        "byChild": "WMcMHAbc-r2v4iMDrXo-kXwrS_EhcE8hK34Mi2SUOlX9wHknEQ1Q0hRFZf3Wzm-jG_0fXBSRinNSFCG7Aaoo1A"
+      }
+    },
+    {
+      "name": "a parent adds another parent",
+      "key": "BFGnWAgziY6hsYPL1zUKQJkHjG7xweGOlwzXaDA18l59ARBSJxKwtafP8IFoVIaYSpTmgx7axG5zYPqdg0p6gaE",
+      "role": "parent",
+      "issued": 1795000000005,
+      "signer": "BAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q",
+      "text": "lbk1\nadd\ndev.example.app\nBFGnWAgziY6hsYPL1zUKQJkHjG7xweGOlwzXaDA18l59ARBSJxKwtafP8IFoVIaYSpTmgx7axG5zYPqdg0p6gaE\nparent\n1795000000005\nBAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q",
+      "s": "AvDK3jyImSKWdbkUeYGw2NkZSdKmVkHJCqfF4EgYYNw10BrVKwq_Ld_R2CgRQHGOimqikLlIgzVpeLfFInSihQ",
+      "tampered": {
+        "s": "WHedI0qvQZ-R2vxthE51WeH_reO0Q20XSzdk_jNJ2WX8da9dU5dYMaXgCZs1D6ne4Yv1NQPtsXTKW2dpKb9Hqg",
+        "byChild": "bs2QWGiCr1RiahjgPV71dArRE2GdgWra0g19lTBr3VzTd__zhjFdqYHZVWu-YKyKjqEsHj6hinlbkvE07WzfiQ"
+      }
+    }
+  ]
+}
