@@ -132,8 +132,39 @@ internal static class LocalWire
     internal static IReadOnlyList<IPAddress> Private(IEnumerable<IPAddress> all) =>
         all.Where(IsPrivate).Distinct().OrderBy(a => a.AddressFamily == AddressFamily.InterNetwork ? 0 : 1).ToList(); // 0.22.1: every one; the request takes four and logs the count it leaves out
 
-    /// <summary>This machine's private addresses: interfaces that are up and not loopback.</summary>
-    internal static IReadOnlyList<IPAddress> PrivateAddresses() => Private(NetworkInterface.GetAllNetworkInterfaces()
+    /// <summary>1.51: interfaces whose names mark them virtual or bridged (containers, VMs, VPNs): their addresses go last.</summary>
+    internal static readonly string[] VirtualInterfaces = ["docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "bridge", "tun", "tap", "utun"];
+
+    /// <summary>
+    /// 1.51 (0.22.2): the order the QR takes its (at most four) addresses in, by reachability, not by list order: the address the default route leaves from first,
+    /// then the other interfaces, virtual and bridge interfaces last; IPv4 before IPv6 within each.
+    /// </summary>
+    internal static IReadOnlyList<IPAddress> ByReach(IEnumerable<(IPAddress Address, string Interface)> found, IReadOnlySet<IPAddress> route) =>
+        found
+            .OrderBy(f => route.Contains(f.Address) ? 0 : 1)
+            .ThenBy(f => VirtualInterfaces.Any(v => f.Interface.StartsWith(v, StringComparison.Ordinal)) ? 1 : 0)
+            .ThenBy(f => f.Address.AddressFamily == AddressFamily.InterNetwork ? 0 : 1)
+            .Select(f => f.Address).Distinct().ToList();
+
+    /// <summary>The address the default route leaves from: a UDP socket "connected" to a public address (nothing is sent) and its local address read; none when it cannot be told.</summary>
+    internal static IReadOnlySet<IPAddress> RouteAddresses()
+    {
+        var found = new HashSet<IPAddress>();
+        foreach (var target in new[] { "8.8.8.8", "2001:4860:4860::8888" })
+        {
+            try
+            {
+                using var s = new Socket(IPAddress.Parse(target).AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+                s.Connect(IPAddress.Parse(target), 9);
+                if (s.LocalEndPoint is IPEndPoint e && !e.Address.Equals(IPAddress.Any) && !e.Address.Equals(IPAddress.IPv6Any)) found.Add(e.Address);
+            }
+            catch (SocketException) { } // no route of that family
+        }
+        return found;
+    }
+
+    /// <summary>This machine's private addresses: interfaces that are up and not loopback, by reachability (1.51); the request takes four and logs the count it leaves out.</summary>
+    internal static IReadOnlyList<IPAddress> PrivateAddresses() => ByReach(NetworkInterface.GetAllNetworkInterfaces()
         .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
-        .SelectMany(n => n.GetIPProperties().UnicastAddresses.Select(u => u.Address)));
+        .SelectMany(n => n.GetIPProperties().UnicastAddresses.Where(u => IsPrivate(u.Address)).Select(u => (u.Address, n.Name))), RouteAddresses());
 }

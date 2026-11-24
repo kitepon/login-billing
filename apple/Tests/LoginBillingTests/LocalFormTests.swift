@@ -416,6 +416,16 @@ enum LF {
         #expect(try await Self.helloOver("127.0.0.1", request))
     }
 
+    @Test func fiveAddressesWithTheLanLastPutTheLanInTheQr() async throws {
+        let ordered = LocalAddress.byReach([("10.0.0.22", "br-1a2b3c"), ("10.0.0.18", "docker0"), ("10.0.0.23", "br-4d5e6f"), ("10.0.0.19", "veth01"), ("127.0.0.1", "enp46s0")], route: ["127.0.0.1"])
+        let lines = Locked<[String]>([])
+        let request = try await LF.device(addresses: ordered, log: { line in lines.value.append(line) }).makeRequest(provider: "google")
+        let q = try LocalQR.parse(request.qr, allow: { _ in true })
+        #expect(q.addresses.count == 4 && q.addresses.first == "127.0.0.1")
+        #expect(try await Self.helloOver("127.0.0.1", request))
+        #expect(lines.value == ["login-billing local: 1 private addresses left out of the QR (at most 4)"])
+    }
+
     @Test func moreThanFourAddressesGiveFourInTheQrAndACountInTheLog() async throws {
         let lines = Locked<[String]>([])
         let request = try await LF.device(addresses: ["127.0.0.1", "::1", "10.0.0.1", "10.0.0.2", "10.0.0.3"], log: { line in lines.value.append(line) }).makeRequest(provider: "google")

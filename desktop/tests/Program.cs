@@ -786,6 +786,16 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                 }
                 catch (Exception) { return false; }
             }
+            // 0.22.2 (1.51): Indivilia's Linux PC: four Docker bridges listed before the LAN; the LAN address must be in the QR
+            (IPAddress, string) F(string a, string n) => (IPAddress.Parse(a), n);
+            var docker = new[] { F("172.22.0.1", "br-1a2b3c"), F("172.18.0.1", "docker0"), F("172.23.0.1", "br-4d5e6f"), F("172.19.0.1", "veth01"), F("192.168.1.5", "enp46s0") };
+            Check(LocalWire.ByReach(docker, new HashSet<IPAddress> { IPAddress.Parse("192.168.1.5") })[0].ToString() == "192.168.1.5" && LocalWire.ByReach(docker, new HashSet<IPAddress>())[0].ToString() == "192.168.1.5", "0.22.2 local form: five addresses with the LAN last: the LAN comes first (by the route, and by the names when no route is told)");
+            Check(string.Join(",", LocalWire.ByReach([F("fd00::1", "en0"), F("192.168.1.9", "en0"), F("10.0.0.2", "utun3")], new HashSet<IPAddress> { IPAddress.Parse("10.0.0.2") })) == "10.0.0.2,192.168.1.9,fd00::1", "0.22.2 local form: the route's address first, virtual last, IPv4 before IPv6");
+            var fiveLines = new List<string>();
+            var fiveLan = new DesktopLocal(config, new MemoryPassStore(), google) { Clock = () => now, Addresses = () => LocalWire.ByReach([F("10.0.0.22", "br-1"), F("10.0.0.18", "docker0"), F("10.0.0.23", "br-2"), F("10.0.0.19", "veth0"), F("127.0.0.1", "enp46s0")], new HashSet<IPAddress> { IPAddress.Loopback }), ReturnTimeout = TimeSpan.FromSeconds(10), Log = fiveLines.Add };
+            using var fiveLanReq = await fiveLan.MakeRequestAsync("google", OpenBrowser);
+            var lanQr = JsonNode.Parse(Base64Url.DecodeFromChars(fiveLanReq.Qr.AsSpan(5)))!["a"]!.AsArray().Select(x => x!.GetValue<string>()).ToList();
+            Check(lanQr.Count == 4 && lanQr[0] == "127.0.0.1" && await HelloOver(IPAddress.Loopback, fiveLanReq) && fiveLines.SequenceEqual(["login-billing local: 1 private addresses left out of the QR (at most 4)"]), "0.22.2 local form: the LAN (here 127.0.0.1) is in the QR and served; the bridge left out is a count in the log");
             using var both = await NewLocal(addresses: () => [IPAddress.Loopback, IPAddress.IPv6Loopback]).MakeRequestAsync("google", OpenBrowser);
             var bothQr = JsonNode.Parse(Base64Url.DecodeFromChars(both.Qr.AsSpan(5)))!;
             Check(bothQr["a"]!.AsArray().Count == 2 && await HelloOver(IPAddress.IPv6Loopback, both) && await HelloOver(IPAddress.Loopback, both), "0.22.1 local form: two addresses are both in the QR and both served by one listener");

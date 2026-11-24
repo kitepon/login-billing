@@ -71,7 +71,7 @@ public static class LocalStore
 
 /// <summary>
 /// The local form on a desktop (Windows, Linux; contract 1.36, docs/local-form.md): this device is the WANTING device. It shows a QR, the person's
-/// phone (signed in with Apple or Google, holding the purchase) reads it, connects straight to this device over the same Wi-Fi and sends one sealed reply;
+/// phone (signed in with Apple or Google, holding the purchase) reads it, connects straight to this device over the same network (the same LAN) and sends one sealed reply;
 /// this device checks the reply itself. No server of any kind takes part, and nothing leaves this machine but Google's own sign-in and its public keys.
 /// Kept on this device (a protected file): provider and subject, and the accepted reply. No token, proof or subject goes into an error or a log.
 /// <example>
@@ -86,7 +86,7 @@ public static class LocalStore
 /// </code>
 /// </example>
 /// A failed try (the phone answers another account, a product the configuration does not name ...) ends that request with its code; make a new one. Not tested on Windows:
-/// the firewall's first prompt is the person's step, and a Wi-Fi marked Public keeps the phone out (unreachable_same_wifi on the phone).
+/// the firewall's first prompt is the person's step, and a network marked Public keeps the phone out (unreachable_same_wifi on the phone).
 /// </summary>
 public sealed class DesktopLocal
 {
@@ -185,7 +185,7 @@ public sealed class DesktopLocal
     /// <summary>
     /// Makes a request (a new QR): a random id and one-time key; it signs in itself first (1.46: Google or Apple, the browser each try, no earlier <see cref="SignInLocalAsync"/> needed) with a token whose nonce is bound to the id, its hash in the QR and the token itself in the hello;
     /// when that provider or subject is not the kept one, accepting the reply replaces the kept sign-in (1.38). "apple" without <see cref="LocalConfig.AppleServicesId"/>: NotSupportedException.
-    /// Listens on this device's private addresses. No private address: unreachable_same_wifi at once ("put both on the same Wi-Fi, marked as a private network").
+    /// Listens on this device's private addresses. No private address: unreachable_same_wifi at once ("put both on the same network (the same LAN), marked as a private network").
     /// </summary>
     /// <param name="handOver">1.49: true asks the parent to hand its role to this device (the person's own choice); false (the default) asks to be a child.</param>
     public async Task<LocalRequest> MakeRequestAsync(string provider, Func<Uri, Task>? openBrowser = null, CancellationToken ct = default, bool handOver = false)

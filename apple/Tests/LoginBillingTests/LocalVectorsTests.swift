@@ -182,11 +182,19 @@ enum LocalVectors {
                       ("127.0.0.1", false), ("0.0.0.0", false), ("::1", false), ("fe80::1", false), ("2001:4860:4860::8888", false), ("::ffff:10.0.0.1", false), ("example.test", false), ("", false)])
     func privateRule(_ c: (String, Bool)) { #expect(LocalAddress.isPrivate(c.0) == c.1) }
 
-    /// This machine's own list never yields a public, shared, link-local or loopback address, and never more than four.
+    /// This machine's own list never yields a public, shared, link-local or loopback address; 0.22.2: the default route's address comes first (the request takes four).
     @Test func currentAddresses() {
         let list = LocalAddress.current()
-        #expect(list.count <= 4)
         #expect(list.allSatisfy { LocalAddress.isPrivate($0) })
+        if let route = LocalAddress.routeAddresses().first, LocalAddress.isPrivate(route) { #expect(list.first == route) }
+    }
+
+    /// 0.22.2 (1.51): Indivilia's Linux PC: four Docker bridges listed before the LAN; the LAN address must be in the QR.
+    @Test func fiveAddressesWithTheLanLastPutTheLanFirst() {
+        let found: [(address: String, interface: String)] = [("172.22.0.1", "br-1a2b3c"), ("172.18.0.1", "docker0"), ("172.23.0.1", "br-4d5e6f"), ("172.19.0.1", "veth01"), ("192.168.1.5", "enp46s0")]
+        #expect(LocalAddress.byReach(found, route: ["192.168.1.5"]).first == "192.168.1.5")
+        #expect(LocalAddress.byReach(found, route: []).first == "192.168.1.5") // no route told: the names still put the LAN before the bridges
+        #expect(LocalAddress.byReach([("fd00::1", "en0"), ("192.168.1.9", "en0"), ("10.0.0.2", "utun3")], route: ["10.0.0.2"]) == ["10.0.0.2", "192.168.1.9", "fd00::1"])
     }
 
     @Test func embeddedAppleRoot() {

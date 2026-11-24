@@ -54,21 +54,55 @@ enum LocalAddress {
         return false
     }
 
-    /// This device's own up, non-loopback private addresses, at most `limit`.
-    static func current(limit: Int = 4) -> [String] {
+    /// 1.51: interfaces whose names mark them virtual or bridged (containers, VMs, VPNs): their addresses go last.
+    static let virtualInterfaces = ["docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "bridge", "tun", "tap", "utun"]
+
+    /// 1.51 (0.22.2): the order the QR takes its (at most four) addresses in, by reachability, not by list order: the address the default route leaves from first,
+    /// then the other interfaces, virtual and bridge interfaces last; IPv4 before IPv6 within each.
+    static func byReach(_ found: [(address: String, interface: String)], route: Set<String>) -> [String] {
+        func rank(_ f: (address: String, interface: String)) -> (Int, Int, Int) {
+            (route.contains(f.address) ? 0 : 1, virtualInterfaces.contains { f.interface.hasPrefix($0) } ? 1 : 0, f.address.contains(":") ? 1 : 0)
+        }
+        var seen = Set<String>()
+        return found.enumerated().sorted { a, b in
+            let (x, y) = (rank(a.element), rank(b.element))
+            return (x.0, x.1, x.2, a.offset) < (y.0, y.1, y.2, b.offset)
+        }.map(\.element.address).filter { seen.insert($0).inserted }
+    }
+
+    /// The address the default route leaves from: a UDP socket "connected" to a public address (nothing is sent) and its local address read; empty when it cannot be told.
+    static func routeAddresses() -> Set<String> {
+        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        guard fd >= 0 else { return [] }
+        defer { close(fd) }
+        var to = sockaddr_in()
+        to.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); to.sin_family = sa_family_t(AF_INET); to.sin_port = in_port_t(9).bigEndian
+        inet_pton(AF_INET, "8.8.8.8", &to.sin_addr)
+        let connected = withUnsafePointer(to: &to) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        guard connected == 0 else { return [] }
+        var local = sockaddr_in(); var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        guard withUnsafeMutablePointer(to: &local, { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) } }) == 0 else { return [] }
+        var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        guard inet_ntop(AF_INET, &local.sin_addr, &text, socklen_t(text.count)) != nil else { return [] }
+        let address = String(cString: text)
+        return address == "0.0.0.0" ? [] : [address]
+    }
+
+    /// This device's own up, non-loopback private addresses, by reachability (1.51); the request takes four and logs the count it leaves out.
+    static func current() -> [String] {
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0, let first = head else { return [] }
         defer { freeifaddrs(head) }
-        var out: [String] = []
+        var found: [(address: String, interface: String)] = []
         for p in sequence(first: first, next: { $0.pointee.ifa_next }) {
             let i = p.pointee
             guard let a = i.ifa_addr, Int32(i.ifa_flags) & IFF_UP != 0, Int32(i.ifa_flags) & IFF_LOOPBACK == 0, a.pointee.sa_family == UInt8(AF_INET) || a.pointee.sa_family == UInt8(AF_INET6) else { continue }
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             guard getnameinfo(a, socklen_t(a.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
-            let text = String(cString: host)
-            if isPrivate(text), !out.contains(text) { out.append(text) }
+            let text = String(String(cString: host).split(separator: "%").first ?? "")
+            if isPrivate(text) { found.append((text, String(cString: i.ifa_name))) }
         }
-        return Array(out.prefix(limit))
+        return byReach(found, route: routeAddresses())
     }
 }
 
