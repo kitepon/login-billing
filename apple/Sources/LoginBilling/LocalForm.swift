@@ -213,7 +213,7 @@ public actor LocalForm {
             let token = try await seams.identity(provider, nonce)
             return (token, try await verify(token, provider: provider, nonce: nonce).sub)
         }
-        let token = try await AppleWeb.token(web, nonce: nonce, openBrowser: seams.openBrowser, timeout: seams.returnTimeout, log: log)
+        let token = try await AppleWeb.token(web, nonce: nonce, openBrowser: seams.openBrowser, timeout: seams.returnTimeout, now: seams.now, log: log)
         return (token, try await verify(token, provider: provider, nonce: nonce, audiences: [web.servicesId]).sub)
     }
 

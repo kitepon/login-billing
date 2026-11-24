@@ -177,7 +177,12 @@ enum AW {
         try await local.signInLocal("apple")
         let bad = AW.device(AW.returns { ["error": "Bad <b>", "state": $0["state"]!] }, log: { lines.append($0) })
         _ = await AW.fail { try await bad.signInLocal("apple") }
-        #expect(lines.value == ["login-billing apple return fields=id_token,state", "login-billing apple return fields=state,error error=other"])
+        // the time is the device's clock (seams.now, the vectors' now), UTC, to the millisecond
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let at = formatter.string(from: LF.now)
+        #expect(at.wholeMatch(of: /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/) != nil)
+        #expect(lines.value == ["login-billing apple return \(at) fields=id_token,state", "login-billing apple return \(at) fields=state,error error=other"])
         #expect(!lines.value.joined().contains("iphone-sub") && !lines.value.joined().contains("eyJ"))
     }
 

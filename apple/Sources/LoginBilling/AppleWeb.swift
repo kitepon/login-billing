@@ -30,11 +30,13 @@ enum AppleWeb {
         (1...64).contains(text.utf8.count) && text.utf8.allSatisfy { ($0 >= 97 && $0 <= 122) || $0 == 95 } ? text : nil
     }
 
-    /// The one log line for a return: which fields arrived and Apple's code ("other" when it is no code word); no time (the app's log adds its own), no value of any field.
-    static func returnLine(_ back: [String: String]) -> String {
+    /// The one log line for a return, as desktop's: the UTC time (ISO 8601, fractional seconds to the millisecond), which fields arrived and Apple's code ("other" when it is no code word); no value of any field.
+    static func returnLine(_ back: [String: String], at: Date) -> String {
+        let time = ISO8601DateFormatter()
+        time.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let fields = ["id_token", "state", "error"].filter { !(back[$0] ?? "").isEmpty }
         let error = (back["error"] ?? "").isEmpty ? "" : " error=" + (errorCode(back["error"]!) ?? "other")
-        return "login-billing apple return fields=" + (fields.isEmpty ? "none" : fields.joined(separator: ",")) + error
+        return "login-billing apple return " + time.string(from: at) + " fields=" + (fields.isEmpty ? "none" : fields.joined(separator: ",")) + error
     }
 
     private static func escape(_ s: String) -> String {
@@ -43,7 +45,7 @@ enum AppleWeb {
 
     /// The browser goes to Apple (response_type "code id_token", response_mode fragment, no scope, nonce as given, state = the loopback's path and port); Apple's return comes
     /// back by the library's page to this Mac. Returns Apple's id_token as it came. Errors: signin_cancelled, signin_failed (detail: Apple's code word), return_not_received.
-    static func token(_ rules: AppleWebRules, nonce: String, openBrowser: @Sendable (URL) async throws -> Void, timeout: TimeInterval, log: (@Sendable (String) -> Void)?) async throws -> String {
+    static func token(_ rules: AppleWebRules, nonce: String, openBrowser: @Sendable (URL) async throws -> Void, timeout: TimeInterval, now: @Sendable () -> Date, log: (@Sendable (String) -> Void)?) async throws -> String {
         let loopback = LoopbackReturn()
         defer { loopback.close() }
         try await loopback.start()
@@ -52,7 +54,7 @@ enum AppleWeb {
         let waiting = Task { await loopback.wait(timeout: timeout) }
         do { try await openBrowser(url) } catch { waiting.cancel(); throw error }
         guard let back = await waiting.value else { throw LoginBillingError(code: "return_not_received") }
-        log?(returnLine(back))
+        log?(returnLine(back, at: now()))
         if let error = back["error"] {
             if error == "user_cancelled_authorize" { throw LoginBillingError(code: "signin_cancelled") }
             throw LoginBillingError(code: "signin_failed", detail: errorCode(error))
