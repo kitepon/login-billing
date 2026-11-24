@@ -196,6 +196,14 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
     Check(cases["qr"]!["cases"]!.AsArray().All(c => DesktopLocal.IsLibraryQR(c!["qr"]!.GetValue<string>()) == (c["expect"]!["error"] is null))
         && !DesktopLocal.IsLibraryQR("lbq1:AAAAAAAAAAAAAAAAAAAAAA") && !DesktopLocal.IsLibraryQR("lbq2:AAAAAAAAAAAAAAAAAAAAAA.0123456789ABCDEF")
         && !DesktopLocal.IsLibraryQR("https://example.com/") && !DesktopLocal.IsLibraryQR("WIFI:S:home;;"), "1.53 IsLibraryQR: the join link and the bare lbq4 text are the library's; lbq1, lbq2 and a foreign text are not");
+    // 1.57: every case of vectors/browser/cases.json: ParseBrowserQr takes exactly the ok ones (with their fields), IsLibraryQR agrees.
+    {
+        var browser = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "vectors", "browser", "cases.json")))!["cases"]!.AsArray();
+        string BrowserGot(string qr) { try { var b = LocalWire.ParseBrowserQr(qr); return b.Id + "|" + b.Key + "|" + b.Provider + "|" + b.Token; } catch (LoginBillingException e) { return "error:" + e.Code; } }
+        Group("browser", browser.Select(c => (c!["name"]!.GetValue<string>(), BrowserGot(c["qr"]!.GetValue<string>()),
+            c["ok"]!.GetValue<bool>() ? string.Join("|", c["id"], c["key"], c["provider"], c["token"]).Replace("\"", "") : "error:qr_invalid")));
+        Check(browser.All(c => DesktopLocal.IsLibraryQR(c!["qr"]!.GetValue<string>()) == c["ok"]!.GetValue<bool>()), "1.57 IsLibraryQR: the join link of a browser is the library's, exactly the cases with ok true; the bare lbw1 text is not");
+    }
     {
         var made = LocalWire.ParseQr(LocalWire.MakeQr(fid, fkey, [IPAddress.Parse("192.168.1.20"), IPAddress.Parse("fd12:3456:789a::5")], 4321, "cmEC2Iir2IofvEStNOQwW8fHv7RUhokZwRTrzm2Tz50"));
         Check(made.Id == fid && made.Key.SequenceEqual(fkey) && made.Port == 4321 && made.Addresses.Count == 2 && made.Hash is not null, "1.36 local form: a made QR is parsed back as made");
@@ -465,7 +473,7 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             Func<string, string> Honest(JsonNode? addNode, string sub = "subject-A") => id => Jwt(androidClient, SignerOf(addNode) is { } sg && Keyholes.IsPoint(sg) ? Keyholes.AddNonce(id, sg) : LocalProofs.Nonce("lbp2", id), sub);
             Func<string, string> Plain(string sub = "subject-A") => id => Jwt(androidClient, LocalProofs.Nonce("lbp2", id), sub);
             // pt: how the phone makes its token (null: it sends none, only for a "none" reply).
-            async Task<(LocalRequest Req, JsonNode Hello, string Outcome, string? Hash)> KhRun(LocalKeyholes? setup, bool none, JsonNode? addNode, Func<string, string>? pt = null, bool noPt = false, bool handOver = false, LocalConfig? cfg = null)
+            async Task<(LocalRequest Req, JsonNode Hello, string Outcome, string? Hash, string? Back)> KhRun(LocalKeyholes? setup, bool none, JsonNode? addNode, Func<string, string>? pt = null, bool noPt = false, bool handOver = false, LocalConfig? cfg = null)
             {
                 var local = NewLocal(kh: setup, cfg: cfg);
                 var req = await local.MakeRequestAsync("google", OpenBrowser, handOver: handOver);
@@ -475,7 +483,8 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                 var phone = Phone(req.Qr, none ? ReplyJson(id, "none", pt: token, add: addNode) : ReplyJson(id, "apple", jws: AppleJws(), pt: token, add: addNode));
                 string outcome;
                 try { outcome = (await waiting).ProductId; } catch (LoginBillingException e) { outcome = e.Code; }
-                return (req, JsonNode.Parse((await phone).Hello!)!, outcome, hash);
+                var (helloText, back) = await phone;
+                return (req, JsonNode.Parse(helloText!)!, outcome, hash, back);
             }
             var good = Keyholes.SignAdd(parent, khApp, myPub, "child", nowMs);
 
@@ -496,9 +505,9 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             Check(withNone.Outcome == "not_paid" && withNone.Req.Add == good, "1.48 K1 local form: a none reply with the same account's pt made with the add's nonce ends not_paid and keeps the add");
             // 1.56: the add is taken once the pt has verified, before the proof is judged: a proof the device's own rules refuse ends with its own code and leaves the add.
             var refused = await KhRun(kh, false, good.ToJson(), cfg: config with { Apple = null });
-            Check(refused.Outcome == "not_this_app" && refused.Req.Add == good, "1.56 local form: a paid reply whose proof the device's rules refuse (no apple rules) still exposes request.Add, and ends with its own code");
+            Check(refused.Outcome == "not_this_app" && refused.Req.Add == good && refused.Back == Taken, "1.56, 1.57 local form: a paid reply whose proof the device's rules refuse (no apple rules) still exposes request.Add, ends with its own code, and the phone gets taken");
             var refusedBadPt = await KhRun(kh, false, good.ToJson(), Honest(good.ToJson(), "subject-B"), cfg: config with { Apple = null });
-            Check(refusedBadPt.Outcome == "other_account" && refusedBadPt.Req.Add is null, "1.56 local form: a refused proof with another account's pt exposes no add");
+            Check(refusedBadPt.Outcome == "other_account" && refusedBadPt.Req.Add is null && refusedBadPt.Back is null, "1.56, 1.57 local form: a refused proof with another account's pt exposes no add and the phone gets no taken");
             var noAdd = await KhRun(kh, false, null);
             Check(noAdd.Outcome == "monthly" && noAdd.Req.Add is null, "1.47 local form: a reply with no add leaves Add null");
 

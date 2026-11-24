@@ -192,12 +192,13 @@ public sealed class DesktopLocal
     }
 
     /// <summary>
-    /// 1.53 (11.12): true for exactly what the library's scanners accept: the join link, the bare lbq4 text (as the phone's parse takes them); lbq1 and lbq2 are not the library's. A product's own reader hands every scanned text here first; it never matches the library's forms itself.
+    /// 1.53 (11.12), 1.57: true for exactly what the library's scanners accept: the join link of a device (lbq4) or of a browser (lbw1), the bare lbq4 text (as the phone's parse takes them); the bare lbw1 text is not the library's; lbq1 and lbq2 are not the library's. A product's own reader hands every scanned text here first; it never matches the library's forms itself.
     /// </summary>
     public static bool IsLibraryQR(string text)
     {
         if (!text.StartsWith("lbq4:", StringComparison.Ordinal) && !text.StartsWith(LocalWire.JoinPrefix, StringComparison.Ordinal)) return false;
-        try { _ = LocalWire.ParseQr(text); return true; } catch (LoginBillingException) { return false; }
+        try { _ = LocalWire.ParseQr(text); return true; } catch (LoginBillingException) { }
+        try { _ = LocalWire.ParseBrowserQr(text); return true; } catch (LoginBillingException) { return false; } // 1.57: a browser's join link
     }
 
     /// <summary>Opens the provider page in the system browser, never in an embedded view.</summary>
