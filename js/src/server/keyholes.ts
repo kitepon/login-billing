@@ -67,7 +67,7 @@ export interface KeyholesConfig {
 export interface Keyholes {
   /** For the product's own routes: `{ entry, key, role }` or a thrown KeyholeError. */
   verify(request: KeyholeRequest): Promise<{ entry: string; key: string; role: KeyholeRole }>;
-  /** keys/start, keys/accept, keys/others, keys/leave (matched on the end of the path). */
+  /** keys/start, keys/accept, keys/admit, keys/others, keys/leave, keys/me (matched on the end of the path). */
   handle(request: KeyholeRequest): Promise<Response>;
 }
 
@@ -109,7 +109,7 @@ const ADD_WINDOW_MS = 600_000;
 const HEADER = /^v1 k=([A-Za-z0-9_-]{87}) t=(0|[1-9][0-9]{0,14}) n=([A-Za-z0-9_-]{22}) s=([A-Za-z0-9_-]{86})$/;
 const PUB = /^[A-Za-z0-9_-]{87}$/;
 const SIG = /^[A-Za-z0-9_-]{86}$/;
-const ROUTE = /\/keys\/(start|accept|others|leave)$/;
+const ROUTE = /\/keys\/(start|accept|admit|others|leave|me)$/;
 const utf8Strict = new TextDecoder("utf-8", { fatal: true });
 
 const buf = (b: Uint8Array): ArrayBuffer => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
@@ -120,13 +120,25 @@ const canonical = (text: string): boolean => { try { return b64u(fromB64u(text))
 const HALF_N = BigInt("0x7FFFFFFF800000007FFFFFFFFFFFFFFFDE737D56D38BCF4279DCE5617E3192A8");
 const lowS = (sig: Uint8Array): boolean => { let s = 0n; for (const b of sig.subarray(32)) s = (s << 8n) | BigInt(b); return s <= HALF_N; };
 
+/** A public key taken only as a canonical b64u of a 65-byte uncompressed P-256 point that is on the curve; otherwise undefined. */
+async function importPub(pub: string): Promise<CryptoKey | undefined> {
+  try {
+    if (!PUB.test(pub) || !canonical(pub)) return undefined;
+    const raw = fromB64u(pub);
+    if (raw.length !== 65 || raw[0] !== 4) return undefined;
+    return await crypto.subtle.importKey("raw", buf(raw), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  } catch {
+    return undefined;
+  }
+}
+
 /** ECDSA P-256 / SHA-256 over `text`, the public key a 65-byte point and the signature 64-byte r||s with low s, both canonical b64u. Any malformed input is `false`. */
 async function verifies(pub: string, text: string, sig: string): Promise<boolean> {
   try {
-    if (!PUB.test(pub) || !SIG.test(sig) || !canonical(pub) || !canonical(sig)) return false;
-    const raw = fromB64u(pub), rs = fromB64u(sig);
-    if (raw.length !== 65 || raw[0] !== 4 || rs.length !== 64 || !lowS(rs)) return false;
-    const key = await crypto.subtle.importKey("raw", buf(raw), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    if (!SIG.test(sig) || !canonical(sig)) return false;
+    const rs = fromB64u(sig);
+    const key = await importPub(pub);
+    if (!key || rs.length !== 64 || !lowS(rs)) return false;
     return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, buf(rs), buf(utf8(text)));
   } catch {
     return false;
@@ -142,8 +154,17 @@ function headerValue(h: KeyholeRequest["headers"], name: string): string | undef
   return undefined;
 }
 
+type Add = { key: string; role: KeyholeRole; issued: number; signer: string; s: string };
 type Signed = { entry: string; key: string; role: KeyholeRole };
 const isRole = (r: unknown): r is KeyholeRole => r === "parent" || r === "child";
+
+function readAdd(body: Record<string, unknown>): Add {
+  const add = body.add as Record<string, unknown> | null | undefined;
+  if (typeof add !== "object" || add === null || Array.isArray(add)) return fail("bad_request");
+  const { key, role, issued, signer, s } = add;
+  if (typeof key !== "string" || !isRole(role) || typeof issued !== "number" || !Number.isSafeInteger(issued) || typeof signer !== "string" || typeof s !== "string") return fail("bad_request");
+  return { key, role, issued, signer, s };
+}
 
 export function createKeyholes(config: KeyholesConfig): Keyholes {
   const { appId, store, onEvent } = config;
@@ -191,25 +212,8 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
     return { entry, role: "parent" };
   }
 
-  async function accept(key: string, body: Record<string, unknown>) {
-    const add = body.add as Record<string, unknown> | null | undefined;
-    if (typeof add !== "object" || add === null || Array.isArray(add)) return fail("bad_request");
-    const { key: addKey, role, issued, signer, s } = add;
-    if (typeof addKey !== "string" || !isRole(role) || typeof issued !== "number" || !Number.isSafeInteger(issued) || typeof signer !== "string" || typeof s !== "string") return fail("bad_request");
-    if (addKey !== key) return fail("add_not_yours");
-    if (addKey === signer) return fail("add_invalid"); // 1.49: a parent never adds itself (as a child it would leave its entry with no parent)
-    const text = ["lbk1", "add", appId, addKey, role, String(issued), signer].join("\n");
-    if (!(await verifies(signer, text, s))) return fail("add_invalid");
-    const into = await store.keyhole(signer);
-    if (into?.role !== "parent") return fail("signer_not_parent");
-    const at = now();
-    if (Math.abs(issued - at) > ADD_WINDOW_MS) return fail("time_off", at);
-    // 1.48 K3: the record is the signed content, so no other spelling of one signature, and no second signature of one add, is a new add.
-    if (!(await store.useOnce(`a:${b64u(await sha256(utf8(text)))}`, issued + ADD_WINDOW_MS))) return fail("add_used");
-
-    // 1.49 (11.12): one parent per entry. role "parent" is a hand-over: the key becomes the entry's parent and the signer a child.
-    // A parent of another entry brings that entry's devices along as children; its old entry is gone (joined).
-    const E = into.entry;
+  /** The tail shared by accept and admit (1.49, 11.12): one parent per entry. `role` "parent" is a hand-over: the key becomes the entry's parent and the signer a child. A parent of another entry brings that entry's devices along as children; its old entry is gone (joined). */
+  async function join(key: string, role: KeyholeRole, signer: string, E: string) {
     const cur = await store.keyhole(key);
     const events: KeyholeEvent[] = [];
     const ops: KeyholeOps = { set: [[key, { entry: E, role }]], delete: [] };
@@ -229,6 +233,40 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
     if (ops.set.length) await store.write(ops);
     await emit(events);
     return { entry: E, role };
+  }
+
+  /** The add of accept and admit: well-formed, the signer a parent, the signature, the time and the single use, in this order. The caller has already judged whose key it is. */
+  async function takeAdd(add: Add): Promise<Keyhole> {
+    const { key, role, issued, signer, s } = add;
+    const text = ["lbk1", "add", appId, key, role, String(issued), signer].join("\n");
+    if (!(await verifies(signer, text, s))) return fail("add_invalid");
+    const into = await store.keyhole(signer);
+    if (into?.role !== "parent") return fail("signer_not_parent");
+    const at = now();
+    if (Math.abs(issued - at) > ADD_WINDOW_MS) return fail("time_off", at);
+    // 1.48 K3: the record is the signed content, so no other spelling of one signature, and no second signature of one add, is a new add.
+    if (!(await store.useOnce(`a:${b64u(await sha256(utf8(text)))}`, issued + ADD_WINDOW_MS))) return fail("add_used");
+    return into;
+  }
+
+  async function accept(key: string, body: Record<string, unknown>) {
+    const add = readAdd(body);
+    if (add.key !== key) return fail("add_not_yours");
+    if (add.key === add.signer) return fail("add_invalid"); // 1.49: a parent never adds itself (as a child it would leave its entry with no parent)
+    const into = await takeAdd(add);
+    return join(key, add.role, add.signer, into.entry);
+  }
+
+  /** 1.57: a browser's key is admitted as a child by a parent through the product's server; the caller is the parent, the add names the browser's key. */
+  async function admit(key: string, body: Record<string, unknown>) {
+    const add = readAdd(body);
+    if (!(await importPub(add.key))) return fail("bad_request");
+    if (add.role !== "child" || add.key === key) return fail("add_invalid");
+    if (add.signer !== key) return fail("add_not_yours");
+    const caller = await store.keyhole(key);
+    if (caller?.role !== "parent") return fail("signer_not_parent");
+    const into = await takeAdd(add);
+    return join(add.key, "child", key, into.entry);
   }
 
   async function others({ entry, key, role }: Signed) {
@@ -252,14 +290,14 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
     try {
       const route = req.method.toUpperCase() === "POST" ? ROUTE.exec(req.path.split("?")[0]!)?.[1] : undefined;
       if (!route) return fail("not_found");
-      if (route === "others" || route === "leave") {
+      if (route === "others" || route === "leave" || route === "me") {
         const who = await verify(req);
         parseBody(req);
-        return json(200, route === "others" ? await others(who) : await leave(who));
+        return json(200, route === "others" ? await others(who) : route === "leave" ? await leave(who) : { entry: who.entry, role: who.role });
       }
       const { key, hole } = await check(req);
       const body = parseBody(req);
-      return json(200, route === "start" ? await start(key, hole, body) : await accept(key, body));
+      return json(200, route === "start" ? await start(key, hole, body) : route === "admit" ? await admit(key, body) : await accept(key, body));
     } catch (e) {
       if (e instanceof KeyholeError) return json(e.status, e.body());
       return json(STATUS.internal, { error: "internal" });

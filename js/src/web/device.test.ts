@@ -1,0 +1,268 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { createHash, createPublicKey, verify } from "node:crypto";
+import { createKeyholes, MemoryKeyholeStore, KeyholeError } from "../server/index.js";
+import { BrowserDevice, BrowserError, MemoryKeyStore, type KeyStore, type Provider } from "./index.js";
+
+const APP = "dev.example.app";
+const ORIGIN = "https://api.example.com";
+const KEYS = ORIGIN + "/p/keys/";
+const V = JSON.parse(readFileSync(new URL("../../../vectors/browser/cases.json", import.meta.url), "utf8")) as { cases: { name: string; qr: string; ok: boolean; id?: string; key?: string; provider?: string; token?: string }[] };
+
+const b64u = (b: Uint8Array) => Buffer.from(b).toString("base64url");
+const part = (o: unknown) => Buffer.from(typeof o === "string" ? o : JSON.stringify(o)).toString("base64url");
+/** A JWT of the shape the phone reads: header.payload.signature, the payload holding the nonce and the subject. */
+const jwt = (claims: Record<string, unknown>) => [part({ alg: "RS256", kid: "k1" }), part({ iss: "https://accounts.google.com", aud: "web", exp: 4_000_000_000, ...claims }), part("sig")].join(".");
+const nonceOf = (id: string, key: string) => createHash("sha256").update("lbw1|" + id + "|" + key).digest("base64url");
+
+/** The server side of me and leave: the library's keyholes behind a fetch. */
+function world() {
+  const store = new MemoryKeyholeStore();
+  const kh = createKeyholes({ appId: APP, origin: ORIGIN, store });
+  const calls: string[] = [];
+  const fakeFetch = (async (input: string, init: RequestInit) => {
+    const u = new URL(input);
+    calls.push(u.pathname);
+    return kh.handle({ method: init.method!, path: u.pathname + u.search, headers: new Headers(init.headers), body: new TextEncoder().encode(init.body as string) });
+  }) as unknown as typeof fetch;
+  const device = (store: KeyStore = new MemoryKeyStore()) => new BrowserDevice(APP, store, { keysUrl: KEYS, fetch: fakeFetch });
+  return { store, kh, calls, device };
+}
+
+/** A fake sign-in: the token carries the nonce it was asked for and the subject. */
+const signInAs = (sub: string, asked: string[] = []) => async (nonce: string) => { asked.push(nonce); return jwt({ nonce, sub }); };
+
+// ---- the lbw1 link, parsed by the rules of vectors/browser/cases.json
+
+function parseLink(text: string) {
+  const m = /^https:\/\/login-billing\.kitepon\.dev\/join\/([A-Za-z0-9._-]{1,128})#lbw1:(.*)$/.exec(text);
+  if (!m) return undefined;
+  const f = m[2]!.split(".");
+  if (f.length < 4) return undefined;
+  const [id, key, provider] = f as [string, string, string];
+  const token = f.slice(3).join(".");
+  const canon = (s: string, n: number) => { const b = Buffer.from(s, "base64url"); return b.length === n && b.toString("base64url") === s; };
+  if (!canon(id, 16) || !canon(key, 65) || (provider !== "google" && provider !== "apple")) return undefined;
+  const raw = Buffer.from(key, "base64url");
+  try { createPublicKey({ key: { kty: "EC", crv: "P-256", x: raw.subarray(1, 33).toString("base64url"), y: raw.subarray(33).toString("base64url") }, format: "jwk" }); } catch { return undefined; }
+  if (raw[0] !== 4 || token.split(".").length !== 3 || token.split(".").some((p) => p === "")) return undefined;
+  return { appId: m[1]!, id, key, provider, token };
+}
+
+test("the shared vectors: the parser takes exactly the ok cases", () => {
+  for (const c of V.cases) {
+    const p = parseLink(c.qr);
+    assert.equal(p !== undefined, c.ok, c.name);
+    if (c.ok) assert.deepEqual([p!.id, p!.key, p!.provider, p!.token], [c.id, c.key, c.provider, c.token], c.name);
+  }
+});
+
+test("makeRequest builds the join link of the app id with the four fields; the nonce is the SHA-256 of lbw1|id|key; the token is the one signIn gave", async () => {
+  for (const provider of ["google", "apple"] as Provider[]) {
+    const asked: string[] = [];
+    const tokens: string[] = [];
+    const dev = world().device();
+    const r = await dev.makeRequest({ provider, signIn: async (nonce) => { asked.push(nonce); const t = jwt({ nonce, sub: "s1" }); tokens.push(t); return t; } });
+    const p = parseLink(r.qr)!;
+    assert.ok(p, "the link passes the shared rules");
+    assert.deepEqual([p.appId, p.id, p.key, p.provider, p.token], [APP, r.id, (await dev.pub())!, provider, tokens[0]]);
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0], nonceOf(r.id, p.key));
+    assert.equal(Buffer.from(r.id, "base64url").length, 16);
+    assert.ok(r.svg.startsWith("<svg "));
+  }
+});
+
+test("makeRequest refuses what the vectors refuse: an app id outside [A-Za-z0-9._-]{1,128}, another provider, a token without the nonce or a subject", async () => {
+  const w = world();
+  const ok = signInAs("s1");
+  for (const bad of ["a/b", "a b", "", "x".repeat(129)]) {
+    await assert.rejects(new BrowserDevice(bad, new MemoryKeyStore(), { keysUrl: KEYS }).makeRequest({ provider: "google", signIn: ok }), (e: unknown) => e instanceof BrowserError && e.code === "app_id_invalid");
+  }
+  await assert.rejects(w.device().makeRequest({ provider: "github" as Provider, signIn: ok }), (e: unknown) => e instanceof BrowserError && e.code === "provider_invalid");
+  for (const claims of [(n: string) => ({ nonce: n + "x", sub: "s" }), (n: string) => ({ nonce: n }), (n: string) => ({ nonce: n, sub: "" })]) {
+    const dev = w.device();
+    await assert.rejects(dev.makeRequest({ provider: "google", signIn: async (n) => jwt(claims(n)) }), (e: unknown) => e instanceof BrowserError && e.code === "token_invalid");
+    assert.equal(await dev.pub(), undefined, "nothing is kept");
+  }
+  await assert.rejects(w.device().makeRequest({ provider: "google", signIn: async () => "a.b" }), (e: unknown) => e instanceof BrowserError && e.code === "token_invalid");
+});
+
+// ---- the key and its signature
+
+async function keptDevice() {
+  const w = world();
+  const dev = w.device();
+  await dev.makeRequest({ provider: "google", signIn: signInAs("s1") });
+  const k = (await dev.pub())!;
+  w.store.write({ set: [[k, { entry: "E", role: "child" }]], delete: [] });
+  return { ...w, dev, k };
+}
+
+test("header(): the library's verify takes it (signature, low s, canonical b64u, the exact signed text); replayed it is key_replayed", async () => {
+  const { dev, kh, k } = await keptDevice();
+  const body = JSON.stringify({ a: 1 });
+  const url = ORIGIN + "/p/keys/me?x=1";
+  const h = await dev.header("post", url, body);
+  const m = /^v1 k=([A-Za-z0-9_-]{87}) t=(\d+) n=([A-Za-z0-9_-]{22}) s=([A-Za-z0-9_-]{86})$/.exec(h)!;
+  assert.ok(m, h);
+  assert.equal(m[1], k);
+  const req = { method: "POST", path: "/p/keys/me?x=1", headers: new Headers({ "login-billing-key": h }), body: new TextEncoder().encode(body) };
+  assert.deepEqual(await kh.verify(req), { entry: "E", key: k, role: "child" });
+  await assert.rejects(kh.verify(req), (e: unknown) => e instanceof KeyholeError && e.code === "key_replayed");
+  // an independent check of the signed text of docs/keyholes.md (11.8)
+  const text = ["lbk1", "req", APP, k, "POST", "/p/keys/me?x=1", createHash("sha256").update(body).digest("base64url"), ORIGIN, m[2], m[3]].join("\n");
+  const raw = Buffer.from(k, "base64url");
+  const pub = createPublicKey({ key: { kty: "EC", crv: "P-256", x: raw.subarray(1, 33).toString("base64url"), y: raw.subarray(33).toString("base64url") }, format: "jwk" });
+  assert.ok(verify("sha256", Buffer.from(text), { key: pub, dsaEncoding: "ieee-p1363" }, Buffer.from(m[4]!, "base64url")));
+  // another path or origin than the signed one is refused
+  const h2 = await dev.header("POST", url, body);
+  await assert.rejects(kh.verify({ ...req, path: "/p/keys/other", headers: new Headers({ "login-billing-key": h2 }) }), (e: unknown) => e instanceof KeyholeError && e.code === "key_invalid");
+});
+
+test("header(): every signature has a low s (the server refuses the twin), over many signatures; an empty body is the hash of nothing", async () => {
+  const { dev, kh, k } = await keptDevice();
+  for (let i = 0; i < 60; i++) {
+    const h = await dev.header("GET", ORIGIN + "/p/keys/me");
+    assert.equal((await kh.verify({ method: "GET", path: "/p/keys/me", headers: { "login-billing-key": h }, body: new Uint8Array() })).key, k, "signature " + i);
+  }
+});
+
+test("header() with no key kept is no_key", async () => {
+  await assert.rejects(world().device().header("GET", KEYS + "me"), (e: unknown) => e instanceof BrowserError && e.code === "no_key");
+});
+
+test("the private key is non-extractable and the key survives a StoredKey round trip (a structured clone, as IndexedDB stores it)", async () => {
+  const store = new MemoryKeyStore();
+  const w = world();
+  const dev = w.device(store);
+  await dev.makeRequest({ provider: "google", signIn: signInAs("s1") });
+  const kept = (await store.get())!;
+  await assert.rejects(crypto.subtle.exportKey("pkcs8", kept.pair.privateKey));
+  await assert.rejects(crypto.subtle.exportKey("jwk", kept.pair.privateKey));
+  assert.equal(kept.pair.privateKey.extractable, false);
+  const copy = new MemoryKeyStore();
+  await copy.put(structuredClone(kept));
+  const dev2 = w.device(copy);
+  assert.equal(await dev2.pub(), await dev.pub());
+  const k = (await dev2.pub())!;
+  w.store.write({ set: [[k, { entry: "E", role: "child" }]], delete: [] });
+  const h = await dev2.header("POST", KEYS + "me", "{}");
+  assert.equal((await w.kh.verify({ method: "POST", path: "/p/keys/me", headers: { "login-billing-key": h }, body: new TextEncoder().encode("{}") })).key, k);
+  // the stored record keeps no subject: the account is a hash
+  assert.ok(!kept.account.includes("s1"));
+});
+
+// ---- the key per account
+
+test("makeRequest for the same account twice keeps the key and takes a new id each time", async () => {
+  const dev = world().device();
+  const a = await dev.makeRequest({ provider: "google", signIn: signInAs("s1") });
+  const k = await dev.pub();
+  const b = await dev.makeRequest({ provider: "google", signIn: signInAs("s1") });
+  assert.equal(await dev.pub(), k);
+  assert.notEqual(a.id, b.id);
+  assert.equal(parseLink(b.qr)!.key, k);
+  assert.equal(await dev.forAccount("google", "s1"), k);
+  assert.equal(await dev.forAccount("google", "s2"), undefined);
+  assert.equal(await dev.forAccount("apple", "s1"), undefined);
+});
+
+test("makeRequest for another account: the old key leaves the server and is deleted, a new key signs in again", async () => {
+  const w = world();
+  const dev = w.device();
+  const asked: string[] = [];
+  await dev.makeRequest({ provider: "google", signIn: signInAs("s1") });
+  const old = (await dev.pub())!;
+  w.store.write({ set: [[old, { entry: "E", role: "child" }]], delete: [] });
+  const r = await dev.makeRequest({ provider: "google", signIn: signInAs("s2", asked) });
+  const now = (await dev.pub())!;
+  assert.notEqual(now, old);
+  assert.equal(asked.length, 2, "a second sign-in with the new key");
+  assert.equal(asked[1], nonceOf(r.id, now));
+  assert.deepEqual(w.calls, ["/p/keys/leave"]);
+  assert.equal(w.store.keyhole(old), undefined, "the server forgot the old key");
+  assert.equal(parseLink(r.qr)!.key, now);
+  assert.equal(await dev.forAccount("google", "s2"), now);
+  assert.equal(await dev.forAccount("google", "s1"), undefined);
+});
+
+test("makeRequest for another account goes on when the old key could not leave (not admitted, or the server unreachable)", async () => {
+  const w = world();
+  const dev = w.device();
+  await dev.makeRequest({ provider: "google", signIn: signInAs("s1") });
+  const old = await dev.pub();
+  await dev.makeRequest({ provider: "google", signIn: signInAs("s2") }); // the old key was in no entry: leave answered not_signed_in
+  assert.notEqual(await dev.pub(), old);
+  const down = new BrowserDevice(APP, new MemoryKeyStore(), { keysUrl: KEYS, fetch: (async () => { throw new Error("offline"); }) as unknown as typeof fetch });
+  await down.makeRequest({ provider: "apple", signIn: signInAs("a1") });
+  const k = await down.pub();
+  await down.makeRequest({ provider: "apple", signIn: signInAs("a2") });
+  assert.notEqual(await down.pub(), k);
+});
+
+test("a failed sign-in keeps the old key and stores no new one", async () => {
+  const dev = world().device();
+  await assert.rejects(dev.makeRequest({ provider: "google", signIn: async () => { throw new BrowserError("popup_closed"); } }), (e: unknown) => e instanceof BrowserError && e.code === "popup_closed");
+  assert.equal(await dev.pub(), undefined);
+  await dev.makeRequest({ provider: "google", signIn: signInAs("s1") });
+  const k = await dev.pub();
+  await assert.rejects(dev.makeRequest({ provider: "google", signIn: async () => { throw new BrowserError("popup_closed"); } }));
+  assert.equal(await dev.pub(), k);
+});
+
+// ---- admitted by a phone: me and leave
+
+const HALF = BigInt("0x7FFFFFFF800000007FFFFFFFFFFFFFFFDE737D56D38BCF4279DCE5617E3192A8");
+async function signAdd(pair: CryptoKeyPair, parentPub: string, key: string, issued: number) {
+  const text = ["lbk1", "add", APP, key, "child", String(issued), parentPub].join("\n");
+  for (;;) {
+    const s = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(text)));
+    if (BigInt("0x" + Buffer.from(s.subarray(32)).toString("hex")) <= HALF) return { key, role: "child", issued, signer: parentPub, s: b64u(s) };
+  }
+}
+
+test("me: not admitted is undefined; after a parent's admit it is the entry and child; after leave it is undefined again", async () => {
+  const w = world();
+  const dev = w.device();
+  // the phone: a parent key of its own, in an entry
+  const parent = w.device();
+  await parent.makeRequest({ provider: "google", signIn: signInAs("p") });
+  const pair = (await (parent as unknown as { store: KeyStore }).store.get())!.pair;
+  const pk = (await parent.pub())!;
+  const call = async (d: BrowserDevice, route: string, body: unknown) => {
+    const text = JSON.stringify(body), url = KEYS + route;
+    return w.kh.handle({ method: "POST", path: "/p/keys/" + route, headers: { "login-billing-key": await d.header("POST", url, text) }, body: new TextEncoder().encode(text) });
+  };
+  const started = await (await call(parent, "start", { role: "parent" })).json() as { entry: string };
+
+  const r = await dev.makeRequest({ provider: "google", signIn: signInAs("s1") });
+  assert.equal(await dev.me(), undefined);
+  const { key } = parseLink(r.qr)!;
+  const add = await signAdd(pair, pk, key, Date.now());
+  const res = await call(parent, "admit", { add });
+  assert.deepEqual([res.status, await res.json()], [200, { entry: started.entry, role: "child" }]);
+  assert.deepEqual(await dev.me(), { entry: started.entry, role: "child" });
+  await dev.leave();
+  assert.equal(await dev.me(), undefined);
+});
+
+test("me and leave with no key kept are no_key; a server refusal is thrown with its code", async () => {
+  const w = world();
+  await assert.rejects(w.device().me(), (e: unknown) => e instanceof BrowserError && e.code === "no_key");
+  await assert.rejects(w.device().leave(), (e: unknown) => e instanceof BrowserError && e.code === "no_key");
+  const dev = new BrowserDevice(APP, new MemoryKeyStore(), { keysUrl: KEYS, fetch: (async () => new Response(JSON.stringify({ error: "time_off", now: 1 }), { status: 401 })) as unknown as typeof fetch });
+  await dev.makeRequest({ provider: "google", signIn: signInAs("s1") });
+  await assert.rejects(dev.me(), (e: unknown) => e instanceof BrowserError && e.code === "time_off");
+  await assert.rejects(dev.leave(), (e: unknown) => e instanceof BrowserError && e.code === "time_off");
+});
+
+test("the web part imports nothing from node: and reaches the server part only through its public export", () => {
+  const dir = new URL(".", import.meta.url);
+  for (const f of readdirSync(dir).filter((n) => n.endsWith(".js") && !n.endsWith(".test.js"))) {
+    const text = readFileSync(new URL(f, dir), "utf8");
+    assert.ok(!/from "node:|require\(/.test(text), f);
+    assert.ok(!/from "\.\.\/server/.test(text), f);
+  }
+});

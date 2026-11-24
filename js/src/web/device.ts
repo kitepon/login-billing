@@ -1,0 +1,146 @@
+// A browser as a child (contract 1.57, docs/keyholes.md): one ECDSA P-256 key per account per browser profile, made non-extractable with WebCrypto.
+// The identity token stays in the page and goes only into the QR; it is never sent to the product's server. Nothing is logged and errors carry codes only.
+import { b64u, BrowserError, fromB64u, randomBytes, sha256, utf8 } from "./codec.js";
+import type { KeyStore, StoredKey } from "./keystore.js";
+import { qrSvg } from "./qr.js";
+
+export type Provider = "google" | "apple";
+export type Role = "parent" | "child";
+
+export const KEY_HEADER = "Login-Billing-Key";
+const JOIN = "https://login-billing.kitepon.dev/join/";
+const APP_ID = /^[A-Za-z0-9._-]{1,128}$/;
+const EC = { name: "ECDSA", namedCurve: "P-256" } as const;
+// Half the order of P-256: the library takes only the signature with the low s (docs/keyholes.md 11.8).
+const N = BigInt("0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551");
+
+const buf = (b: Uint8Array): ArrayBuffer => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+const num = (b: Uint8Array): bigint => b.reduce((n, x) => (n << 8n) | BigInt(x), 0n);
+
+function lowS(sig: Uint8Array): Uint8Array {
+  const s = num(sig.subarray(32));
+  if (s <= N / 2n) return sig;
+  const out = sig.slice();
+  out.set(hex32(N - s), 32);
+  return out;
+}
+const hex32 = (v: bigint): Uint8Array => Uint8Array.from(v.toString(16).padStart(64, "0").match(/../g)!, (h) => parseInt(h, 16));
+
+/** The claims of a JWT, read without a check (the phone checks the token); undefined when it is not three parts of base64url and a JSON object. */
+function claims(token: string): Record<string, unknown> | undefined {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return undefined;
+    const v: unknown = JSON.parse(new TextDecoder().decode(fromB64u(parts[1]!)));
+    return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The account a key was made for: a hash, so the browser keeps no subject. */
+const accountOf = async (provider: Provider, sub: string): Promise<string> => b64u(await sha256(utf8(provider + "|" + sub)));
+
+export interface BrowserDeviceOptions {
+  /** The product's keys routes up to and including the slash (for example https://api.example.com/p/keys/); me() and leave() post to <keysUrl>me and <keysUrl>leave. */
+  keysUrl: string;
+  fetch?: typeof fetch;
+}
+
+export interface BrowserRequest {
+  /** The request id: 16 bytes, b64u. */
+  id: string;
+  /** The lbw1 join link, the text of the QR. */
+  qr: string;
+  /** The QR as an SVG string (qrSvg). */
+  svg: string;
+}
+
+export class BrowserDevice {
+  private readonly doFetch: typeof fetch;
+  constructor(readonly appId: string, private readonly store: KeyStore, private readonly options: BrowserDeviceOptions) {
+    this.doFetch = options.fetch ?? ((input, init) => fetch(input, init));
+  }
+
+  private async rawPub(key: CryptoKey): Promise<string> { return b64u(new Uint8Array(await crypto.subtle.exportKey("raw", key))); }
+
+  /** The kept key's public point (65 bytes, b64u), or undefined when the browser keeps none. */
+  async pub(): Promise<string | undefined> {
+    const kept = await this.store.get();
+    return kept && this.rawPub(kept.pair.publicKey);
+  }
+
+  /** The kept key's public point when it was made for this account, else undefined. */
+  async forAccount(provider: Provider, sub: string): Promise<string | undefined> {
+    const kept = await this.store.get();
+    return kept && kept.account === (await accountOf(provider, sub)) ? this.rawPub(kept.pair.publicKey) : undefined;
+  }
+
+  async deleteKey(): Promise<void> { await this.store.delete(); }
+
+  /** The value of the Login-Billing-Key header for a request to `url`, signed with the kept key exactly as docs/keyholes.md 11.8. */
+  async header(method: string, url: string, body?: Uint8Array | string): Promise<string> {
+    const kept = await this.store.get();
+    if (!kept) throw new BrowserError("no_key");
+    return this.sign(kept, method, url, typeof body === "string" ? utf8(body) : (body ?? new Uint8Array()));
+  }
+
+  private async sign(kept: StoredKey, method: string, url: string, body: Uint8Array): Promise<string> {
+    const u = new URL(url);
+    const k = await this.rawPub(kept.pair.publicKey), t = String(Date.now()), n = b64u(randomBytes(16));
+    const text = ["lbk1", "req", this.appId, k, method.toUpperCase(), u.pathname + u.search, b64u(await sha256(body)), u.origin, t, n].join("\n");
+    const sig = lowS(new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, kept.pair.privateKey, buf(utf8(text)))));
+    return `v1 k=${k} t=${t} n=${n} s=${b64u(sig)}`;
+  }
+
+  private async post(route: "me" | "leave"): Promise<Response> {
+    const url = this.options.keysUrl + route;
+    return this.doFetch(url, { method: "POST", headers: { "content-type": "application/json", [KEY_HEADER]: await this.header("POST", url, "{}") }, body: "{}" });
+  }
+
+  /** keys/me: the entry and role of the kept key, or undefined while it is not admitted (not_signed_in). Any other refusal is thrown with the server's code. */
+  async me(): Promise<{ entry: string; role: Role } | undefined> {
+    const r = await this.post("me");
+    const v = (await r.json().catch(() => ({}))) as { entry?: string; role?: Role; error?: string };
+    if (r.ok && typeof v.entry === "string" && (v.role === "parent" || v.role === "child")) return { entry: v.entry, role: v.role };
+    if (v.error === "not_signed_in") return undefined;
+    throw new BrowserError(typeof v.error === "string" ? v.error : "request_failed");
+  }
+
+  /** keys/leave: the server forgets the kept key. The key stays kept until deleteKey. */
+  async leave(): Promise<void> {
+    const r = await this.post("leave");
+    if (r.ok) return;
+    const v = (await r.json().catch(() => ({}))) as { error?: string };
+    throw new BrowserError(typeof v.error === "string" ? v.error : "request_failed");
+  }
+
+  /**
+   * A QR for a phone to admit this browser as a child. `signIn(nonce)` signs in with the provider asking for that nonce and returns the identity token.
+   * The kept key is used when it was made for the token's account; for another account the old key leaves the server (its failure never stops this), is deleted, and a new key signs in again.
+   */
+  async makeRequest(o: { provider: Provider; signIn: (nonce: string) => Promise<string> }): Promise<BrowserRequest> {
+    if (o.provider !== "google" && o.provider !== "apple") throw new BrowserError("provider_invalid");
+    if (!APP_ID.test(this.appId)) throw new BrowserError("app_id_invalid");
+    const kept = await this.store.get();
+    const attempt = async (pair: CryptoKeyPair) => {
+      const id = b64u(randomBytes(16)), key = await this.rawPub(pair.publicKey);
+      const nonce = b64u(await sha256(utf8("lbw1|" + id + "|" + key)));
+      const token = await o.signIn(nonce);
+      const c = claims(token);
+      if (!c || c.nonce !== nonce || typeof c.sub !== "string" || c.sub === "") throw new BrowserError("token_invalid");
+      return { id, key, token, account: await accountOf(o.provider, c.sub) };
+    };
+    let pair = kept?.pair ?? (await crypto.subtle.generateKey(EC, false, ["sign", "verify"]));
+    let a = await attempt(pair);
+    if (kept && kept.account !== a.account) {
+      await this.leave().catch(() => undefined);
+      await this.store.delete();
+      pair = await crypto.subtle.generateKey(EC, false, ["sign", "verify"]);
+      a = await attempt(pair);
+    }
+    await this.store.put({ pair, account: a.account });
+    const qr = JOIN + this.appId + "#lbw1:" + a.id + "." + a.key + "." + o.provider + "." + a.token;
+    return { id: a.id, qr, svg: qrSvg(qr) };
+  }
+}

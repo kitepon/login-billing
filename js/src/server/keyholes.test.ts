@@ -403,6 +403,101 @@ test("accept (1.49): an entry kept from 0.21.x with two parents: a hand-over to 
   assert.deepEqual(parentsOf(store, E), [child.pub]);
 });
 
+// ---- admit and me (1.57)
+
+test("admit: a parent takes a browser key as a child (added); keys/me then answers its entry and role; the same add twice is add_used", async () => {
+  const { call, store, events, clock } = await twoEntries();
+  const E = store.keyhole(parent.pub)!.entry;
+  const add = makeAdd(parent, child.pub, "child", clock.t - 5_000);
+  assert.deepEqual(await call(child, "me"), { status: 401, body: { error: "not_signed_in" } });
+  assert.deepEqual(await call(parent, "admit", { add }), { status: 200, body: { entry: E, role: "child" } });
+  assert.deepEqual(store.keyhole(child.pub), { entry: E, role: "child" });
+  assert.deepEqual(events, [{ type: "added", entry: E, key: child.pub, role: "child" }]);
+  assert.deepEqual(await call(child, "me"), { status: 200, body: { entry: E, role: "child" } });
+  assert.deepEqual(await call(parent, "me"), { status: 200, body: { entry: E, role: "parent" } });
+  assert.deepEqual(await call(parent, "admit", { add }), { status: 409, body: { error: "add_used" } });
+  assert.equal(events.length, 1);
+});
+
+test("admit: role parent, the caller's own key, and a key that is no P-256 point are refused; nothing is stored or spent", async () => {
+  const { call, store, events, clock } = await twoEntries();
+  assert.deepEqual(await call(parent, "admit", { add: makeAdd(parent, child.pub, "parent", clock.t) }), { status: 403, body: { error: "add_invalid" } });
+  assert.deepEqual(await call(parent, "admit", { add: makeAdd(parent, parent.pub, "child", clock.t) }), { status: 403, body: { error: "add_invalid" } });
+  assert.deepEqual(await call(parent, "admit", { add: makeAdd(parent, "A".repeat(87), "child", clock.t) }), { status: 400, body: { error: "bad_request" } });
+  assert.deepEqual(await call(parent, "admit", { add: makeAdd(parent, "BA" + "A".repeat(85), "child", clock.t) }), { status: 400, body: { error: "bad_request" } });
+  assert.deepEqual(await call(parent, "admit", {}), { status: 400, body: { error: "bad_request" } });
+  assert.deepEqual(await call(parent, "admit", { add: { key: child.pub, role: "child", issued: "now", signer: parent.pub, s: "x" } }), { status: 400, body: { error: "bad_request" } });
+  assert.equal(store.keyhole(child.pub), undefined);
+  assert.deepEqual(events, []);
+  // the refusals spent nothing: the good add is still taken
+  assert.equal((await call(parent, "admit", { add: makeAdd(parent, child.pub, "child", clock.t) })).status, 200);
+});
+
+test("admit: an add signed by another key than the caller is add_not_yours; a caller that is not a parent is signer_not_parent", async () => {
+  const { call, store, clock } = await twoEntries();
+  await call(child, "accept", { add: makeAdd(parent, child.pub, "child", clock.t) });
+  assert.deepEqual(await call(child, "admit", { add: makeAdd(parent, stranger.pub, "child", clock.t) }), { status: 403, body: { error: "add_not_yours" } });
+  assert.deepEqual(await call(child, "admit", { add: makeAdd(child, stranger.pub, "child", clock.t) }), { status: 403, body: { error: "signer_not_parent" } });
+  assert.deepEqual(await call(stranger, "admit", { add: makeAdd(stranger, fresh().pub, "child", clock.t) }), { status: 403, body: { error: "signer_not_parent" } });
+  assert.equal(store.keyhole(stranger.pub), undefined);
+});
+
+test("admit: a wrong signature is add_invalid (also the high-s twin); an add outside 10 minutes is time_off with now", async () => {
+  const { call, store, clock } = await twoEntries();
+  const add = makeAdd(parent, child.pub, "child", clock.t);
+  assert.deepEqual(await call(parent, "admit", { add: { ...add, s: makeAdd(stranger, child.pub, "child", clock.t).s } }), { status: 403, body: { error: "add_invalid" } });
+  assert.deepEqual(await call(parent, "admit", { add: { ...add, s: twin(add.s) } }), { status: 403, body: { error: "add_invalid" } });
+  assert.deepEqual(await call(parent, "admit", { add: { ...add, issued: add.issued + 1 } }), { status: 403, body: { error: "add_invalid" } });
+  assert.deepEqual(await call(parent, "admit", { add: makeAdd(parent, child.pub, "child", clock.t - 600_001) }), { status: 401, body: { error: "time_off", now: clock.t } });
+  assert.deepEqual(await call(parent, "admit", { add: makeAdd(parent, child.pub, "child", clock.t + 600_001) }), { status: 401, body: { error: "time_off", now: clock.t } });
+  assert.equal(store.keyhole(child.pub), undefined);
+  assert.equal((await call(parent, "admit", { add: makeAdd(parent, child.pub, "child", clock.t - 600_000) })).status, 200);
+});
+
+test("admit: a browser key already a child of the same entry is a no-op; a child of another entry moves; a parent of another entry joins with its devices", async () => {
+  const { call, store, events, clock } = await twoEntries();
+  const E = store.keyhole(parent.pub)!.entry;
+  await call(parent, "admit", { add: makeAdd(parent, child.pub, "child", clock.t) });
+  events.length = 0;
+  assert.deepEqual(await call(parent, "admit", { add: makeAdd(parent, child.pub, "child", clock.t + 1) }), { status: 200, body: { entry: E, role: "child" } });
+  assert.deepEqual(events, []);
+  // a child of another entry moves (removed, added; emptied as it was the last)
+  const other = fresh(), otherParent = fresh();
+  await call(otherParent, "start", { role: "parent" });
+  await call(other, "accept", { add: makeAdd(otherParent, other.pub, "child", clock.t) });
+  const E2 = store.keyhole(otherParent.pub)!.entry;
+  events.length = 0;
+  assert.deepEqual(await call(otherParent, "admit", { add: makeAdd(otherParent, child.pub, "child", clock.t + 2) }), { status: 200, body: { entry: E2, role: "child" } });
+  assert.deepEqual(store.keyhole(child.pub), { entry: E2, role: "child" });
+  assert.deepEqual(events, [{ type: "removed", entry: E, key: child.pub, role: "child" }, { type: "added", entry: E2, key: child.pub, role: "child" }]);
+  // a parent of another entry (with its device) admitted by this entry's parent: both become children of the signer's entry
+  events.length = 0;
+  assert.deepEqual(await call(parent, "admit", { add: makeAdd(parent, otherParent.pub, "child", clock.t + 3) }), { status: 200, body: { entry: E, role: "child" } });
+  assert.deepEqual(store.keyhole(otherParent.pub), { entry: E, role: "child" });
+  assert.deepEqual(store.keyhole(other.pub), { entry: E, role: "child" });
+  assert.deepEqual(events, [{ type: "joined", from: E2, into: E }]);
+});
+
+test("me: a request nonce is used once (key_replayed); a bad signature is key_invalid", async () => {
+  const { kh, clock } = setup();
+  await kh.handle(signedReq(parent, "POST", "/keys/start", { role: "parent" }, clock.t));
+  const rq = signedReq(parent, "POST", "/keys/me", {}, clock.t);
+  assert.equal((await kh.handle(rq)).status, 200);
+  const again = await kh.handle(rq);
+  assert.deepEqual([again.status, await again.json()], [401, { error: "key_replayed" }]);
+  const bad = signedReq(parent, "POST", "/keys/me", {}, clock.t, { signedPath: "/keys/other" });
+  assert.equal((await kh.handle(bad)).status, 401);
+});
+
+test("admit: the same request nonce twice is key_replayed", async () => {
+  const { kh, clock } = setup();
+  await kh.handle(signedReq(parent, "POST", "/keys/start", { role: "parent" }, clock.t));
+  const rq = signedReq(parent, "POST", "/keys/admit", { add: makeAdd(parent, child.pub, "child", clock.t) }, clock.t);
+  assert.equal((await kh.handle(rq)).status, 200);
+  const again = await kh.handle(rq);
+  assert.deepEqual([again.status, await again.json()], [401, { error: "key_replayed" }]);
+});
+
 test("others: a parent removes every other keyhole (removed for each); a child is not_parent", async () => {
   const { call, store, events, clock } = await twoEntries();
   const entry = store.keyhole(parent.pub)!.entry;
@@ -473,7 +568,7 @@ test("a store that fails is internal; the answer echoes nothing; nothing is logg
   assert.deepEqual(seen, []);
 });
 
-test("routes: only POST on the four routes; anything else is not_found without a signature check", async () => {
+test("routes: only POST on the six routes; anything else is not_found without a signature check", async () => {
   const { kh, clock } = setup();
   const r = await kh.handle(signedReq(parent, "GET", "/p/keys/start", {}, clock.t));
   assert.deepEqual([r.status, await r.json()], [404, { error: "not_found" }]);
