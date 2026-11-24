@@ -991,6 +991,37 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                 Check(await Got(waiting) == "not_paid" && await Refuses(port) && kept.Read() is null, "1.38 local form: after the taken the wait reports not_paid, the listener is closed, nothing is kept");
             }
 
+            // 1.43 accounts outside billing: the config lists SHA-256(provider:subject) in hex (one in capitals: compared in lowercase). Google "free-g" and Apple "iphone-free" are listed.
+            {
+                string H(string provider, string sub) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(provider + ":" + sub)));
+                var freeConfig = config with { FreeAccounts = [H("google", "free-g"), H("apple", "iphone-free").ToUpperInvariant()] };
+                DesktopLocal FreeLocal(MemoryPassStore kept) => new(freeConfig, kept, google) { Clock = () => now, Addresses = () => [IPAddress.Loopback], ReturnTimeout = TimeSpan.FromSeconds(10) };
+                var freePaid = new LocalPaid("", null, "free");
+
+                // 1: a kept listed sign-in is free with no reply; an unlisted one is paid by nothing.
+                foreach (var (sub, expect) in new[] { ("free-g", freePaid), ("subject-A", null) })
+                {
+                    signSub = sub;
+                    var kept = new MemoryPassStore();
+                    var local = FreeLocal(kept);
+                    await local.SignInLocalAsync("google", OpenBrowser);
+                    Check(local.PaidUntil() == expect && JsonNode.Parse(kept.Read()!.Pass)!["reply"] is null, "1.43 local form: a kept " + (expect is null ? "unlisted" : "listed") + " Google sign-in is " + (expect is null ? "paid by nothing (null)" : "free with no reply"));
+                }
+
+                // 2: a listed account whose sign-in token fails verification (another nonce) keeps nothing and pays nothing; a reply is never used for the list (1.43).
+                {
+                    signSub = "free-g";
+                    nonceOverride = "another-nonce";
+                    var kept = new MemoryPassStore();
+                    var local = FreeLocal(kept);
+                    string? code = null;
+                    try { await local.SignInLocalAsync("google", OpenBrowser); } catch (LoginBillingException e) { code = e.Code; }
+                    nonceOverride = null;
+                    Check(code is not null && kept.Read() is null && local.PaidUntil() is null, "1.43 local form: a listed account whose sign-in token fails (" + code + ") keeps nothing and pays nothing");
+                }
+                signSub = "subject-A";
+            }
+
             // Notes: a Google period that is not after now is refused at acceptance.
             {
                 var kept = new MemoryPassStore();
