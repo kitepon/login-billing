@@ -235,7 +235,7 @@ func within(_ seconds: Double, _ body: @escaping @Sendable () async throws -> Vo
         let phone = try await LF.phone()
         let answering = Task { try await phone.answer(qr: qr, confirm: { true }) }
         let (reply, channel) = try await server.firstReply()
-        #expect(reply.s == "none")
+        #expect(reply.s == "none" && reply.pt != nil && reply.at == nil) // 1.43: the none reply carries the fresh token too
         try await channel.send(LocalSeal.seal(JSONEncoder().encode(LocalTaken()), key: key, id: id, direction: "taken"))
         #expect(try await answering.value == .noPurchase)
     }

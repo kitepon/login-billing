@@ -17,9 +17,11 @@ public struct LocalRules: Sendable {
     public var googleClientId: String?
     /// How long a Play reply counts, from the phone's token (31 when none is given).
     public var playDays: Int
-    public init(apple: AppleRules, play: PlayRules? = nil, audiences: [String], googleClientId: String? = nil, playDays: Int = 31) {
+    /// 1.43: accounts that count as paid with no purchase: lowercase hex SHA-256 of provider + ":" + subject (hashes, never raw subjects); compared in lowercase.
+    public var freeAccounts: [String]
+    public init(apple: AppleRules, play: PlayRules? = nil, audiences: [String], googleClientId: String? = nil, playDays: Int = 31, freeAccounts: [String] = []) {
         precondition(playDays >= 1, "playDays must be at least 1") // 1.38: product configuration, never attacker input
-        self.apple = apple; self.play = play; self.audiences = audiences; self.googleClientId = googleClientId; self.playDays = playDays
+        self.apple = apple; self.play = play; self.audiences = audiences; self.googleClientId = googleClientId; self.playDays = playDays; self.freeAccounts = freeAccounts
     }
 }
 
@@ -213,12 +215,21 @@ public actor LocalForm {
         return LocalRequest(qr: qr, expiresAt: seams.now().addingTimeInterval(seams.lifetime), id: id, key: key, server: server, form: self)
     }
 
-    /// Checks a reply against its open request, once. nil: the phone holds no purchase.
+    /// Checks a reply against its open request, once. nil: the phone holds no purchase and the account is not a free one (1.43).
     /// shortcut: a request without a hello token (a device that is not Apple's) is not made by this part, so a reply's `at` is not read here; upgrade only if this part ever makes one.
     public func accept(_ reply: LocalReply) async throws -> LocalPaid? {
         guard let open = book.take(reply.id) else { throw LoginBillingError(code: "request_gone") }
-        if reply.s == "none" { return nil }
         let started = epoch
+        if reply.s == "none" {
+            // 1.43: a none reply carrying a token is checked as a paid reply's is; a listed account then counts as paid with no purchase. No token, or not listed: not paid.
+            guard let pt = reply.pt else { return nil }
+            let token = try await verify(pt, provider: open.provider, nonce: localNonce(prefix: "lbp2", id: reply.id))
+            guard token.sub == open.subject else { throw LoginBillingError(code: "other_account") }
+            guard isFree(open.provider, open.subject) else { return nil }
+            guard epoch == started else { throw LoginBillingError(code: "request_gone") }
+            try open.server.settle { try keep(open.provider, open.subject) }
+            return Self.free
+        }
         guard let pt = reply.pt else { throw LoginBillingError(code: "proof_invalid") }
         let token = try await verify(pt, provider: open.provider, nonce: localNonce(prefix: "lbp2", id: reply.id))
         guard token.sub == open.subject else { throw LoginBillingError(code: "other_account") }
@@ -239,9 +250,17 @@ public actor LocalForm {
     /// The kept reply checked again against now; nil when none is kept, no sign-in is kept (1.40), or its period has ended.
     public func paidUntil() -> LocalPaid? {
         // 1.40: a paid record never pays without its sign-in (1.31: a sign-out whose paid-record delete failed still leaves the device unpaid).
-        guard keptSignin() != nil else { return nil }
+        guard let own = keptSignin() else { return nil }
+        if isFree(own.provider, own.subject) { return Self.free } // 1.43: before any paid record is read
         guard let data = try? store.read(Self.paidAccount), let kept = try? JSONDecoder().decode(Kept.self, from: data) else { return nil }
         return try? evaluate(kept, now: seams.now())
+    }
+
+    private static let free = LocalPaid(productId: "", until: nil, store: "free")
+
+    private func isFree(_ provider: String, _ subject: String) -> Bool {
+        let hash = SHA256.hash(data: Data("\(provider):\(subject)".utf8)).map { String(format: "%02x", $0) }.joined()
+        return rules.freeAccounts.contains { $0.lowercased() == hash }
     }
 
     private func evaluate(_ k: Kept, now: Date) throws -> LocalPaid {
@@ -292,12 +311,10 @@ public actor LocalForm {
         let now = seams.now()
         let own = await seams.purchases().first { (try? verifyAppleTransaction($0.jws, rules: rules.apple, now: now)) != nil }
         var reply = LocalReply(id: q.id, s: "none")
-        if let own {
-            reply.s = "apple"; reply.jws = own.jws
-            // The token follows the hello: the same provider's fresh token with t, an Apple token without.
-            let nonce = localNonce(prefix: "lbp2", id: q.id)
-            if let provider { reply.pt = try await seams.identity(provider, nonce) } else { reply.at = try await seams.identity("apple", nonce) }
-        }
+        if let own { reply.s = "apple"; reply.jws = own.jws }
+        // The token follows the hello: the same provider's fresh token with t, an Apple token without. 1.43: also with no purchase, so a listed account can be proved.
+        let nonce = localNonce(prefix: "lbp2", id: q.id)
+        if let provider { reply.pt = try await seams.identity(provider, nonce) } else { reply.at = try await seams.identity("apple", nonce) }
         try await channel.send(LocalSeal.seal(JSONEncoder().encode(reply), key: q.key, id: q.id, direction: "reply"))
 
         let late = channel.deadline(seams.takenWait)
