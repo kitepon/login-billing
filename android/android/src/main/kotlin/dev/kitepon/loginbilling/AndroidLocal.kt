@@ -109,7 +109,7 @@ class AndroidLocal(
     private val appleTokens = config.appleWeb?.let { web ->
         appleWebTokens(web, openBrowser = { url -> CustomTabsIntent.Builder().build().launchUrl(activity.get() ?: throw LoginBillingException("signin_failed"), Uri.parse(url)) }, log = log)
     }
-    private val form = LocalForm(config, tokens, appleTokens, store ?: KeystorePassStore(context, storageName = storageName), jwks, keyholes = keyholes)
+    private val form = LocalForm(config, tokens, appleTokens, store ?: KeystorePassStore(context, storageName = storageName), jwks, keyholes = keyholes, log = log)
     private val permission = LocalNetworkPermission()
 
     /** A product duty, in the activity's onCreate (before it starts): lets the part ask for ACCESS_LOCAL_NETWORK where the platform requires it (API 37+, target 37+). */

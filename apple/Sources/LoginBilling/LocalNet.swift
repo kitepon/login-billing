@@ -106,7 +106,9 @@ final class LocalChannel: @unchecked Sendable {
     }
 }
 
-/// The wanting device's listener for one request: one port on each private address, at most 8 connections, one reply taken, closed after its lifetime.
+/// The wanting device's listener for one request: one listener on one port for every interface (0.22.1: macOS refuses a second address-bound NWListener on the same port, so
+/// the QR lost every address but the first). A connection is taken only when its local address is one of the request's private addresses; any other is closed at once, before
+/// anything is read. At most 8 connections, one reply taken, closed after its lifetime.
 final class LocalServer: @unchecked Sendable {
     static let maxConnections = 8
     private let id: String
@@ -117,6 +119,8 @@ final class LocalServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "dev.kitepon.loginbilling.local.server")
     private let lock = NSLock()
     private var listeners: [NWListener] = []
+    /// The request's private addresses (the QR's): the only local addresses a connection is taken on.
+    private var allowed: Set<String> = []
     private var channels: [ObjectIdentifier: LocalChannel] = [:]
     private var outcome: Result<(LocalReply, LocalChannel), LoginBillingError>?
     private var waiter: CheckedContinuation<(LocalReply, LocalChannel), Error>?
@@ -135,21 +139,13 @@ final class LocalServer: @unchecked Sendable {
 
     /// The port and the addresses that bound; the first failure of the first address is thrown, a later address that cannot bind is skipped.
     func start(addresses: [String], lifetime: TimeInterval) async throws -> (port: UInt16, bound: [String]) {
-        var port = NWEndpoint.Port.any
-        var chosen: UInt16 = 0
-        var bound: [String] = []
-        for address in addresses {
-            do {
-                let listener = try await listen(address, port: port)
-                guard let actual = listener.port else { listener.cancel(); continue }
-                port = actual; chosen = actual.rawValue
-                lock.withLock { listeners.append(listener) }
-                bound.append(address)
-            } catch {
-                if bound.isEmpty { finish(LoginBillingError(code: "unreachable_same_wifi"), notify: false); throw error }
-            }
-        }
-        guard !bound.isEmpty else { throw LoginBillingError(code: "unreachable_same_wifi") }
+        guard !addresses.isEmpty else { throw LoginBillingError(code: "unreachable_same_wifi") }
+        lock.withLock { allowed = Set(addresses.compactMap(Self.canonical)) }
+        let listener: NWListener
+        do { listener = try await listen() } catch { finish(LoginBillingError(code: "unreachable_same_wifi"), notify: false); throw error }
+        guard let chosen = listener.port?.rawValue else { listener.cancel(); throw LoginBillingError(code: "unreachable_same_wifi") }
+        lock.withLock { listeners.append(listener) }
+        let bound = addresses // one listener serves every address, so none is left out
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(lifetime * 1_000_000_000))
             self?.finish(LoginBillingError(code: "request_expired"))
@@ -157,10 +153,24 @@ final class LocalServer: @unchecked Sendable {
         return (chosen, bound)
     }
 
-    private func listen(_ address: String, port: NWEndpoint.Port) async throws -> NWListener {
-        let parameters = NWParameters.tcp
-        parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(address), port: port)
-        let listener = try NWListener(using: parameters)
+    /// An address as one spelling: IPv4 dotted, IPv6 compressed lower case, an IPv4-mapped IPv6 address as its IPv4 form, no zone.
+    static func canonical(_ text: String) -> String? {
+        let bare = String(text.split(separator: "%", maxSplits: 1).first ?? "")
+        if let v4 = IPv4Address(bare) { return v4.debugDescription }
+        if let v6 = IPv6Address(bare) { return v6.asIPv4?.debugDescription ?? v6.debugDescription.split(separator: "%").first.map(String.init) }
+        return nil
+    }
+
+    static func canonical(_ host: NWEndpoint.Host) -> String? {
+        switch host {
+        case .ipv4(let a): return a.debugDescription.split(separator: "%").first.map(String.init)
+        case .ipv6(let a): return a.asIPv4?.debugDescription ?? a.debugDescription.split(separator: "%").first.map(String.init)
+        default: return nil
+        }
+    }
+
+    private func listen() async throws -> NWListener {
+        let listener = try NWListener(using: .tcp, on: .any)
         listener.newConnectionHandler = { [weak self] connection in self?.take(connection) }
         return try await withCheckedThrowingContinuation { continuation in
             let once = Once()
@@ -176,7 +186,27 @@ final class LocalServer: @unchecked Sendable {
         }
     }
 
+    /// 0.22.1: the connection is started, and served only once ready on one of the request's own addresses; any other local address is closed at once.
     private func take(_ connection: NWConnection) {
+        connection.stateUpdateHandler = { [weak self, weak connection] state in
+            guard let self, let connection else { return }
+            switch state {
+            case .ready:
+                connection.stateUpdateHandler = nil
+                let local = connection.currentPath?.localEndpoint.flatMap { endpoint -> String? in
+                    if case .hostPort(let host, _) = endpoint { return Self.canonical(host) } else { return nil }
+                }
+                guard let local, self.lock.withLock({ self.allowed.contains(local) }) else { return connection.cancel() }
+                self.admit(connection)
+            case .failed, .cancelled: connection.stateUpdateHandler = nil; connection.cancel()
+            default: break
+            }
+        }
+        connection.start(queue: queue)
+        queue.asyncAfter(deadline: .now() + openWait) { if connection.state != .ready { connection.cancel() } } // never ready: dropped like a silent one
+    }
+
+    private func admit(_ connection: NWConnection) {
         let channel = LocalChannel(connection)
         let admitted = lock.withLock { () -> Bool in
             guard !closed, channels.count < Self.maxConnections else { return false }
@@ -184,7 +214,6 @@ final class LocalServer: @unchecked Sendable {
             return true
         }
         guard admitted else { return connection.cancel() }
-        connection.start(queue: queue)
         Task { await serve(channel) }
     }
 

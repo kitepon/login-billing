@@ -183,7 +183,9 @@ private class DeadlineInput(private val s: Socket, ms: Int) : InputStream() {
 }
 
 /**
- * The wanting device's side: a ServerSocket on each private address (at most 4) at one port, for one request. One reply is taken, the first
+ * The wanting device's side: one ServerSocket on one port for every interface (0.22.1, contract 1.50: per-address sockets on one port can be refused, and the QR lost
+ * the address silently); a connection is taken only when its local address is one of [addresses] (the QR's private addresses, at most 4), any other is closed at once before
+ * anything is read or written. For one request. One reply is taken, the first
  * whose frame opens under the key and that [serve]'s accept takes; a connection whose sealed "open" frame does not come within [openMs] (5 s)
  * or does not open is dropped and the wait goes on (so a device with no key cannot hold a slot; 1.38: one wall-clock deadline per connection, not per read), as is a
  * reply that does not parse or names another request; a "none" reply is taken (taken is sent, then it ends not_paid); at most 8 connections at once; closed after [lifetime] by [clock] (request_expired). No address: unreachable_same_wifi at once.
@@ -192,6 +194,8 @@ class LocalListener private constructor(
     val id: String,
     private val key: ByteArray,
     internal val sockets: List<ServerSocket>,
+    /** The QR's private addresses: the only local addresses a connection is taken on. */
+    val addresses: List<String>,
     private val clock: Clock,
     private val lifetime: Duration,
     private val openMs: Int,
@@ -199,7 +203,7 @@ class LocalListener private constructor(
     /** 1.44 F6: the lifetime counts from when listening starts ([serve]), after any sign-in sheet; before that it counts from the bind. */
     @Volatile var expiresAt: Instant = clock.instant().plus(lifetime)
         private set
-    val addresses: List<String> = sockets.map { addressText(it.inetAddress) }
+    private val allowed = addresses.toSet()
     val port: Int = sockets[0].localPort
     private val outcome = CompletableDeferred<Unit>()
     private val closed = AtomicBoolean()
@@ -214,21 +218,17 @@ class LocalListener private constructor(
         const val MAX_CONNECTIONS = 8
         const val MAX_ADDRESSES = 4
 
-        fun open(id: String, key: ByteArray, source: AddressSource = PrivateAddresses, clock: Clock = Clock.systemUTC(), lifetime: Duration = Duration.ofMinutes(10), pollMs: Int = 200, openMs: Int = 5_000): LocalListener {
-            val bound = mutableListOf<ServerSocket>()
-            var port = 0
-            for (a in source.addresses()) {
-                if (bound.size == MAX_ADDRESSES) break
-                val s = ServerSocket()
-                try {
-                    s.bind(InetSocketAddress(a, port))
-                    s.soTimeout = pollMs
-                    port = s.localPort
-                    bound += s
-                } catch (_: IOException) { s.close() } // an address that cannot bind is skipped; the QR lists the ones that did
-            }
-            if (bound.isEmpty()) throw LoginBillingException("unreachable_same_wifi")
-            return LocalListener(id, key, bound, clock, lifetime, openMs)
+        /** [log]: an address left out of the QR (more than four) is counted there, with no address value. */
+        fun open(id: String, key: ByteArray, source: AddressSource = PrivateAddresses, clock: Clock = Clock.systemUTC(), lifetime: Duration = Duration.ofMinutes(10), pollMs: Int = 200, openMs: Int = 5_000, log: (String) -> Unit = {}): LocalListener {
+            val all = source.addresses().map(::addressText).distinct()
+            if (all.isEmpty()) throw LoginBillingException("unreachable_same_wifi")
+            if (all.size > MAX_ADDRESSES) log("login-billing local: ${all.size - MAX_ADDRESSES} private addresses left out of the QR (at most $MAX_ADDRESSES)")
+            val s = ServerSocket()
+            try {
+                s.bind(InetSocketAddress(0)) // every interface; only the QR's addresses are served (see loop)
+                s.soTimeout = pollMs
+            } catch (_: IOException) { s.close(); throw LoginBillingException("unreachable_same_wifi") }
+            return LocalListener(id, key, listOf(s), all.take(MAX_ADDRESSES), clock, lifetime, openMs)
         }
     }
 
@@ -255,6 +255,7 @@ class LocalListener private constructor(
         while (!closed.get()) {
             if (!clock.instant().isBefore(expiresAt)) return fail(LoginBillingException("request_expired"))
             val s = try { server.accept() } catch (_: SocketTimeoutException) { continue } catch (_: IOException) { return }
+            if (addressText(s.localAddress) !in allowed) { try { s.close() } catch (_: IOException) {}; continue } // 1.50: not one of the QR's addresses: closed before anything
             if (active.incrementAndGet() > MAX_CONNECTIONS) { active.decrementAndGet(); s.close(); continue }
             connections += s
             try { pool.execute { handle(s, hello, accept) } } catch (_: RejectedExecutionException) { connections -= s; active.decrementAndGet(); s.close() }

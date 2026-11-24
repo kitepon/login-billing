@@ -575,7 +575,7 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
         var pub = new[] { "8.8.8.8", "100.64.0.1", "100.127.255.254", "169.254.1.1", "127.0.0.1", "0.0.0.0", "172.15.0.1", "172.32.0.1", "192.169.0.1", "11.0.0.1", "::1", "fe80::1", "2001:db8::1", "2606:4700::1", "::ffff:10.0.0.1", "fbff::1", "fe00::1" };
         var priv = new[] { "10.0.0.1", "10.255.255.255", "172.16.0.1", "172.31.255.255", "192.168.0.1", "192.168.255.255", "fc00::1", "fd12:3456:789a::5" };
         Check(LocalWire.Private(pub.Select(IPAddress.Parse)).Count == 0, "1.36 local form: no public, shared, link-local or loopback address is a private address");
-        Check(LocalWire.Private(priv.Select(IPAddress.Parse)).Count == 4 && LocalWire.Private(priv.Select(IPAddress.Parse)).All(x => x.AddressFamily == AddressFamily.InterNetwork), "1.36 local form: private addresses are taken, IPv4 first, at most 4");
+        Check(LocalWire.Private(priv.Select(IPAddress.Parse)).Count == priv.Length && LocalWire.Private(priv.Select(IPAddress.Parse)).Take(6).All(x => x.AddressFamily == AddressFamily.InterNetwork), "1.36 local form: private addresses are taken, IPv4 first (0.22.1: the request takes four and logs the rest as a count)");
         Check(priv.All(x => LocalWire.IsPrivate(IPAddress.Parse(x))), "1.36 local form: every private range is private");
         Check(LocalWire.PrivateAddresses().All(LocalWire.IsPrivate), "1.36 local form: this machine's addresses chosen for listening are all private");
         Check(((FilePassStore)LocalStore.ForApp("T")).FullPath.EndsWith(Path.Combine("T", "login-billing", "local")), "1.36 local form: the local record has its own file beside the pass");
@@ -769,6 +769,34 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             Check(e.Code == "other_account" && e.Message == "other_account" && (await phone).Back is null && local.PaidUntil() is null, "1.36 local form: another Google account is other_account; nothing kept, no taken");
         }
 
+        // 0.22.1 (contract 1.50): one listener serves every address of the request; a connection to another local address is closed before anything; more than four is logged as a count.
+        {
+            async Task<bool> HelloOver(IPAddress at, LocalRequest r)
+            {
+                var (qid, qkey, qport, _) = QrOf(r.Qr);
+                try
+                {
+                    using var tcp = new TcpClient(at.AddressFamily);
+                    await tcp.ConnectAsync(at, qport);
+                    var st = tcp.GetStream();
+                    st.ReadTimeout = 3000;
+                    await st.WriteAsync(LocalWire.Seal(qkey, qid, "open", "{\"v\":1}"));
+                    _ = await LocalWire.ReadFrameAsync(st, qkey, qid, "hello", new CancellationTokenSource(3000).Token);
+                    return true;
+                }
+                catch (Exception) { return false; }
+            }
+            using var both = await NewLocal(addresses: () => [IPAddress.Loopback, IPAddress.IPv6Loopback]).MakeRequestAsync("google", OpenBrowser);
+            var bothQr = JsonNode.Parse(Base64Url.DecodeFromChars(both.Qr.AsSpan(5)))!;
+            Check(bothQr["a"]!.AsArray().Count == 2 && await HelloOver(IPAddress.IPv6Loopback, both) && await HelloOver(IPAddress.Loopback, both), "0.22.1 local form: two addresses are both in the QR and both served by one listener");
+            using var one = await NewLocal(addresses: () => [IPAddress.IPv6Loopback]).MakeRequestAsync("google", OpenBrowser);
+            Check(await HelloOver(IPAddress.IPv6Loopback, one) && !await HelloOver(IPAddress.Loopback, one), "0.22.1 local form: a connection to a local address that is not the request's is closed before anything");
+            var lines = new List<string>();
+            var five = new DesktopLocal(config, new MemoryPassStore(), google) { Clock = () => now, Addresses = () => [.. Enumerable.Range(1, 5).Select(i => IPAddress.Parse("127.0.0." + i))], ReturnTimeout = TimeSpan.FromSeconds(10), Log = lines.Add };
+            using var fiveReq = await five.MakeRequestAsync("google", OpenBrowser);
+            Check(JsonNode.Parse(Base64Url.DecodeFromChars(fiveReq.Qr.AsSpan(5)))!["a"]!.AsArray().Count == 4 && lines.SequenceEqual(["login-billing local: 1 private addresses left out of the QR (at most 4)"]), "0.22.1 local form: more than four addresses: four in the QR and the rest logged as a count, no address");
+        }
+
         // 1.47 section 10, 1.48 K1 and K2: the hello carries k and r when the part has keyholes, and h covers them; a parent phone's add in the reply is checked and exposed as request.Add, behind a pt made with the add's nonce, and ignored when it is not for this key and role or does not verify.
         {
             const string khApp = "dev.example.app";
@@ -869,10 +897,6 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             // 1.49: the hello asks for child; parent only with handOver (the person's choice), and h covers it
             var handed = await KhRun(kh, false, null, handOver: true);
             Check(handed.Hello["r"]?.GetValue<string>() == "parent" && handed.Hash == Keyholes.HelloHash(handed.Hello["t"]!.GetValue<string>(), myPub, "parent"), "1.49 local form: a hand-over request's hello asks for parent (h covers it)");
-            var gdir = AppContext.BaseDirectory;
-            while (!File.Exists(Path.Combine(gdir, "vectors", "guidance.json"))) gdir = Path.GetDirectoryName(gdir) ?? throw new FileNotFoundException("vectors/guidance.json");
-            var gv = JsonNode.Parse(File.ReadAllText(Path.Combine(gdir, "vectors", "guidance.json")))!;
-            Check(LocalGuidance.QrJa == gv["qr"]!["ja"]!.GetValue<string>() && LocalGuidance.QrEn == gv["qr"]!["en"]!.GetValue<string>() && LocalGuidance.StartJa == gv["start"]!["ja"]!.GetValue<string>() && LocalGuidance.StartEn == gv["start"]!["en"]!.GetValue<string>(), "1.49 the guidance texts are vectors/guidance.json word for word");
 
             // 1.48 (11.2): the library binds the key to each sign-in it makes. A request after a sign-in of another account carries the new account's key, and the leave ran once, with the old key still the signer.
             {

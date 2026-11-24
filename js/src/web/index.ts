@@ -9,12 +9,6 @@ export function qrSvg(payload: string, cellSize = 6): string {
   qr.make();
   return qr.createSvgTag({ cellSize, margin: cellSize * 4, scalable: true });
 }
-/** 1.49 (11.12): the guidance after sign-in, word for word (vectors/guidance.json). A product shows `qr` beside its QR and `start` as the one choice of the first device. */
-export const LOCAL_GUIDANCE = {
-  qr: { ja: "親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。", en: "Scan this QR code with the camera of your parent device (we recommend the smartphone you use for purchases)." },
-  start: { ja: "この端末を親にする（はじめて使う）", en: "Make this device the parent (first use)" },
-} as const;
-
 export const WIRE_VERSION = "v1";
 export const RENEWED_PASS_HEADER = "Login-Billing-Pass";
 

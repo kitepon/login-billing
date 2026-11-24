@@ -27,14 +27,6 @@ public struct LocalRules: Sendable {
     }
 }
 
-/// 1.49 (11.12): the guidance after sign-in, word for word (vectors/guidance.json). Show `qrJa` / `qrEn` beside the QR and `startJa` / `startEn` as the first device's one choice.
-public enum LocalGuidance {
-    public static let qrJa = "親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。"
-    public static let qrEn = "Scan this QR code with the camera of your parent device (we recommend the smartphone you use for purchases)."
-    public static let startJa = "この端末を親にする（はじめて使う）"
-    public static let startEn = "Make this device the parent (first use)"
-}
-
 /// 1.47: the device's keyholes for the local form. With it, a wanting device sends its own key in the hello, and a phone of the same account signs the add statement after the confirm.
 /// 1.49: no role here: the hello asks for child, or parent with makeRequest(handOver: true); the server takes an add only from the entry's one parent.
 public struct LocalKeyholes: Sendable {
@@ -171,15 +163,17 @@ public actor LocalForm {
     private let store: PassStore
     private let seams: LocalSeams
     private let keyholes: LocalKeyholes?
+    /// The app's own log: one line when a private address is left out of the QR (more than four), with no address value (0.22.1, contract 1.50).
+    private let log: (@Sendable (String) -> Void)?
     private let book = RequestBook()
     /// Counts the sign-outs and account changes: an accept that started under an earlier count writes nothing (1.38, L3).
     private var epoch = 0
 
-    init(rules: LocalRules, store: PassStore, seams: LocalSeams, keyholes: LocalKeyholes? = nil) { self.rules = rules; self.store = store; self.seams = seams; self.keyholes = keyholes }
+    init(rules: LocalRules, store: PassStore, seams: LocalSeams, keyholes: LocalKeyholes? = nil, log: (@Sendable (String) -> Void)? = nil) { self.rules = rules; self.store = store; self.seams = seams; self.keyholes = keyholes; self.log = log }
 
     /// anchor: where the sign-in sheets show. The Keychain service is its own, apart from the hosted form's. keyholes (1.47): nil keeps the form as it was.
-    public init(rules: LocalRules, anchor: @escaping @MainActor () -> ASPresentationAnchor, store: PassStore = KeychainPassStore(service: "dev.kitepon.loginbilling.local"), keyholes: LocalKeyholes? = nil) {
-        self.init(rules: rules, store: store, seams: .live(rules: rules, anchor: anchor), keyholes: keyholes)
+    public init(rules: LocalRules, anchor: @escaping @MainActor () -> ASPresentationAnchor, store: PassStore = KeychainPassStore(service: "dev.kitepon.loginbilling.local"), keyholes: LocalKeyholes? = nil, log: (@Sendable (String) -> Void)? = nil) {
+        self.init(rules: rules, store: store, seams: .live(rules: rules, anchor: anchor), keyholes: keyholes, log: log)
     }
 
     // MARK: sign in
@@ -244,8 +238,10 @@ public actor LocalForm {
     /// A new request: signs in (the sheet), listens on this device's private addresses, and returns the QR to show. No private address: unreachable_same_wifi at once.
     public func makeRequest(provider: String, handOver: Bool = false) async throws -> LocalRequest {
         guard provider == "apple" || provider == "google" else { throw LoginBillingError(code: "bad_request") }
-        let addresses = seams.addresses()
-        guard !addresses.isEmpty else { throw LoginBillingError(code: "unreachable_same_wifi") }
+        let all = seams.addresses()
+        guard !all.isEmpty else { throw LoginBillingError(code: "unreachable_same_wifi") }
+        if all.count > 4 { log?("login-billing local: \(all.count - 4) private addresses left out of the QR (at most 4)") } // 1.50: never silently; a count, no address value
+        let addresses = Array(all.prefix(4))
         let (idBytes, key) = seams.ids()
         let id = Binding.b64u(idBytes)
         // 1.37: this request's token is made and checked, nothing is kept: the kept sign-in changes at accept.

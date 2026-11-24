@@ -88,14 +88,6 @@ class LocalSignIn(val provider: String, val account: String) {
 /** Paid until [until] (null for a one-time purchase), in [store] ("apple" or "google"; "free" for an account of [LocalConfig.freeAccounts], with no product). */
 class LocalPaid(val productId: String, val until: Instant?, val store: String)
 
-/** 1.49 (11.12): the guidance after sign-in, word for word (vectors/guidance.json); a product shows [QR_JA] / [QR_EN] beside its QR and [START_JA] / [START_EN] as the first device's one choice. */
-object LocalGuidance {
-    const val QR_JA = "親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。"
-    const val QR_EN = "Scan this QR code with the camera of your parent device (we recommend the smartphone you use for purchases)."
-    const val START_JA = "この端末を親にする（はじめて使う）"
-    const val START_EN = "Make this device the parent (first use)"
-}
-
 /**
  * Contract 1.47 (docs/keyholes.md) in the local form: this device's keyholes setting. [appId] is the product's app id, [keys] the part's own store of the device key.
  * 1.49: no role here: the hello asks for child, or parent with makeRequest(handOver = true); the server knows the one parent of an entry. 1.48: the local form itself binds the key to each sign-in it makes (switchTo: another account's key leaves
@@ -131,6 +123,8 @@ class LocalForm(
     private val openMs: Int = 5_000,
     private val connector: LocalConnector = LocalConnector(),
     private val keyholes: LocalKeyholes? = null,
+    /** The app's own log: one line when a private address is left out of the QR (more than four), with no address value. */
+    private val log: (String) -> Unit = {},
 ) {
     /**
      * [provider] and [sub]: the provider and subject of this request's own token (1.46: every request has one); the phone's pt must be the same account.
@@ -210,7 +204,7 @@ class LocalForm(
         if (provider == "apple" && (appleTokens == null || config.appleWeb == null)) throw LoginBillingException("provider_unsupported")
         val id = Binding.b64u(randomBytes(16))
         val key = randomBytes(16)
-        val listener = LocalListener.open(id, key, addresses, clock, lifetime, pollMs, openMs) // bound before any sheet: no private address fails before it
+        val listener = LocalListener.open(id, key, addresses, clock, lifetime, pollMs, openMs, log) // bound before any sheet: no private address fails before it
         val seen = synchronized(lock) { epoch } // 1.44 F6: a sign-out or another account's sign-in while the sheet is open ends this request
         try {
             val token = ownToken(provider, localNonce("lbl2", id))

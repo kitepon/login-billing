@@ -19,14 +19,6 @@ public sealed record LocalConfig(IReadOnlyList<string> Audiences, LocalAppleRule
 /// <summary>The keyholes of the QR exchange (contract 1.47): the product's app id (as its server is configured with it) and this device's role, "parent" (signed in with its own store's provider) or "child". The device key is the one <see cref="Keyholes"/> keeps under the same storage name.</summary>
 public sealed record LocalKeyholes(string AppId);
 
-/// <summary>1.49 (11.12): the guidance after sign-in, word for word (vectors/guidance.json). Show <see cref="QrJa"/> / <see cref="QrEn"/> beside the QR and <see cref="StartJa"/> / <see cref="StartEn"/> as the first device's one choice.</summary>
-public static class LocalGuidance
-{
-    public const string QrJa = "親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。";
-    public const string QrEn = "Scan this QR code with the camera of your parent device (we recommend the smartphone you use for purchases).";
-    public const string StartJa = "この端末を親にする（はじめて使う）";
-    public const string StartEn = "Make this device the parent (first use)";
-}
 /// <summary>Paid until <paramref name="Until"/> (null for a one-time purchase), in <paramref name="Store"/> ("apple" or "google"; "free" with an empty product id for a listed account, 1.43).</summary>
 public sealed record LocalPaid(string ProductId, DateTimeOffset? Until, string Store);
 

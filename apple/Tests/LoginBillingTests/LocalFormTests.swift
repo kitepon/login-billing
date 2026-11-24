@@ -45,11 +45,11 @@ enum LF {
     /// One device. The provider's token carries `sub` (a box, so a test can change account between two sheets).
     static func device(sub: Locked<String> = Locked("acct-1"), store: PassStore = InMemoryPassStore(), purchases: [OwnPurchase] = [], addresses: [String] = ["127.0.0.1"],
                        clock: Locked<Date> = Locked(now), lifetime: TimeInterval = 600, openWait: TimeInterval = 5, freeAccounts: [String] = [],
-                       keyholes: LocalKeyholes? = nil, jwks: @escaping @Sendable (String) async throws -> Data = { _ in idp.jwks }, sheet: @escaping @Sendable (String) -> Void = { _ in }) -> LocalForm {
+                       keyholes: LocalKeyholes? = nil, log: (@Sendable (String) -> Void)? = nil, jwks: @escaping @Sendable (String) async throws -> Data = { _ in idp.jwks }, sheet: @escaping @Sendable (String) -> Void = { _ in }) -> LocalForm {
         let rules = LocalRules(apple: LocalVectors.appleRules(sandbox: false), play: LocalVectors.playRules(), audiences: ["ios-client.apps.googleusercontent.com", "dev.example.app"], freeAccounts: freeAccounts)
         let seams = LocalSeams(jwks: jwks, identity: { provider, nonce in sheet(provider); return idp.token(provider, sub: sub.value, nonce: nonce, now: clock.value) },
                                now: { clock.value }, addresses: { addresses }, allow: { allow($0) }, purchases: { purchases }, lifetime: lifetime, connectTimeout: 2, openWait: openWait, helloWait: 5, takenWait: 5)
-        return LocalForm(rules: rules, store: store, seams: seams, keyholes: keyholes)
+        return LocalForm(rules: rules, store: store, seams: seams, keyholes: keyholes, log: log)
     }
 
     /// A phone that is already signed in (1.44 F7: answer opens no sheet of its own).
@@ -396,5 +396,37 @@ enum LF {
     @Test func nothingSensitiveInAReplyDescription() {
         let r = LocalReply(id: "id", s: "apple", jws: "SECRET-PROOF", pt: "SECRET-TOKEN")
         #expect(!"\(r) \(String(reflecting: r))".contains("SECRET"))
+    }
+}
+
+/// 0.22.1: one listener serves every address of the request (macOS refused a second address-bound listener on the same port, and the QR lost the address silently).
+@Suite struct LocalTwoAddressesTests {
+    static func helloOver(_ address: String, _ request: LocalRequest) async throws -> Bool {
+        let q = try LocalQR.parse(request.qr, allow: { _ in true })
+        let c = try await LocalChannel.connect(address, port: q.port, timeout: 2)
+        defer { c.cancel() }
+        try await c.send(LocalSeal.seal(Data(#"{"v":1}"#.utf8), key: q.key, id: q.id, direction: "open"))
+        return (try? LocalSeal.open(body: try await c.readFrame(), key: q.key, id: q.id, direction: "hello")) != nil
+    }
+
+    @Test func bothAddressesAreInTheQrAndEachIsServed() async throws {
+        let request = try await LF.device(addresses: ["127.0.0.1", "::1"]).makeRequest(provider: "google")
+        #expect(try LocalQR.parse(request.qr, allow: { _ in true }).addresses == ["127.0.0.1", "::1"])
+        #expect(try await Self.helloOver("::1", request))
+        #expect(try await Self.helloOver("127.0.0.1", request))
+    }
+
+    @Test func moreThanFourAddressesGiveFourInTheQrAndACountInTheLog() async throws {
+        let lines = Locked<[String]>([])
+        let request = try await LF.device(addresses: ["127.0.0.1", "::1", "10.0.0.1", "10.0.0.2", "10.0.0.3"], log: { line in lines.value.append(line) }).makeRequest(provider: "google")
+        #expect(try LocalQR.parse(request.qr, allow: { _ in true }).addresses.count == 4)
+        #expect(lines.value == ["login-billing local: 1 private addresses left out of the QR (at most 4)"])
+    }
+
+    @Test func aConnectionToAnAddressThatIsNotTheRequestsIsClosedBeforeAnything() async throws {
+        let request = try await LF.device(addresses: ["::1"]).makeRequest(provider: "google")
+        #expect(try LocalQR.parse(request.qr, allow: { _ in true }).addresses == ["::1"])
+        #expect(try await Self.helloOver("::1", request))
+        #expect(!(try await Self.helloOver("127.0.0.1", request)))
     }
 }

@@ -16,6 +16,10 @@ public sealed class LocalRequest : IDisposable
     private readonly byte[] key;
     private readonly string token;
     private readonly List<TcpListener> listeners = [];
+    private readonly HashSet<IPAddress> allowed = [];
+
+    // One spelling per address: an IPv4-mapped IPv6 address as IPv4, no IPv6 scope.
+    private static IPAddress Plain(IPAddress a) => a.IsIPv4MappedToIPv6 ? a.MapToIPv4() : a.AddressFamily == AddressFamily.InterNetworkV6 ? new IPAddress(a.GetAddressBytes()) : a;
     private readonly CancellationTokenSource life = new();
     private readonly CancellationToken stop; // taken once: the source is disposed with the request
     private readonly TimeSpan lifetime, openTimeout;
@@ -60,24 +64,20 @@ public sealed class LocalRequest : IDisposable
         this.id = id; this.key = key; Provider = provider; this.token = token; this.lifetime = lifetime; this.openTimeout = openTimeout; this.take = take; this.release = release; this.accept = accept;
         OwnSub = ownSub;
         ExpiresAt = expiresAt;
-        // One port for every address: the first address that binds picks it. An address that cannot bind is left out of the QR.
-        var bound = new List<IPAddress>();
-        var port = 0;
-        foreach (var a in addresses)
+        // 0.22.1 (contract 1.50): one listener on one port for every interface (per-address listeners on one port can be refused, and the QR lost the address silently).
+        // A connection is taken only when its local address is one of these private addresses (see Listen); any other is closed before anything is read or written.
+        if (addresses.Count == 0) throw new LoginBillingException("unreachable_same_wifi");
+        foreach (var a in addresses) allowed.Add(Plain(a));
+        var l = new TcpListener(IPAddress.IPv6Any, 0);
+        try
         {
-            var l = new TcpListener(a, port);
-            try
-            {
-                if (OperatingSystem.IsWindows()) l.ExclusiveAddressUse = true; // no other local process can take this port over
-                l.Start(MaxConnections);
-            }
-            catch (SocketException) { continue; }
-            port = ((IPEndPoint)l.LocalEndpoint).Port;
-            listeners.Add(l);
-            bound.Add(a);
+            l.Server.DualMode = true;
+            if (OperatingSystem.IsWindows()) l.ExclusiveAddressUse = true; // no other local process can take this port over
+            l.Start(MaxConnections);
         }
-        if (listeners.Count == 0) throw new LoginBillingException("unreachable_same_wifi");
-        Qr = LocalWire.MakeQr(id, key, bound, port, hash);
+        catch (SocketException) { l.Dispose(); throw new LoginBillingException("unreachable_same_wifi"); }
+        listeners.Add(l);
+        Qr = LocalWire.MakeQr(id, key, addresses, ((IPEndPoint)l.LocalEndpoint).Port, hash);
     }
 
     /// <summary>Starts taking connections and the 10-minute clock; called once, after the request is registered.</summary>
@@ -135,6 +135,7 @@ public sealed class LocalRequest : IDisposable
                 try { await Task.Delay(50, stop).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
                 continue;
             }
+            if (c.Client.LocalEndPoint is not IPEndPoint local || !allowed.Contains(Plain(local.Address))) { c.Dispose(); continue; } // 1.50: not one of the QR's addresses: closed before anything
             if (Interlocked.Increment(ref active) > MaxConnections) { Interlocked.Decrement(ref active); c.Dispose(); continue; }
             _ = Serve(c);
         }
