@@ -11,8 +11,10 @@ namespace Kitepon.LoginBilling;
 public sealed record LocalAppleRules(IReadOnlyList<string> BundleIds, IReadOnlyList<string> Products, bool Sandbox = false);
 /// <summary>Play's rules for a reply's signed purchase: the app's package, the products, and its Base64 public key from Play Console.</summary>
 public sealed record LocalPlayRules(string PackageName, IReadOnlyList<string> Products, string PublicKey);
-/// <summary>What the product names: its Google client ids (the web client id given to <see cref="LocalForm"/> must be one), the store rules it uses, the days a Play proof counts from its token (31), and the accounts outside billing (1.43): each the lowercase hex SHA-256 of "provider:subject" (hashes, never raw subjects); a signed-in account listed counts as paid with no purchase (store "free").</summary>
-public sealed record LocalConfig(IReadOnlyList<string> Audiences, LocalAppleRules? Apple = null, LocalPlayRules? Play = null, int GoogleDays = 31, IReadOnlyList<string>? FreeAccounts = null);
+/// <summary>Apple's web sign-in for a device that is not Apple's (1.46): the product's Services ID (it must be in the config's audiences) and the https Return URL registered on it, where the library's static return page runs.</summary>
+public sealed record LocalAppleWeb(string ServicesId, string ReturnUrl);
+/// <summary>What the product names: its Google client ids (the web client id given to <see cref="LocalForm"/> must be one), the store rules it uses, the days a Play proof counts from its token (31), and the accounts outside billing (1.43): each the lowercase hex SHA-256 of "provider:subject" (hashes, never raw subjects); a signed-in account listed counts as paid with no purchase (store "free"); and the Apple web sign-in (1.46) that lets "apple" be chosen here.</summary>
+public sealed record LocalConfig(IReadOnlyList<string> Audiences, LocalAppleRules? Apple = null, LocalPlayRules? Play = null, int GoogleDays = 31, IReadOnlyList<string>? FreeAccounts = null, LocalAppleWeb? AppleWeb = null);
 /// <summary>Paid until <paramref name="Until"/> (null for a one-time purchase), in <paramref name="Store"/> ("apple" or "google"; "free" with an empty product id for a listed account, 1.43).</summary>
 public sealed record LocalPaid(string ProductId, DateTimeOffset? Until, string Store);
 /// <summary>A paid purchase this phone holds; the token and signature stay in the library.</summary>
@@ -44,7 +46,7 @@ public sealed class LocalRequest : IDisposable
 
 /// <summary>
 /// The local form for a .NET Android app: this device as the wanting device (sign in, show a QR, take the phone's reply) and as the authenticating
-/// phone (answer a QR), with its own Play purchases. Answers arrive on the main thread. Apple sign-in is not offered here; an iPhone may answer a request.
+/// phone (answer a QR), with its own Play purchases. Answers arrive on the main thread. Apple sign-in needs <see cref="LocalConfig.AppleWeb"/> (1.46); this phone answers with Google only.
 /// </summary>
 /// <param name="serverClientId">The Google web client id the tokens are made for; it must be in <paramref name="config"/>'s audiences.</param>
 /// <param name="storageName">The folder and key alias of what the device keeps ([a-z0-9_]{1,40}); null for the default.</param>
@@ -55,11 +57,11 @@ public sealed class LocalForm(Context context, string serverClientId, LocalConfi
     /// <summary>A product duty: call in the activity's OnCreate (before it starts), so the library can ask for local network access where Android requires it.</summary>
     public void RegisterLocalNetwork(Activity activity) => lf.RegisterLocalNetwork(activity);
 
-    /// <summary>Google sign-in by Credential Manager; keeps provider and subject. "apple" is refused (provider_unsupported).</summary>
+    /// <summary>Google sign-in by Credential Manager, or Apple's web sign-in in a Custom Tab when <see cref="LocalConfig.AppleWeb"/> is given (else "apple" is provider_unsupported); keeps provider and subject.</summary>
     public Task SignInLocalAsync(Activity activity, string provider = "google") => LoginBilling.Call(cb => lf.SignInLocal(activity, provider, cb));
 
     /// <summary>
-    /// Listens on this device's private addresses and returns the request to show. "google" signs in itself (a fresh token made for this request, also with
+    /// Listens on this device's private addresses and returns the request to show. "google" (or "apple", 1.46) signs in itself (a fresh token made for this request, also with
     /// nothing kept: never signin_required) and a subject other than the kept one replaces it when the reply is accepted (1.38). No private address: unreachable_same_wifi.
     /// </summary>
     public async Task<LocalRequest> MakeRequestAsync(Activity activity, string provider = "google") =>

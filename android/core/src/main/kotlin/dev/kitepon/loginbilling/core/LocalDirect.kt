@@ -337,8 +337,8 @@ class LocalSession internal constructor(private val socket: Socket, private val 
     override fun close() { try { socket.close() } catch (_: IOException) {} }
 }
 
-/** What the phone's own store and sign-in made for one request: s "apple" | "google" | "none", with the proof fields and the token (pt when the hello had t, at when it had none). */
-class PhoneReply(val s: String, val jws: String? = null, val data: String? = null, val sig: String? = null, val pt: String? = null, val at: String? = null)
+/** What the phone's own store and sign-in made for one request: s "apple" | "google" | "none", with the proof fields and the token (pt: the phone's fresh token for this request). */
+class PhoneReply(val s: String, val jws: String? = null, val data: String? = null, val sig: String? = null, val pt: String? = null)
 
 enum class LocalAnswered { Taken, NoPurchase, Declined }
 
@@ -359,22 +359,21 @@ class LocalPhone(
         session.use {
             val hello = try { localJsonOf(session.hello) } catch (_: Exception) { throw LoginBillingException("request_invalid") }
             val t = hello.str("t")
-            if ((qr.hash == null) != (t == null)) throw LoginBillingException("request_invalid")
-            if (t != null) {
-                if (Binding.b64u(java.security.MessageDigest.getInstance("SHA-256").digest(t.toByteArray(Charsets.UTF_8))) != qr.hash) throw LoginBillingException("request_invalid")
-                val claims = withContext(Dispatchers.IO) {
-                    try { verifyIdentityToken(t, "google", jwks.keys("google"), audiences, localNonce("lbl2", qr.id), clock.instant()) }
-                    catch (e: LoginBillingException) { if (e.code == "request_invalid" && issuerOf(t) in appleIssuers) throw LoginBillingException("other_account") else throw e }
-                }
-                if (ownSubject == null) throw LoginBillingException("signin_required")
-                if (claims.sub != ownSubject) throw LoginBillingException("other_account")
+            // 1.46: every request carries its wanting device's own token: a hello without t, or a QR without its hash, is no request.
+            if (t == null || qr.hash == null) throw LoginBillingException("request_invalid")
+            if (Binding.b64u(java.security.MessageDigest.getInstance("SHA-256").digest(t.toByteArray(Charsets.UTF_8))) != qr.hash) throw LoginBillingException("request_invalid")
+            val claims = withContext(Dispatchers.IO) {
+                try { verifyIdentityToken(t, "google", jwks.keys("google"), audiences, localNonce("lbl2", qr.id), clock.instant()) }
+                catch (e: LoginBillingException) { if (e.code == "request_invalid" && issuerOf(t) in appleIssuers) throw LoginBillingException("other_account") else throw e }
             }
+            if (ownSubject == null) throw LoginBillingException("signin_required")
+            if (claims.sub != ownSubject) throw LoginBillingException("other_account")
             if (!confirm()) return LocalAnswered.Declined
-            val r = reply(localNonce("lbp2", qr.id), t != null)
+            val r = reply(localNonce("lbp2", qr.id), true)
             val json = buildJsonObject {
                 put("v", 1); put("id", qr.id); put("s", r.s)
                 r.jws?.let { put("jws", it) }; r.data?.let { put("data", it) }; r.sig?.let { put("sig", it) }
-                r.pt?.let { put("pt", it) }; r.at?.let { put("at", it) }
+                r.pt?.let { put("pt", it) }
             }
             withContext(Dispatchers.IO) { session.send(json.toString()); session.readTaken() } // 1.38: taken for "none" too
             return if (r.s == "none") LocalAnswered.NoPurchase else LocalAnswered.Taken

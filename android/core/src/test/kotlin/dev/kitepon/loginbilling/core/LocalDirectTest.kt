@@ -84,8 +84,8 @@ class LocalDirectTest {
         freeAccounts = free,
     )
 
-    private fun form(clock: Clock = TestClock(now0), addresses: AddressSource = loopback, store: PassStore = MemoryPassStore(), subject: String = "subject-A", days: Long = 31, openMs: Int = 5_000, free: List<String> = emptyList()) =
-        LocalForm(config(days, free), GoogleTokenSource { nonce -> google(subject, nonce, clock.instant()) }, store, jwks, addresses, clock, pollMs = 20, openMs = openMs)
+    private fun form(clock: Clock = TestClock(now0), addresses: AddressSource = loopback, store: PassStore = MemoryPassStore(), subject: String = "subject-A", days: Long = 31, openMs: Int = 5_000, free: List<String> = emptyList(), appleSubject: String = "apple-subject") =
+        LocalForm(config(days, free), GoogleTokenSource { nonce -> google(subject, nonce, clock.instant()) }, AppleTokenSource { nonce -> apple(appleSubject, nonce, clock.instant()) }, store, jwks, addresses, clock, pollMs = 20, openMs = openMs)
 
     private fun phone(clock: Clock = TestClock(now0)) = LocalPhone(listOf(aud, "dev.example.app"), jwks, clock, LocalConnector(connectTimeoutMs = 2_000, readTimeoutMs = 5_000))
 
@@ -118,22 +118,107 @@ class LocalDirectTest {
         assertTrue(store.get()!!.contains("\"sig\"")) // the reply is kept, so the next opening checks it again
     }
 
-    @Test fun goodPathAppleFromAnIphoneToANonAppleDevice() = blocking {
-        val f = form()
+    // 1.46: a device that is not Apple's signs in with Apple itself; the hello carries its token, the QR its hash, and the reply's pt must be the same account.
+    @Test fun goodPathAppleOnADeviceThatIsNotApples() = blocking {
+        val store = MemoryPassStore()
+        val f = form(store = store)
         val req = f.makeRequest("apple")
         val qr = readQr(req)
-        assertNull(qr.hash)
+        assertNotNull(qr.hash)
         val paid = async { req.awaitPaid() }
-        val answered = phone().answer(qr, null, { true }) { nonce, hadToken ->
-            assertFalse(hadToken)
-            PhoneReply("apple", jws = appleJws, at = apple("apple-subject", nonce))
+        Socket("127.0.0.1", qr.port).use { sock ->
+            sock.soTimeout = 5_000
+            sock.getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "open", "{\"v\":1}")); flush() }
+            val hello = Json.parseToJsonElement(LocalFrames.read(sock.getInputStream(), qr.key, qr.id, "hello")).jsonObject
+            val t = hello["t"]!!.jsonPrimitive.content
+            assertEquals(qr.hash, Binding.b64u(java.security.MessageDigest.getInstance("SHA-256").digest(t.toByteArray())))
+            assertTrue(t.contains(".")) // a token, checked below as Apple's, for this request
+            sock.sendReply(qr, reply(qr.id, "apple", "jws" to appleJws, "pt" to apple("apple-subject", localNonce("lbp2", qr.id))))
+            assertTrue(LocalFrames.read(sock.getInputStream(), qr.key, qr.id, "taken").contains("true"))
         }
-        assertEquals(LocalAnswered.Taken, answered)
         val p = paid.await()
         assertEquals("monthly", p.productId)
         assertEquals("apple", p.store)
         assertEquals(1797552000000, p.until!!.toEpochMilli())
         assertEquals("monthly", f.paidUntil()!!.productId)
+        assertTrue(store.get()!!.contains("\"p\":\"apple\"") && store.get()!!.contains("apple-subject"))
+    }
+
+    // 1.46: the hello of an Apple request carries t (the device's own Apple token for nonce lbl2) and the QR its hash.
+    @Test fun anAppleRequestsHelloCarriesTheDevicesOwnTokenAndTheQrItsHash() = blocking {
+        val f = form()
+        val req = f.makeRequest("apple")
+        val qr = readQr(req)
+        try {
+            Socket("127.0.0.1", qr.port).use { sock ->
+                sock.soTimeout = 5_000
+                sock.getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "open", "{\"v\":1}")); flush() }
+                val t = Json.parseToJsonElement(LocalFrames.read(sock.getInputStream(), qr.key, qr.id, "hello")).jsonObject["t"]!!.jsonPrimitive.content
+                val claims = verifyIdentityToken(t, "apple", jwks.keys("apple"), listOf("dev.example.app"), localNonce("lbl2", qr.id), now0)
+                assertEquals("apple-subject", claims.sub)
+                assertEquals(qr.hash, Binding.b64u(java.security.MessageDigest.getInstance("SHA-256").digest(t.toByteArray())))
+            }
+        } finally { req.close() }
+    }
+
+    // 1.46: an Android phone stays Google-only: an Apple token in the hello ends other_account.
+    @Test fun aPhoneThatIsGoogleOnlyRefusesAnAppleRequestAsAnotherAccount() = blocking {
+        val f = form()
+        val req = f.makeRequest("apple")
+        val qr = readQr(req)
+        try { assertEquals("other_account", failure { phone().answer(qr, "subject-A", { true }) { n, _ -> playReply(n) } }.code) } finally { req.close() }
+    }
+
+    // 1.46: without an Apple token source the Apple choices are provider_unsupported, as before.
+    @Test fun appleWithoutATokenSourceIsProviderUnsupported() = blocking {
+        val f = LocalForm(config(), GoogleTokenSource { n -> google("subject-A", n) }, null, MemoryPassStore(), jwks, loopback, TestClock(now0), pollMs = 20)
+        assertEquals("provider_unsupported", failure { f.signInLocal("apple") }.code)
+        assertEquals("provider_unsupported", failure { f.makeRequest("apple") }.code)
+        assertEquals("provider_unsupported", failure { f.signInLocal("samsung") }.code)
+    }
+
+    // 1.46: signInLocal("apple") keeps apple and the subject; the same account again keeps what was paid for, another ends the open request.
+    @Test fun signInLocalAppleKeepsAppleAndTheSubject() = blocking {
+        val store = MemoryPassStore()
+        val who = arrayOf("apple-A")
+        val f = LocalForm(config(), GoogleTokenSource { n -> google("subject-A", n) }, AppleTokenSource { n -> apple(who[0], n) }, store, jwks, loopback, TestClock(now0), pollMs = 20)
+        f.signInLocal("apple")
+        assertEquals("""{"p":"apple","sub":"apple-A"}""", store.get())
+        val req = f.makeRequest("apple")
+        val id = readQr(req).id
+        f.accept(reply(id, "apple", "jws" to appleJws, "pt" to apple("apple-A", localNonce("lbp2", id))))
+        val paidRecord = store.get()
+        f.signInLocal("apple") // the same account again: the paid record stays
+        assertEquals(paidRecord, store.get())
+        who[0] = "apple-B"
+        val second = f.makeRequest("apple") // the open request of apple-B
+        f.signInLocal("apple") // another account: starts clean and ends the open request
+        assertEquals("""{"p":"apple","sub":"apple-B"}""", store.get())
+        assertEquals("request_gone", failure { second.awaitPaid() }.code)
+        assertNull(f.paidUntil())
+        req.close()
+    }
+
+    @Test fun signInLocalAppleChecksTheToken() = blocking {
+        val store = MemoryPassStore()
+        val bad = listOf<Pair<String, (String) -> String>>(
+            "other_request" to { _ -> apple("apple-A", "another-nonce") },
+            "request_invalid" to { n -> google("apple-A", n) }, // Google's issuer is not Apple's
+            "request_invalid" to { n -> jwt("https://appleid.apple.com", "apple-A", n, now0, "someone.else") },
+        )
+        for ((code, token) in bad) {
+            val f = LocalForm(config(), null, AppleTokenSource(token), store, jwks, loopback, TestClock(now0), pollMs = 20)
+            assertEquals(code, failure { f.signInLocal("apple") }.code)
+            assertNull(store.get())
+        }
+    }
+
+    // 1.46: no phone of the library sends a request without a token: a hello without t, or a QR without its hash, is request_invalid.
+    @Test fun aRequestWithNoTokenInTheHelloOrNoHashInTheQrIsRequestInvalid() = blocking {
+        for ((token, hash) in listOf(false to false, false to true, true to false)) {
+            val qr = fakeWanting(sendTaken = true, helloToken = token, qrHash = hash)
+            assertEquals("hello token $token, QR hash $hash", "request_invalid", failure { phone().answer(qr, "subject-A", { true }) { _, _ -> error("not asked") } }.code)
+        }
     }
 
     @Test fun aConnectionThatDoesNotOpenUnderTheKeyIsDroppedAndTheListenerWaitsOn() = blocking {
@@ -196,7 +281,7 @@ class LocalDirectTest {
 
     @Test fun noPrivateAddressFailsAtOnceBeforeAnySignIn() = blocking {
         var asked = false
-        val f = LocalForm(config(), GoogleTokenSource { asked = true; "x" }, MemoryPassStore(), jwks, AddressSource { emptyList() }, TestClock(now0))
+        val f = LocalForm(config(), GoogleTokenSource { asked = true; "x" }, AppleTokenSource { asked = true; "x" }, MemoryPassStore(), jwks, AddressSource { emptyList() }, TestClock(now0))
         assertEquals("unreachable_same_wifi", failure { f.makeRequest("apple") }.code)
         val g = form(addresses = AddressSource { emptyList() }).also { it.signInLocal("google") }
         assertEquals("unreachable_same_wifi", failure { g.makeRequest("google") }.code)
@@ -252,12 +337,13 @@ class LocalDirectTest {
         paid.await()
     }
 
-    @Test fun anIphoneWithNoPurchaseSendsNoneAndTheRequestEndsNotPaid() = blocking {
+    @Test fun aPhoneWithNoPurchaseSendsNoneAndTheRequestEndsNotPaid() = blocking {
         val f = form()
-        val req = f.makeRequest("apple")
+        f.signInLocal("google")
+        val req = f.makeRequest("google")
         val qr = readQr(req)
         val paid = async { runCatching { req.awaitPaid() } }
-        assertEquals(LocalAnswered.NoPurchase, phone().answer(qr, null, { true }) { _, _ -> PhoneReply("none") })
+        assertEquals(LocalAnswered.NoPurchase, phone().answer(qr, "subject-A", { true }) { _, _ -> PhoneReply("none") })
         assertEquals("not_paid", (paid.await().exceptionOrNull() as LoginBillingException).code)
     }
 
@@ -287,11 +373,15 @@ class LocalDirectTest {
             Try("another app", "not_this_app", "google") { id, _ -> reply(id, "google", "data" to playOther.p("data"), "sig" to playOther.p("sig"), "pt" to google("subject-A", localNonce("lbp2", id))) },
             Try("no purchase", "not_paid", "google") { id, _ -> reply(id, "none") },
             Try("an unknown store", "request_invalid", "google") { id, _ -> reply(id, "samsung") },
-            Try("a Play proof to a request with no hello token", "request_invalid", "apple") { id, _ -> reply(id, "google", "data" to data, "sig" to sig, "at" to apple("apple-subject", localNonce("lbp2", id))) },
-            Try("an iPhone's reply with no at", "proof_invalid", "apple") { id, _ -> reply(id, "apple", "jws" to appleJws) },
-            Try("an at of another request", "other_request", "apple") { id, _ -> reply(id, "apple", "jws" to appleJws, "at" to apple("apple-subject", localNonce("lbl2", id))) },
-            Try("an at with Google's issuer", "request_invalid", "apple") { id, _ -> reply(id, "apple", "jws" to appleJws, "at" to google("s", localNonce("lbp2", id))) },
-            Try("a changed Apple proof", "proof_invalid", "apple") { id, _ -> reply(id, "apple", "jws" to appleJws.dropLast(6) + "AAAAAA", "at" to apple("apple-subject", localNonce("lbp2", id))) },
+            Try("a Play proof to an Apple request", "request_invalid", "apple") { id, _ -> reply(id, "google", "data" to data, "sig" to sig, "pt" to apple("apple-subject", localNonce("lbp2", id))) },
+            Try("an Apple reply with no pt", "proof_invalid", "apple") { id, _ -> reply(id, "apple", "jws" to appleJws) },
+            Try("an Apple reply with the old at in place of pt", "proof_invalid", "apple") { id, _ -> reply(id, "apple", "jws" to appleJws, "at" to apple("apple-subject", localNonce("lbp2", id))) },
+            Try("an Apple reply with no pt, a Google request", "proof_invalid", "google") { id, _ -> reply(id, "apple", "jws" to appleJws, "at" to apple("apple-subject", localNonce("lbp2", id))) },
+            Try("another Apple account", "other_account", "apple") { id, _ -> reply(id, "apple", "jws" to appleJws, "pt" to apple("apple-other", localNonce("lbp2", id))) },
+            Try("a pt of another request", "other_request", "apple") { id, _ -> reply(id, "apple", "jws" to appleJws, "pt" to apple("apple-subject", localNonce("lbl2", id))) },
+            Try("a Google pt for an Apple request", "request_invalid", "apple") { id, _ -> reply(id, "apple", "jws" to appleJws, "pt" to google("apple-subject", localNonce("lbp2", id))) },
+            Try("an Apple pt for a Google request", "request_invalid", "google") { id, _ -> reply(id, "google", "data" to data, "sig" to sig, "pt" to apple("subject-A", localNonce("lbp2", id))) },
+            Try("a changed Apple proof", "proof_invalid", "apple") { id, _ -> reply(id, "apple", "jws" to appleJws.dropLast(6) + "AAAAAA", "pt" to apple("apple-subject", localNonce("lbp2", id))) },
         )
         for (t in tries) {
             val f = form()
@@ -343,7 +433,7 @@ class LocalDirectTest {
             "request_invalid" to { n -> jwt("https://accounts.google.com", "subject-A", n, now0, "someone-else.apps.googleusercontent.com") },
         )
         for ((code, token) in bad) {
-            val f = LocalForm(config(free = listOf(hex("google:subject-A"))), GoogleTokenSource(token), store, jwks, loopback, TestClock(now0), pollMs = 20)
+            val f = LocalForm(config(free = listOf(hex("google:subject-A"))), GoogleTokenSource(token), null, store, jwks, loopback, TestClock(now0), pollMs = 20)
             assertEquals(code, failure { f.signInLocal("google") }.code)
             assertNull(store.get())
             assertNull(f.paidUntil())
@@ -433,7 +523,7 @@ class LocalDirectTest {
     /** Runs accept of a good reply on its own thread, holds it inside its key fetch, runs [during], lets it go and answers its outcome. */
     private suspend fun acceptHeldWhile(store: PassStore, who: Array<String>, during: suspend (LocalForm) -> Unit): Result<LocalPaid> {
         val held = HeldJwks(jwks)
-        val f = LocalForm(config(), GoogleTokenSource { n -> google(who[0], n) }, store, held, loopback, TestClock(now0), pollMs = 20)
+        val f = LocalForm(config(), GoogleTokenSource { n -> google(who[0], n) }, null, store, held, loopback, TestClock(now0), pollMs = 20)
         f.signInLocal("google")
         val req = f.makeRequest("google")
         val id = readQr(req).id
@@ -495,26 +585,29 @@ class LocalDirectTest {
         assertEquals("not_paid", (paid.await().exceptionOrNull() as LoginBillingException).code)
     }
 
-    // A wanting device that is not ours: reads the open, says hello, reads the reply, then sends taken or not.
-    private fun fakeWanting(sendTaken: Boolean): LocalQr {
+    // A wanting device that is not ours: reads the open, says hello (with its Google token t, or without), reads the reply, then sends taken or not.
+    private fun fakeWanting(sendTaken: Boolean, helloToken: Boolean = true, qrHash: Boolean = true): LocalQr {
         val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         val id = Binding.b64u(randomBytes(16)); val key = randomBytes(16)
+        val token = google("subject-A", localNonce("lbl2", id))
         Thread {
-            server.use { sv -> sv.accept().use { s ->
+            runCatching { server.use { sv -> sv.accept().use { s ->
                 s.soTimeout = 5_000
                 LocalFrames.read(s.getInputStream(), key, id, "open")
-                s.getOutputStream().apply { write(LocalFrames.seal(key, id, "hello", "{\"v\":1}")); flush() }
+                val hello = if (helloToken) "{\"v\":1,\"t\":\"$token\"}" else "{\"v\":1}"
+                s.getOutputStream().apply { write(LocalFrames.seal(key, id, "hello", hello)); flush() }
                 LocalFrames.read(s.getInputStream(), key, id, "reply")
                 if (sendTaken) s.getOutputStream().apply { write(LocalFrames.seal(key, id, "taken", "{\"v\":1,\"taken\":true}")); flush() }
-            } }
+            } } }
         }.apply { isDaemon = true; start() }
-        return parseQr(makeQr(id, key, listOf("127.0.0.1"), server.localPort, null)) { true }
+        val hash = if (qrHash) Binding.b64u(java.security.MessageDigest.getInstance("SHA-256").digest(token.toByteArray())) else null
+        return parseQr(makeQr(id, key, listOf("127.0.0.1"), server.localPort, hash)) { true }
     }
 
     // Uniform rule (1.38), the phone: it reads taken for a "none" reply too.
     @Test fun thePhoneWaitsForTakenAfterANoneReplyToo() = blocking {
-        assertEquals(LocalAnswered.NoPurchase, phone().answer(fakeWanting(sendTaken = true), null, { true }) { _, _ -> PhoneReply("none") })
-        assertEquals("device_refused", failure { phone().answer(fakeWanting(sendTaken = false), null, { true }) { _, _ -> PhoneReply("none") } }.code)
+        assertEquals(LocalAnswered.NoPurchase, phone().answer(fakeWanting(sendTaken = true), "subject-A", { true }) { _, _ -> PhoneReply("none") })
+        assertEquals("device_refused", failure { phone().answer(fakeWanting(sendTaken = false), "subject-A", { true }) { _, _ -> PhoneReply("none") } }.code)
     }
 
     // Note: a Play period of fewer than one day is a configuration mistake, seen when the config is made.
@@ -563,7 +656,7 @@ class LocalDirectTest {
         val clock = TestClock(now0)
         val store = MemoryPassStore()
         val held = HeldJwks(jwks)
-        val f = LocalForm(config(), GoogleTokenSource { n -> google("subject-A", n, clock.instant()) }, store, held, loopback, clock, pollMs = 60_000)
+        val f = LocalForm(config(), GoogleTokenSource { n -> google("subject-A", n, clock.instant()) }, null, store, held, loopback, clock, pollMs = 60_000)
         f.signInLocal("google")
         val req = f.makeRequest("google")
         val qr = readQr(req)
@@ -606,14 +699,14 @@ class LocalDirectTest {
     // F6: the sheet comes after the bind and before the 10 minutes; a sign-out during it ends the request.
     @Test fun aSignOutWhileTheSheetIsOpenEndsTheRequestAndRegistersNothing() = blocking {
         lateinit var f: LocalForm
-        f = LocalForm(config(), GoogleTokenSource { n -> f.signOutLocal(); google("subject-A", n) }, MemoryPassStore(), jwks, loopback, TestClock(now0), pollMs = 20)
+        f = LocalForm(config(), GoogleTokenSource { n -> f.signOutLocal(); google("subject-A", n) }, null, MemoryPassStore(), jwks, loopback, TestClock(now0), pollMs = 20)
         assertEquals("request_gone", failure { f.makeRequest("google") }.code)
         assertEquals("request_gone", failure { f.accept("""{"v":1,"id":"AAAAAAAAAAAAAAAAAAAAAA","s":"none"}""") }.code) // nothing is registered
     }
 
     @Test fun theTenMinutesStartAfterTheSheet() = blocking {
         val clock = TestClock(now0)
-        val f = LocalForm(config(), GoogleTokenSource { n -> clock.t = clock.t.plus(Duration.ofMinutes(5)); google("subject-A", n, clock.instant()) }, MemoryPassStore(), jwks, loopback, clock, pollMs = 20)
+        val f = LocalForm(config(), GoogleTokenSource { n -> clock.t = clock.t.plus(Duration.ofMinutes(5)); google("subject-A", n, clock.instant()) }, null, MemoryPassStore(), jwks, loopback, clock, pollMs = 20)
         val req = f.makeRequest("google")
         try { assertEquals(now0.plus(Duration.ofMinutes(15)), req.expiresAt) } finally { req.close() }
     }
@@ -625,8 +718,8 @@ class LocalDirectTest {
             Triple("no pt", "google", { id: String -> reply(id, "google", "data" to data, "sig" to sig) }),
             Triple("no data", "google", { id: String -> reply(id, "google", "sig" to sig, "pt" to google("subject-A", localNonce("lbp2", id))) }),
             Triple("no sig", "google", { id: String -> reply(id, "google", "data" to data, "pt" to google("subject-A", localNonce("lbp2", id))) }),
-            Triple("no at", "apple", { id: String -> reply(id, "apple", "jws" to appleJws) }),
-            Triple("no jws", "apple", { id: String -> reply(id, "apple", "at" to apple("apple-subject", localNonce("lbp2", id))) }),
+            Triple("no pt (Apple)", "apple", { id: String -> reply(id, "apple", "jws" to appleJws) }),
+            Triple("no jws", "apple", { id: String -> reply(id, "apple", "pt" to apple("apple-subject", localNonce("lbp2", id))) }),
         )
         for ((name, provider, make) in tries) {
             val f = form()

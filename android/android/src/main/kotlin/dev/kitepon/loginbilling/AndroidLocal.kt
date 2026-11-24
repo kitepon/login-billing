@@ -3,10 +3,12 @@ package dev.kitepon.loginbilling
 import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.result.ActivityResultCaller
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.customtabs.CustomTabsIntent
 import com.android.billingclient.api.AcknowledgePurchaseParams
 import com.android.billingclient.api.BillingClient
 import com.android.billingclient.api.BillingClientStateListener
@@ -31,6 +33,7 @@ import dev.kitepon.loginbilling.core.LocalRequest
 import dev.kitepon.loginbilling.core.LoginBillingException
 import dev.kitepon.loginbilling.core.PassStore
 import dev.kitepon.loginbilling.core.PhoneReply
+import dev.kitepon.loginbilling.core.appleWebTokens
 import dev.kitepon.loginbilling.core.parseQr
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.CancellationException
@@ -77,8 +80,9 @@ internal fun forRequest(own: List<OwnPurchase>, products: List<String>?): OwnPur
  * The local form on Android (contract 1.36, docs/local-form.md): the wanting-device role (signInLocal, makeRequest, paidUntil, signOutLocal, all
  * in [LocalForm]), the phone's role (answer) and the device's own Play Billing, with no account (no obfuscated account id) and no server.
  * [config]'s audiences must include [serverClientId], the Google web client id the tokens are made for. What the device keeps (provider, subject,
- * the accepted reply) is sealed with an Android Keystore key under [storageName]. Apple is not offered here: signInLocal("apple") is refused,
- * but a request may still be answered by an iPhone (its reply carries its own Apple token). Not unit-testable (needs Play services and
+ * the accepted reply) is sealed with an Android Keystore key under [storageName]. Apple (1.46): with [LocalConfig.appleWeb] given, signInLocal("apple") and
+ * makeRequest("apple") sign in with Apple's web sign-in in a Custom Tab; without it they are refused (provider_unsupported). A phone stays Google-only: a
+ * request with an Apple token ends other_account. Not unit-testable (needs Play services and
  * Credential Manager); the acknowledge rule is tested through [ownOf], the purchase choice through [forRequest], the rest in :core.
  */
 class AndroidLocal(
@@ -96,20 +100,23 @@ class AndroidLocal(
     private val tokens = GoogleTokenSource { nonce ->
         GoogleSignIn.idToken(activity.get() ?: throw LoginBillingException("signin_failed"), serverClientId, nonce)
     }
-    private val form = LocalForm(config, tokens, store ?: KeystorePassStore(context, storageName = storageName), jwks)
+    private val appleTokens = config.appleWeb?.let { web ->
+        appleWebTokens(web, openBrowser = { url -> CustomTabsIntent.Builder().build().launchUrl(activity.get() ?: throw LoginBillingException("signin_failed"), Uri.parse(url)) })
+    }
+    private val form = LocalForm(config, tokens, appleTokens, store ?: KeystorePassStore(context, storageName = storageName), jwks)
     private val permission = LocalNetworkPermission()
 
     /** A product duty, in the activity's onCreate (before it starts): lets the part ask for ACCESS_LOCAL_NETWORK where the platform requires it (API 37+, target 37+). */
     fun registerLocalNetwork(caller: ActivityResultCaller) = permission.register(caller)
 
-    /** Google only: Apple is refused here (provider_unsupported). Keeps provider and subject. */
+    /** Google; Apple too when [LocalConfig.appleWeb] is given (else provider_unsupported). Keeps provider and subject. */
     suspend fun signInLocal(activity: Activity, provider: String) {
         this.activity = WeakReference(activity)
         form.signInLocal(provider)
     }
 
     /**
-     * The wanting-device role: show [LocalRequest.qr], then [LocalRequest.awaitPaid]. "google" signs in itself (a fresh token made for this request, also with
+     * The wanting-device role: show [LocalRequest.qr], then [LocalRequest.awaitPaid]. "google" (or "apple", 1.46) signs in itself (a fresh token made for this request, also with
      * nothing kept: never signin_required) and a subject other than the kept one replaces it when the reply is accepted (1.38).
      */
     suspend fun makeRequest(activity: Activity, provider: String): LocalRequest {
@@ -125,12 +132,11 @@ class AndroidLocal(
     /**
      * The phone's role: reads [qr], connects to the wanting device, checks its token and that it is this phone's own account (other_account),
      * asks [confirm], then sends this phone's Play purchase with a fresh Google token (a silent sign-in) or says none. A request with no token
-     * (a device that is not Apple's, asking an iPhone) is refused: apple_not_offered.
+     * (no hash in the QR, no t in the hello) is request_invalid; one with an Apple token is other_account.
      */
     suspend fun answer(activity: Activity, qr: String, confirm: suspend () -> Boolean): LocalAnswered {
         this.activity = WeakReference(activity)
         val parsed = parseQr(qr)
-        if (parsed.hash == null) throw LoginBillingException("apple_not_offered")
         permission.ensure(activity)
         return form.answer(parsed, confirm) { nonce, _ ->
             val own = forRequest(ownPurchases(), config.play?.products)
