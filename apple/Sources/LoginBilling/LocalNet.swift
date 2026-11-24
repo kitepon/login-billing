@@ -16,9 +16,8 @@ public struct LocalReply: Codable, Sendable, Equatable, CustomStringConvertible,
     public var data: String?
     public var sig: String?
     public var pt: String?
-    public var at: String?
-    public init(id: String, s: String, jws: String? = nil, data: String? = nil, sig: String? = nil, pt: String? = nil, at: String? = nil) {
-        self.id = id; self.s = s; self.jws = jws; self.data = data; self.sig = sig; self.pt = pt; self.at = at
+    public init(id: String, s: String, jws: String? = nil, data: String? = nil, sig: String? = nil, pt: String? = nil) {
+        self.id = id; self.s = s; self.jws = jws; self.data = data; self.sig = sig; self.pt = pt
     }
     public var description: String { "LocalReply(s: \(s))" }
     public var debugDescription: String { description }
