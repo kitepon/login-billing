@@ -146,7 +146,8 @@ class AndroidLocal(
         return form.answer(parsed, confirm) { nonce, ptNeeded ->
             val own = forRequest(ownPurchases(), config.play?.products)
             // 1.48 K1: a reply that will carry an add carries a fresh token (made with the add's nonce) also when it says none.
-            if (own == null) PhoneReply("none", pt = if (ptNeeded) GoogleSignIn.idToken(activity, serverClientId, nonce, silent = true) else null)
+            // A none reply whose token cannot be made goes as a plain none (no add), as on apple.
+            if (own == null) PhoneReply("none", pt = if (ptNeeded) try { GoogleSignIn.idToken(activity, serverClientId, nonce, silent = true) } catch (_: LoginBillingException) { null } else null)
             else PhoneReply("google", data = own.originalJson, sig = own.signature, pt = GoogleSignIn.idToken(activity, serverClientId, nonce, silent = true))
         }
     }

@@ -389,7 +389,8 @@ class LocalPhone(
             val signer = parent?.keys?.keptFor(now.first, now.second)
             val willAdd = signer != null && k != null && role != null && Keyholes.isPoint(k) && (role == "parent" || role == "child")
             val r = reply(if (willAdd) Keyholes.addNonce(qr.id, signer!!.pub())!! else localNonce("lbp2", qr.id), willAdd)
-            val add = if (willAdd) Keyholes.signAdd(keyholes!!.appId, signer!!, k!!, role!!, clock.millis()) else null
+            // 1.48 K1: an add goes only with its pt; a none reply without one is a plain none.
+            val add = if (willAdd && r.pt != null) Keyholes.signAdd(keyholes!!.appId, signer!!, k!!, role!!, clock.millis()) else null
             val json = buildJsonObject {
                 put("v", 1); put("id", qr.id); put("s", r.s)
                 r.jws?.let { put("jws", it) }; r.data?.let { put("data", it) }; r.sig?.let { put("sig", it) }
