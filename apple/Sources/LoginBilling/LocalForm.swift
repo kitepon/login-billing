@@ -21,9 +21,13 @@ public struct LocalRules: Sendable {
     public var freeAccounts: [String]
     /// 1.49: the product's app id for the QR's join link (https://login-billing.kitepon.dev/join/<appId>); nil takes the keyholes' app id.
     public var appId: String?
-    public init(apple: AppleRules, play: PlayRules? = nil, audiences: [String], googleClientId: String? = nil, playDays: Int = 31, freeAccounts: [String] = [], appId: String? = nil) {
+    /// 1.58: Apple's web sign-in through the system browser and a loopback return on this Mac, for a Developer ID Mac app that cannot hold the Sign in with Apple entitlement.
+    /// nil (the default): "apple" signs in natively (ASAuthorization). The Services ID must be among `audiences`.
+    public var appleWeb: AppleWebRules?
+    public init(apple: AppleRules, play: PlayRules? = nil, audiences: [String], googleClientId: String? = nil, playDays: Int = 31, freeAccounts: [String] = [], appId: String? = nil, appleWeb: AppleWebRules? = nil) {
         precondition(playDays >= 1, "playDays must be at least 1") // 1.38: product configuration, never attacker input
-        self.apple = apple; self.play = play; self.audiences = audiences; self.googleClientId = googleClientId; self.playDays = playDays; self.freeAccounts = freeAccounts; self.appId = appId
+        precondition(appleWeb.map { audiences.contains($0.servicesId) } ?? true, "appleWeb's Services ID must be among the audiences") // 1.58
+        self.apple = apple; self.play = play; self.audiences = audiences; self.googleClientId = googleClientId; self.playDays = playDays; self.freeAccounts = freeAccounts; self.appId = appId; self.appleWeb = appleWeb
     }
 }
 
@@ -80,6 +84,10 @@ struct LocalSeams: Sendable {
     /// How long the phone waits for the hello, and for the wanting device's "taken" after its reply.
     var helloWait: TimeInterval = 10
     var takenWait: TimeInterval = 20
+    /// 1.58: opens Apple's address for the web sign-in (a Mac's system browser; any other platform: not_supported). Tests stand in for the person's browser.
+    var openBrowser: @Sendable (URL) async throws -> Void = { try await AppleWeb.openSystemBrowser($0) }
+    /// 1.58: how long the web sign-in waits for Apple's return.
+    var returnTimeout: TimeInterval = AppleWeb.returnSeconds
 
     static func live(rules: LocalRules, anchor: @escaping @MainActor () -> ASPresentationAnchor) -> LocalSeams {
         let keys = JWKSCache()
@@ -198,10 +206,15 @@ public actor LocalForm {
     private func switchKey(_ provider: String, _ subject: String) async -> String? { await keyholes?.switchTo(provider: provider, subject: subject) }
 
     /// The sheet and the check of its token; writes nothing.
+    /// 1.58: with appleWeb, "apple" signs in through the system browser and a loopback return (the audience is the Services ID alone); else the seam's sheet.
     private func identify(_ provider: String, nonce: String) async throws -> (token: String, subject: String) {
         guard provider == "apple" || provider == "google" else { throw LoginBillingError(code: "bad_request") }
-        let token = try await seams.identity(provider, nonce)
-        return (token, try await verify(token, provider: provider, nonce: nonce).sub)
+        guard provider == "apple", let web = rules.appleWeb else {
+            let token = try await seams.identity(provider, nonce)
+            return (token, try await verify(token, provider: provider, nonce: nonce).sub)
+        }
+        let token = try await AppleWeb.token(web, nonce: nonce, openBrowser: seams.openBrowser, timeout: seams.returnTimeout, log: log)
+        return (token, try await verify(token, provider: provider, nonce: nonce, audiences: [web.servicesId]).sub)
     }
 
     private func signIn(_ provider: String, nonce: String) async throws -> (token: String, subject: String) {
@@ -232,8 +245,8 @@ public actor LocalForm {
         (try? store.read(Self.signinAccount)).flatMap { try? JSONDecoder().decode(Signin.self, from: $0) }
     }
 
-    private func verify(_ token: String, provider: String, nonce: String) async throws -> (sub: String, iat: Date) {
-        try verifyIdentityToken(token, provider: provider, jwks: try await seams.jwks(provider), audiences: rules.audiences, expectedNonce: nonce, now: seams.now())
+    private func verify(_ token: String, provider: String, nonce: String, audiences: [String]? = nil) async throws -> (sub: String, iat: Date) {
+        try verifyIdentityToken(token, provider: provider, jwks: try await seams.jwks(provider), audiences: audiences ?? rules.audiences, expectedNonce: nonce, now: seams.now())
     }
 
     /// Provider and subject kept on this device, nil when signed out.
