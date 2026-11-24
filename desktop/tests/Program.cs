@@ -597,9 +597,10 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             var body = B64(Encoding.UTF8.GetBytes(new JsonObject { ["iss"] = apple ? "https://appleid.apple.com" : "https://accounts.google.com", ["aud"] = aud, ["sub"] = sub, ["iat"] = iat ?? nowSec - 60, ["exp"] = nowSec + 3600, ["nonce"] = nonce }.ToJsonString()));
             return head + "." + body + "." + B64(rsa.SignData(Encoding.ASCII.GetBytes(head + "." + body), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
         }
-        string ReplyJson(string id, string s, string? jws = null, string? data = null, string? sig = null, string? pt = null)
+        string ReplyJson(string id, string s, string? jws = null, string? data = null, string? sig = null, string? pt = null, JsonNode? add = null)
         {
             var o = new JsonObject { ["v"] = 1, ["id"] = id, ["s"] = s };
+            if (add is not null) o["add"] = add.DeepClone();
             if (jws is not null) o["jws"] = jws;
             if (data is not null) o["data"] = data;
             if (sig is not null) o["sig"] = sig;
@@ -652,8 +653,8 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             await plain.GetAsync(authQuery["redirect_uri"] + "?code=authcode&state=" + Uri.EscapeDataString(authQuery["state"]));
         }
         var config = new LocalConfig([.. Strings(t["config"]!["audiences"]), appleServices], desktopClient, Apple(false), play, AppleServicesId: appleServices, AppleReturnUrl: appleReturn);
-        DesktopLocal NewLocal(IPassStore? st = null, Func<IReadOnlyList<IPAddress>>? addresses = null) =>
-            new(config, st ?? new MemoryPassStore(), google) { Clock = () => now, Addresses = addresses ?? (() => [IPAddress.Loopback]), ReturnTimeout = TimeSpan.FromSeconds(10) };
+        DesktopLocal NewLocal(IPassStore? st = null, Func<IReadOnlyList<IPAddress>>? addresses = null, LocalKeyholes? kh = null) =>
+            new(config, st ?? new MemoryPassStore(), google) { Clock = () => now, Addresses = addresses ?? (() => [IPAddress.Loopback]), ReturnTimeout = TimeSpan.FromSeconds(10), KeyholeSetup = kh };
 
         // The QR as the phone reads it; here by hand, since the loopback address would be refused by a real phone's check.
         (string Id, byte[] Key, int Port, string? Hash) QrOf(string qr)
@@ -761,6 +762,59 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             var phone = Phone(req.Qr, ReplyJson(id, "apple", jws: AppleJws(), pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", id), "someone-else")));
             var e = await Fails(() => waiting);
             Check(e.Code == "other_account" && e.Message == "other_account" && (await phone).Back is null && local.PaidUntil() is null, "1.36 local form: another Google account is other_account; nothing kept, no taken");
+        }
+
+        // 1.47 section 10: the hello carries k and r when the part has keyholes and a key; a parent phone's add in the reply is checked and exposed as request.Add (paid or none), and ignored when it is not for this key and role or does not verify.
+        {
+            const string khApp = "dev.example.app";
+            var dk = new DeviceKeys(new MemoryDeviceKeyStore());
+            var myPub = await dk.ForAccountAsync("google", "subject-A");
+            using var parent = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using var stranger = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var nowMs = now.ToUnixTimeMilliseconds();
+            var kh = new LocalKeyholes(khApp, "child", dk);
+            async Task<(LocalRequest Req, JsonNode Hello, string Outcome)> KhRun(LocalKeyholes? setup, bool none, JsonNode? addNode)
+            {
+                var local = NewLocal(kh: setup);
+                var req = await local.MakeRequestAsync("google", OpenBrowser);
+                var id = QrOf(req.Qr).Id;
+                var waiting = Wait(req);
+                var phone = Phone(req.Qr, none ? ReplyJson(id, "none", add: addNode) : ReplyJson(id, "apple", jws: AppleJws(), pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", id), "subject-A"), add: addNode));
+                string outcome;
+                try { outcome = (await waiting).ProductId; } catch (LoginBillingException e) { outcome = e.Code; }
+                return (req, JsonNode.Parse((await phone).Hello!)!, outcome);
+            }
+            var good = Keyholes.SignAdd(parent, khApp, myPub, "child", nowMs);
+
+            var plainRun = await KhRun(null, false, null);
+            Check(!plainRun.Hello.AsObject().ContainsKey("k") && !plainRun.Hello.AsObject().ContainsKey("r") && plainRun.Req.Add is null && plainRun.Outcome == "monthly", "1.47 local form: a request without keyholes sends no k and no r");
+            var noKey = await KhRun(new LocalKeyholes(khApp, "child", new DeviceKeys(new MemoryDeviceKeyStore())), false, good.ToJson());
+            Check(!noKey.Hello.AsObject().ContainsKey("k") && !noKey.Hello.AsObject().ContainsKey("r") && noKey.Req.Add is null && noKey.Outcome == "monthly", "1.47 local form: keyholes with no key on the device send no k and no r, and use no add");
+            var withKh = await KhRun(kh, false, good.ToJson());
+            Check(withKh.Hello["v"]!.GetValue<int>() == 1 && withKh.Hello["k"]!.GetValue<string>() == myPub && withKh.Hello["r"]!.GetValue<string>() == "child" && withKh.Hello["t"] is not null, "1.47 local form: with keyholes the hello carries k (own pub) and r (role) besides v and t");
+            Check(withKh.Outcome == "monthly" && withKh.Req.Add == good, "1.47 local form: a valid add is exposed on the request after AwaitPaidAsync, the paid result as before");
+            var withNone = await KhRun(kh, true, good.ToJson());
+            Check(withNone.Outcome == "not_paid" && withNone.Req.Add == good, "1.47 local form: a none reply ends not_paid and the add is set before it");
+            var noAdd = await KhRun(kh, false, null);
+            Check(noAdd.Outcome == "monthly" && noAdd.Req.Add is null, "1.47 local form: a reply with no add leaves Add null");
+            foreach (var (what, bad) in new (string, JsonNode)[]
+            {
+                ("an add naming another key", Keyholes.SignAdd(parent, khApp, Keyholes.PublicKey(stranger), "child", nowMs).ToJson()),
+                ("an add naming another role", Keyholes.SignAdd(parent, khApp, myPub, "parent", nowMs).ToJson()),
+                ("an add whose signature does not verify", (good with { Issued = nowMs + 1 }).ToJson()),
+                ("an add signed for another app", Keyholes.SignAdd(parent, "other.app", myPub, "child", nowMs).ToJson()),
+                ("an add that is malformed", new JsonObject { ["key"] = myPub, ["role"] = 7 }),
+                ("an add that is not an object", JsonValue.Create("x")),
+            })
+                foreach (var none in new[] { false, true })
+                {
+                    var r = await KhRun(kh, none, bad);
+                    Check(r.Outcome == (none ? "not_paid" : "monthly") && r.Req.Add is null, "1.47 local form: " + what + " is ignored (" + (none ? "none" : "paid") + " result unchanged, Add null)");
+                }
+            Check(new LocalReply("i", "apple", Add: good).ToString() == "LocalReply(apple)" && LocalReply.Parse(ReplyJson("i", "none", add: good.ToJson())).Add == good && LocalReply.Parse(ReplyJson("i", "none", add: JsonValue.Create("x"))).Add is null, "1.47 local form: the reply parses its add (a bad one as none) and never prints it");
+            var refusedRole = false;
+            try { NewLocal(kh: new LocalKeyholes(khApp, "boss", dk)); } catch (ArgumentException) { refusedRole = true; }
+            Check(refusedRole, "1.47 local form: a role that is not parent or child is refused when the keyholes are set");
         }
 
         // A connection that does not open is dropped and the listener waits on; a length over 16 KiB likewise; then a good phone is taken.
