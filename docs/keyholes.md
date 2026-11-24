@@ -84,8 +84,9 @@ add
 - **Reply:**
   - A phone whose own keyholes are configured and whose role is parent adds `"add"` to its reply after the confirm. It does so whenever the hello carried `k`, a `none` reply included.
   - A phone without keyholes sends no `add`.
+  - A phone that would sign checks the hello first: `k` must be a 65-byte point on P-256 and `r` parent or child, else `request_invalid` before the confirm. A phone that would not sign (no keyholes, a child, no key) ignores `k` and `r`.
   - The parent keeps nothing.
-- **Wanting device:** returns the reply's `add` to the product with the request's result. That is `awaitPaid`'s answer plus `add`, or for not_paid the `add` on the error. The product, or the part's `KeyholeClient.sendAdd`, sends it.
+- **Wanting device:** keeps the reply's `add` only when it verifies, names the key and role its hello carried and is for its app id; any other add is ignored and never changes the paid result. A reply refused for another reason exposes no add. It returns the reply's `add` to the product with the request's result. That is `awaitPaid`'s answer plus `add`, or for not_paid the `add` on the error. The product, or the part's `KeyholeClient.sendAdd`, sends it.
 
 ## Routes (under the product's prefix, POST, JSON body, every call a signed request)
 
