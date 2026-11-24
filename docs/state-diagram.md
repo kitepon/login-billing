@@ -1,10 +1,10 @@
-# State diagram (library 0.22.5, contract 1.54)
+# State diagram (library 0.23.0, contract 1.55)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
 The states and transitions of the library, read from the code of every part (t10p, 2026-11-24). Function structure: docs/function-diagram.md; data written: docs/data-flow.md; local-form rules: docs/local-form.md.
 
-Every guard names what it protects and the transition by which the system leaves it on its own (common rule guards.self-exit). Rows marked **OPEN** are gaps found while drawing this diagram and not repaired (section 8). F1, F2 and F4 to F8 were ruled in contract 1.44 and repaired in 0.20.5; the rows say the rule now held, marked 1.44.
+Every guard names what it protects and the transition by which the system leaves it on its own (common rule guards.self-exit). F1, F2 and F4 to F8 were ruled in contract 1.44 and repaired in 0.20.5; the rows say the rule now held, marked 1.44. F8 is a product duty: a scanned join link or bare `lbq4:` goes to answer; .NET Android brings the product's scanner; the Mac never answers a local-form QR.
 
 Part names: JVM = JVM core (`android/core`, also used by android and .NET Android); Swift = apple; C# = desktop (`desktop/`).
 
@@ -87,61 +87,7 @@ PARSE (`qr_invalid`; a QR without a token hash or a hello without `t`: `request_
 
 1.44 F7, one code per step in every part: hash mismatch `request_invalid`; missing `pt` (and `jws`, `data`, `sig`) `proof_invalid`; peer gone `connection_closed`; phone not signed in `signin_required`.
 
-## 5. Handoff slot on the server
-
-Records: `slot:<id>` + `code:<CODE>` (anonymous start) or `sslot:<id>` + `scode:<CODE>` (signed start, 1.20), both for handoffMinutes (5). A slot past its `until` reads as missing (`slot_gone`).
-
-| From | Route (guard) | Writes | To |
-|---|---|---|---|
-| — | start, no pass (oldHandoff on; 10 a minute per caller) | slot, code (payload and tag when given) | OPEN |
-| — | start, signed pass (a handoff pass `not_store_device`, a store pass `bad_request`; 10 a minute per pass id) | sslot, scode with the starter's K and pass id | OPEN |
-| OPEN, SEEN | approve with a live store pass (a code try counts 20 per 5 minutes per approver, right or wrong; signed slot: another K `account_mismatch`, starter already entitled `not_needed`; `no_entitlement`) | state seen, seenBy = approver | SEEN |
-| SEEN | confirm by the same approver (else `slot_gone`) | anonymous: a new handoff pass in the slot; signed: the phone's refs | READY |
-| any | take, wrong take secret | tries + 1, `slot_gone`; the 5th deletes slot and code | same / GONE |
-| OPEN, SEEN | take, right secret | nothing | `pending` |
-| READY | take (bearer, or unchecked) — signed slot only with the starter's own pass | one-use take; slot and code deleted | TAKEN |
-| READY, checked, cookie | first take | held = true; only the approver's payload and tag | HELD |
-| HELD | take accept: true / accept: false | the cookie set, slot deleted / slot deleted (`dropped`) | TAKEN / GONE |
-| any | `until` passes | storage expiry | GONE |
-
-A second entitled approver can re-approve a SEEN slot and take it over; the first approver's confirm then gets `slot_gone` (one approver per slot holds). Every state leaves on its own by the 5-minute expiry.
-
-## 6. A pass and its kind on a device
-
-| Kind | How the part knows it |
-|---|---|
-| NONE | no pass kept (or a record of another origin, 1.30) |
-| STORE | a pass with K (native or id-only sign-in) |
-| HANDOFF | a pass without K (unsigned handoff take) |
-| SIGNED | K with kind "signed" (web sign-in, signed handoff take) |
-
-| Event | Transition |
-|---|---|
-| native / id-only sign-in | the kept pass sent as `replaces` (refused at the server), then K and the mark, then the new pass -> STORE; sign-in counter + 1 |
-| web sign-in take | -> SIGNED (Swift deletes the mark; JVM writes mark = K; C# StoredPass(pass, "signed", k)) |
-| unsigned handoff take | only from NONE (else `signed_in`, the taken pass dropped; Swift also signs it out) -> HANDOFF |
-| signed handoff take | SIGNED -> SIGNED, same pass id, while the same sign-in is current (else `pass_changed`) |
-| receipt answer, renewal | the pass replaced only while the pass it was sent with is current; kind unchanged |
-| a server `pass_invalid` / `pass_expired` / `pass_refused` | JVM and C#: the pass dropped -> NONE (K and the device list kept), counter + 1. **OPEN F3**: Swift and the web part drop it only through `authorizedRequest` / `noteResponse`, not on the library's own calls, and Swift raises no counter. |
-| sign-out (also unreachable, 1.31) | -> NONE; delivered or not delivered, never an error; only a record that cannot be removed throws (**OPEN F3**: Swift throws `keychain`, not `pass_store_unavailable`) |
-| expiry | no device timer; the server answers `pass_expired` -> as above |
-
-Guards: `signed_in` (one pass per device; exit: sign out), `pass_changed` (a late answer; exit: repeat the call), `binding_failed` (exit: a new QR), `not_store_device` (exit: sign in natively), `store_in_use` (a second instance of another origin on one store: a construction error of the product, no run-time state to leave).
-
-## 7. A pass id on the server
-
-ISSUED (sign-in, web take, handoff confirm; signed take keeps the id) -> RENEWED (check after renewAfterHours or changed refs; same id and login start) -> one of: REFUSED (`refused:<pid>` from refuse, signOut, a replaced pass; passLifetimeDays), BEFORE_NOTBEFORE (`notbefore:<K>` from stopOthers, endAllLogins; passLifetimeDays), EXPIRED (renewed more than the lifetime less one hour ago). A refusal record outlives every credential issued from a time read before it (1.33). Exit for the person: sign in again (a new login start).
-
-## 8. Findings of t10p
-F1, F2 and F4 to F7 are repaired in 0.20.5 (contract 1.44; sections 1 to 4 state the rules); F8 is documentation and a product duty (README, function-diagram.md entry table: a scanned `lbq4:` goes to answer, `lbq1:`/`lbq2:` to approve; .NET Android brings the product's scanner; the Mac never answers a local-form QR).
-Not repaired (1.44: the operator form is retired after Approval Box's move, 1.42), recorded here only:
-| | Where | What |
-|---|---|---|
-| F3 | Swift, web | a dead pass is not dropped on library calls; Swift raises no counter; Swift's sign-out throws `keychain`, not `pass_store_unavailable` |
-| — | server | handoffStart answers `bad_request` for a store pass; a second entitled approver can take over a SEEN slot |
-| — | JVM, Swift | a failed check on a signed slot signs out the re-issued pass, which is the starter's own: the starter signs in again |
-
-## 9. Keyholes (contract 1.47 section 11)
+## 5. Keyholes (contract 1.47 section 11)
 - Device key: NONE -> MADE (first sign-in to an account; 1.48: the local form's own sign-ins switch it) -> KEYHOLE (start, or add accepted) -> REMOVED (others, leave) -> KEYHOLE again by a new add, or DELETED (leave at another account's sign-in, account deletion). Signing out keeps the key unused.
 - Entry: STARTED (only on the person's choice of "start here", never on sign-in; 1.49) -> keyholes added, removed, another entry joined into it (its devices as children), the parent role handed over -> EMPTIED when the last keyhole goes. Always one parent (an entry kept from 0.21.x may hold more until a hand-over).
 - Device role (1.49): CHILD <-> PARENT only by a hand-over add (the new device PARENT, the signer CHILD); a parent added to another entry as a child becomes CHILD with its devices.
