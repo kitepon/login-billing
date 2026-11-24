@@ -30,6 +30,7 @@ import dev.kitepon.loginbilling.core.LocalKeyholes
 import dev.kitepon.loginbilling.core.LocalConfig
 import dev.kitepon.loginbilling.core.LocalForm
 import dev.kitepon.loginbilling.core.LocalPaid
+import dev.kitepon.loginbilling.core.LocalSignIn
 import dev.kitepon.loginbilling.core.LocalRequest
 import dev.kitepon.loginbilling.core.LoginBillingException
 import dev.kitepon.loginbilling.core.PassStore
@@ -131,6 +132,9 @@ class AndroidLocal(
     }
 
     fun paidUntil(): LocalPaid? = form.paidUntil()
+
+    /** 1.48 11.10: whether this device is signed in, with which provider, and the account's hash (never the subject). */
+    fun keptSignIn(): LocalSignIn? = form.keptSignIn()
 
     fun signOutLocal() = form.signOutLocal()
 

@@ -30,6 +30,9 @@ public sealed class Keyholes(Context context, string baseUrl, string appId, stri
     /// <summary>For the product's own HTTP stack: the value of the Login-Billing-Key header for a request to <paramref name="url"/>, signed now. Null for any other origin than baseUrl's, and while no key is kept.</summary>
     public string? Header(string method, string url, byte[]? body = null) => kh.Header(method, url, body);
 
+    /// <summary>1.48 11.10: when the product's own call is refused with 401 time_off, give the answer's "now" (the server's ms, from the JSON body { "error": "time_off", "now": ... }); every later <see cref="Header"/> is signed with that clock. Then sign the call again, once.</summary>
+    public void UseServerTime(long nowMs) => kh.UseServerTime(nowMs);
+
     /// <summary>keys/start: this device (a parent) becomes the first keyhole of a new entry.</summary>
     public async Task<KeyholeEntry> StartAsync() => Entry(await LoginBilling.Call(kh.Start));
 

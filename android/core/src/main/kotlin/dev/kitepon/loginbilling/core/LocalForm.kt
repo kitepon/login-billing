@@ -78,6 +78,13 @@ class FileLocalStore(file: File) : PassStore {
     override fun delete() = files.delete(name)
 }
 
+/** 1.48 11.10: the kept sign-in as the product reads it: the provider and the account's hash (lowercase hex SHA-256 of provider + ":" + subject, as freeAccounts), never the subject. */
+class LocalSignIn(val provider: String, val account: String) {
+    override fun equals(other: Any?) = other is LocalSignIn && other.provider == provider && other.account == account
+    override fun hashCode() = account.hashCode()
+    override fun toString() = "LocalSignIn($provider)"
+}
+
 /** Paid until [until] (null for a one-time purchase), in [store] ("apple" or "google"; "free" for an account of [LocalConfig.freeAccounts], with no product). */
 class LocalPaid(val productId: String, val until: Instant?, val store: String)
 
@@ -318,6 +325,14 @@ class LocalForm(
     /** The phone's role (see [LocalPhone]): this device's own Google subject is the one signInLocal kept. */
     suspend fun answer(qr: LocalQr, confirm: suspend () -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered =
         LocalPhone(config.audiences, jwks, clock, connector, keyholes).answer(qr, { kept()?.let { k -> k.str("p")?.let { p -> k.str("sub")?.let { p to it } } } }, confirm, reply)
+
+    /** 1.48 11.10: whether this device is signed in, with which provider, and the account's hash; null when no sign-in is kept. */
+    fun keptSignIn(): LocalSignIn? {
+        val k = kept() ?: return null
+        val p = k.str("p"); val sub = k.str("sub")
+        if (p.isNullOrEmpty() || sub.isNullOrEmpty()) return null
+        return LocalSignIn(p, Keyholes.account(p, sub))
+    }
 
     /** Removes provider, subject and the accepted reply; nothing to tell anyone. */
     fun signOutLocal() {

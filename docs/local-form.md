@@ -48,7 +48,8 @@ Proofs: `proof_invalid`, `not_this_app`, `product_unknown`, `revoked`, `ended`, 
 | wanting device: request | `makeRequest(provider): LocalRequest` (android `makeRequest(activity, provider)`) (`qr`, `expiresAt`, `awaitPaid()`, `close()`) | `makeRequest(provider:) -> LocalRequest` | `MakeRequestAsync(provider) -> LocalRequest` (.NET Android `MakeRequestAsync(activity, provider)`) (`Qr`, `ExpiresAt`, `AwaitPaidAsync()`, `Dispose()`) |
 | wanting device: check a reply | `accept(reply)` (inside awaitPaid; public for tests) | `accept(_:)` | `Accept(reply)` (desktop only) |
 | wanting device: paid until | `paidUntil(): LocalPaid?` | `paidUntil() -> LocalPaid?` | `PaidUntil() -> LocalPaid?` |
+| the kept sign-in (1.48 11.10) | `keptSignIn(): LocalSignIn?` | `keptSignIn() -> LocalSignIn?` | `KeptSignIn() -> LocalSignIn?` |
 | phone: answer a QR (the text a scanner gave; the library's scanners pass `lbq4:` since 0.20.4) | android `answer(activity, qr, confirm)`; JVM core `answer(qr: LocalQr, confirm, reply)` | `answer(qr:confirm:)` | `AnswerAsync(activity, qr, confirm)` (.NET Android) |
 | phone: own store | `ownPurchases()`, `productDetails(ids, subscription)`, `purchase(activity, ...)` (android) | `ownPurchases()`, `purchaseLocal(_:)` | `OwnPurchasesAsync()`, `ProductDetailsAsync(...)`, `PurchaseAsync(activity, ...)` (.NET Android) |
 | sign out | `signOutLocal()` | `signOutLocal()` | `SignOutLocal()` |
-`LocalPaid` = { productId, until (none for a one-time purchase), store }.
+`LocalPaid` = { productId, until (none for a one-time purchase), store }. `LocalSignIn` = { provider, account }: account is lowercase hex SHA-256(provider + ":" + subject), the form freeAccounts is configured with; the subject itself is never given; none when no sign-in is kept.

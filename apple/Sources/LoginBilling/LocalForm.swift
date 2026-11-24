@@ -44,6 +44,12 @@ public struct LocalKeyholes: Sendable {
     }
 }
 
+/// 1.48 11.10: the kept sign-in as the product reads it: the provider and the account's hash (lowercase hex SHA-256 of "provider:subject", as freeAccounts), never the subject.
+public struct LocalSignIn: Sendable, Equatable {
+    public let provider: String
+    public let account: String
+}
+
 /// What an accepted reply says: the product, until when (nil for a one-time purchase) and which store.
 public struct LocalPaid: Sendable, Equatable {
     public let productId: String
@@ -295,6 +301,12 @@ public actor LocalForm {
         guard let add, let keyholes, let k = open.k, let r = open.r, add.key == k, add.role == r,
               Keyholes.verifyAdd(appId: keyholes.appId, add) else { return nil }
         return add
+    }
+
+    /// 1.48 11.10: whether this device is signed in, with which provider, and the account's hash; nil when no sign-in is kept.
+    public func keptSignIn() -> LocalSignIn? {
+        guard let s = keptSignin(), !s.provider.isEmpty, !s.subject.isEmpty else { return nil }
+        return LocalSignIn(provider: s.provider, account: DeviceKeys.accountHash(provider: s.provider, subject: s.subject))
     }
 
     /// The kept reply checked again against now; nil when none is kept, no sign-in is kept (1.40), or its period has ended.

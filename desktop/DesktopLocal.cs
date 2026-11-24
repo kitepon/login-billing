@@ -35,6 +35,9 @@ public sealed record LocalKeyholes(string AppId, string Role, DeviceKeys Keys, F
 /// <summary>What a reply proved: the product, when it ends (null: no end, a one-time purchase) and the store ("apple" or "google").</summary>
 public sealed record LocalPaid(string ProductId, DateTimeOffset? Until, string Store);
 
+/// <summary>1.48 11.10: the kept sign-in: its provider ("google" or "apple") and the account's hash (lowercase hex SHA-256 of "provider:subject", as FreeAccounts), never the subject.</summary>
+public sealed record LocalSignIn(string Provider, string Account);
+
 /// <summary>
 /// The phone's reply (docs/local-form.md step 5). <paramref name="Store"/>: "apple", "google" or "none". An iPhone sends Jws, an Android phone Data and Sig;
 /// Pt is the phone's fresh identity token of the same provider as the hello's (1.46: every request carries one; a reply without it is proof_invalid).
@@ -137,7 +140,16 @@ public sealed class DesktopLocal
     }
 
     /// <summary>The provider ("google" or "apple") this device is signed in with, or null.</summary>
-    public string? SignedInProvider => Kept()?["provider"]?.GetValue<string>();
+    public string? SignedInProvider => KeptSignIn()?.Provider;
+
+    /// <summary>1.48 11.10: whether this device is signed in, with which provider, and the account's hash; null when no sign-in is kept.</summary>
+    public LocalSignIn? KeptSignIn()
+    {
+        var k = Kept();
+        string? Str(string name) { try { return k?[name]?.GetValue<string>(); } catch (InvalidOperationException) { return null; } }
+        var p = Str("provider"); var sub = Str("sub");
+        return string.IsNullOrEmpty(p) || string.IsNullOrEmpty(sub) ? null : new LocalSignIn(p, DeviceKeys.AccountHash(p, sub));
+    }
 
     /// <summary>
     /// Signs this device in with Google (the system browser or <paramref name="openBrowser"/>, a loopback address of this machine, PKCE S256, scope openid, no client secret) or, 1.46, with Apple

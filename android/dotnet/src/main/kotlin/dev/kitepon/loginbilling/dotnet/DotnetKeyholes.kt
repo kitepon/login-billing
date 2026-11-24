@@ -50,6 +50,9 @@ class DotnetKeyholes(context: Context, baseUrl: String, appId: String, storageNa
     /** This device's public key (b64u point) of the kept key, or null when none. */
     fun publicKey(): String? = keys.current()?.pub()
 
+    /** 1.48 11.10: the server's now (ms) from a time_off answer of the product's own call; the next header is signed with it. */
+    fun useServerTime(nowMs: Long) = client.useServerTime(nowMs)
+
     /** The public key for this account. Another account's key is left first (keys/leave), deleted, and a new one made. */
     fun switchTo(provider: String, subject: String, cb: Callback) = bridge.run(cb) { keys.switchTo(provider, subject) { client.leave() }.pub() }
 

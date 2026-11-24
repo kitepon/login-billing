@@ -47,6 +47,10 @@ public final class KeyholeClient: @unchecked Sendable {
         return Keyholes.headerValue(key: pub, t: t, nonce: nonce, signature: s)
     }
 
+    /// 1.48 11.10: for a product that signs its own calls with `header`: when its own call is refused with 401 time_off, give the answer's "now" (the server's ms,
+    /// from the JSON body { "error": "time_off", "now": ... }); every later header is signed with that clock. Then sign the call again with a new header, once.
+    public func useServerTime(_ nowMs: Int64) { lock.withLock { offset = nowMs - clock() } }
+
     /// The first device of an entry: a parent. Answers the new entry.
     public func start() async throws -> KeyholeEntry { try await post("keys/start", ["role": "parent"]) }
 

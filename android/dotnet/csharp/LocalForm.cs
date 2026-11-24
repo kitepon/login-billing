@@ -19,6 +19,9 @@ public sealed record LocalConfig(IReadOnlyList<string> Audiences, LocalAppleRule
 public sealed record LocalKeyholes(string AppId, string Role);
 /// <summary>Paid until <paramref name="Until"/> (null for a one-time purchase), in <paramref name="Store"/> ("apple" or "google"; "free" with an empty product id for a listed account, 1.43).</summary>
 public sealed record LocalPaid(string ProductId, DateTimeOffset? Until, string Store);
+
+/// <summary>1.48 11.10: the kept sign-in: its provider ("google" or "apple") and the account's hash (lowercase hex SHA-256 of "provider:subject", as FreeAccounts), never the subject.</summary>
+public sealed record LocalSignIn(string Provider, string Account);
 /// <summary>A paid purchase this phone holds; the token and signature stay in the library.</summary>
 public sealed record OwnPurchase(IReadOnlyList<string> Products);
 /// <summary>What the phone did with a QR: Taken (reply accepted), NoPurchase (it holds none; said so), Declined (the person said no; nothing sent).</summary>
@@ -83,6 +86,9 @@ public sealed class LocalForm(Context context, string serverClientId, LocalConfi
 
     /// <summary>The kept reply checked again against now (call at every app opening); null when none or ended: make a new request.</summary>
     public LocalPaid? PaidUntil() => lf.PaidUntilJson() is { } json ? JsonSerializer.Deserialize(json, Wire.Default.LocalPaid) : null;
+
+    /// <summary>1.48 11.10: whether this device is signed in, with which provider, and the account's hash; null when no sign-in is kept.</summary>
+    public LocalSignIn? KeptSignIn() => lf.KeptSignInJson() is { } json ? JsonSerializer.Deserialize(json, Wire.Default.LocalSignIn) : null;
 
     /// <summary>The phone's role: reads <paramref name="qr"/>, checks it is this phone's own account (other_account), asks <paramref name="confirm"/>, sends this phone's purchase.</summary>
     public async Task<LocalAnswered> AnswerAsync(Activity activity, string qr, Func<Task<bool>> confirm) =>

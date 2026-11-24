@@ -716,12 +716,14 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             Check(paid == new LocalPaid("monthly", DateTimeOffset.FromUnixTimeSeconds(nowSec - 60).AddDays(31), "google"), "1.36 local form: a Play proof counts 31 days from pt's iat");
             Check(await Refuses(port), "1.36 local form: the listener is closed once a reply is taken");
             Check(local.PaidUntil() == paid && local.SignedInProvider == "google" && keyFetches == 1, "1.36 local form: kept and checked again (Google's keys fetched once)");
+            Check(local.KeptSignIn() == new LocalSignIn("google", Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("google:subject-A")))) && !local.KeptSignIn()!.ToString().Contains("subject-A"), "1.48 11.10 local form: the kept sign-in reads as provider and account hash, never the subject");
             Check(Outcome(() => { local.Accept(new LocalReply(id, "google")); return "ok"; }) == "error:request_gone", "1.36 local form: a second reply finds no open request");
             local.Clock = () => paid.Until!.Value.AddSeconds(1);
             Check(local.PaidUntil() is null, "1.36 local form: a Play proof ends with its period");
             local.Clock = () => now;
             local.SignOutLocal();
             Check(local.PaidUntil() is null && local.SignedInProvider is null && kept.Read() is null, "1.36 local form: sign-out removes what is kept");
+            Check(local.KeptSignIn() is null, "1.48 11.10 local form: signed out, no kept sign-in");
         }
 
         // Apple, from an iPhone to a device that is not Apple's (1.46): the device signed in with Apple itself, its token in the hello and its hash in the QR; pt is the iPhone's, of the same subject; the proof's own end.
@@ -1693,6 +1695,12 @@ if (!OperatingSystem.IsWindows())
     });
     var client = new KeyholeClient(baseUri, appId, keys, fake);
 
+    // 1.48 11.10: a product's own call refused for the time gives back the answer's "now"; the next header is signed with it
+    var before = long.Parse(System.Text.RegularExpressions.Regex.Match(client.Header("GET", new Uri(baseUri, "x"), [])!, " t=(\\d+) ").Groups[1].Value);
+    client.UseServerTime(before + 300_000);
+    var after = long.Parse(System.Text.RegularExpressions.Regex.Match(client.Header("GET", new Uri(baseUri, "x"), [])!, " t=(\\d+) ").Groups[1].Value);
+    Check(Math.Abs(after - before - 300_000) < 5_000, "1.48 11.10 keyholes client: UseServerTime sets the clock the next header is signed with");
+    client.UseServerTime(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     var started = await client.StartAsync();
     Check(started == new KeyholeEntry("E1", "parent") && seen[0].Path == "/auth/v1/keys/start" && seen[0].Body == "{\"role\":\"parent\"}", "keyholes client: start posts the parent role and reads entry and role");
     Check(calls == 1, "keyholes client: a good signature is accepted by the server's checks (header fields, signature, origin, time)");
