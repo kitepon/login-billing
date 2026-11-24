@@ -81,7 +81,7 @@ enum LF {
 
     @Test func theKeptSignInIsReadableAsProviderAndAccountHashNeverTheSubject() async throws {
         // 1.48 11.10: a product shows "signed in" and gets the hash freeAccounts is configured with
-        let d = Self.device()
+        let d = LF.device()
         #expect(await d.keptSignIn() == nil)
         try await d.signInLocal("google")
         let hex = SHA256.hash(data: Data("google:acct-1".utf8)).map { String(format: "%02x", $0) }.joined()

@@ -280,9 +280,9 @@ struct KeyholeVectors {
         let stub = Stub { _ in .init(body: "{}") }
         let (client, _, _) = try await Self.make(stub)
         let url = stub.baseURL.appendingPathComponent("x")
-        #expect(try Self.parse(try #require(client.header(method: "GET", url: url, body: Data()))).t == clockNow)
-        client.useServerTime(clockNow + 300_000)
-        #expect(try Self.parse(try #require(client.header(method: "GET", url: url, body: Data()))).t == clockNow + 300_000)
+        #expect(try Self.parse(try #require(client.header(method: "GET", url: url, body: Data()))).t == Self.clockNow)
+        client.useServerTime(Self.clockNow + 300_000)
+        #expect(try Self.parse(try #require(client.header(method: "GET", url: url, body: Data()))).t == Self.clockNow + 300_000)
     }
 
     @Test func startSendsASignedRequestWithTheDocumentedFields() async throws {
