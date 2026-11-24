@@ -4,17 +4,14 @@ using System.Text.Json.Nodes;
 
 namespace Kitepon.LoginBilling.Desktop;
 
-/// <summary>
-/// What the device keeps: the opaque pass, its kind ("signed", "handoff", "store") and K when a sign-in gave it. <paramref name="Origin"/>
-/// (contract 1.29): the base origin of the instance that wrote it; null in a record from before 0.18.6, which is read as the instance's own.
-/// </summary>
-public sealed record StoredPass(string Pass, string Kind, string? K, string? Origin = null)
+/// <summary>What the device keeps: the local form's record (Pass holds its JSON, Kind is "local").</summary>
+public sealed record StoredPass(string Pass, string Kind, string? K)
 {
-    // Neither the pass nor K is ever printed.
+    // Neither the record nor K is ever printed.
     public override string ToString() => "StoredPass(" + Kind + ")";
 }
 
-/// <summary>Where the pass lives. A read error throws; it is never read as "no pass". A store that does not exist yet is "no pass" (contract 1.23).</summary>
+/// <summary>Where the record lives. A read error throws; it is never read as "no record". A store that does not exist yet is "no record" (contract 1.23).</summary>
 public interface IPassStore
 {
     StoredPass? Read();
@@ -31,17 +28,16 @@ public sealed class MemoryPassStore : IPassStore
 }
 
 /// <summary>
-/// The pass in one file (contract section 7): on Windows sealed with DPAPI for the current user; elsewhere a file only its owner can read
-/// (0600 in a 0700 folder). Written to a temporary file and moved into place, so a crash never leaves half a pass.
+/// The record in one file (contract section 7): on Windows sealed with DPAPI for the current user; elsewhere a file only its owner can read
+/// (0600 in a 0700 folder). Written to a temporary file and moved into place, so a crash never leaves half a record.
 /// </summary>
 public sealed class FilePassStore(string path) : IPassStore
 {
-    /// <summary>Contract 1.29: two stores on one file are one store (StoreClaims).</summary>
     internal string FullPath => Path.GetFullPath(path);
 
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("kitepon-login-billing");
 
-    /// <summary>The usual place: %LOCALAPPDATA%\app\login-billing\pass, or $XDG_DATA_HOME (~/.local/share)/app/login-billing/pass.</summary>
+    /// <summary>The usual place of the app's store file: %LOCALAPPDATA%\app\login-billing\pass, or $XDG_DATA_HOME (~/.local/share)/app/login-billing/pass; the local form keeps its record beside it (<see cref="LocalStore.ForApp"/>).</summary>
     public static FilePassStore ForApp(string app)
     {
         var root = OperatingSystem.IsWindows()
@@ -58,7 +54,7 @@ public sealed class FilePassStore(string path) : IPassStore
             var bytes = File.ReadAllBytes(path);
             if (OperatingSystem.IsWindows()) bytes = ProtectedData.Unprotect(bytes, Entropy, DataProtectionScope.CurrentUser);
             var o = JsonNode.Parse(bytes)!.AsObject();
-            return new StoredPass(o["pass"]!.GetValue<string>(), o["kind"]!.GetValue<string>(), o["k"]?.GetValue<string>(), o["origin"]?.GetValue<string>());
+            return new StoredPass(o["pass"]!.GetValue<string>(), o["kind"]!.GetValue<string>(), o["k"]?.GetValue<string>());
         }
         catch (Exception) { throw new LoginBillingException("pass_store_unavailable"); }
     }
@@ -67,7 +63,6 @@ public sealed class FilePassStore(string path) : IPassStore
     {
         var json = new JsonObject { ["pass"] = pass.Pass, ["kind"] = pass.Kind };
         if (pass.K is not null) json["k"] = pass.K;
-        if (pass.Origin is not null) json["origin"] = pass.Origin;
         var bytes = Encoding.UTF8.GetBytes(json.ToJsonString());
         try
         {
@@ -98,40 +93,5 @@ public sealed class FilePassStore(string path) : IPassStore
         try { File.Delete(path); }
         catch (DirectoryNotFoundException) { }
         catch (Exception) { throw new LoginBillingException("pass_store_unavailable"); }
-    }
-}
-
-/// <summary>
-/// Contracts 1.29 and 1.30: a kept record carries the origin of the instance that wrote it. Another origin's record is never sent: to this
-/// instance it is no pass (1.30); its next sign-in replaces it whole with its own and its origin, and a sign-out removes it without a server
-/// call. A record from before 0.18.6 has no origin: it is read as before and gets the origin at its next write.
-/// </summary>
-internal sealed class OriginStore(IPassStore inner, string origin) : IPassStore
-{
-    public StoredPass? Read() => inner.Read() is { } p && (p.Origin is null || p.Origin == origin) ? p : null;
-    public void Write(StoredPass pass) => inner.Write(pass with { Origin = origin });
-    public void Delete() => inner.Delete();
-}
-
-/// <summary>
-/// Contract 1.29: in one process, an instance on a store that a live instance of another origin uses is refused when it is made (store_in_use,
-/// a programming error). The same origin may make it again. A FilePassStore is told apart by its full path, a store of the product's by its
-/// reference; two objects of the product's over one place cannot be told apart (the record's origin still keeps the pass from the wrong server).
-/// </summary>
-internal static class StoreClaims
-{
-    private sealed record Claim(object Key, string Origin, WeakReference Owner);
-    private static readonly List<Claim> claims = [];
-
-    public static void Take(IPassStore store, string origin, object owner)
-    {
-        object key = store is FilePassStore f ? f.FullPath : new WeakReference(store);
-        bool Same(Claim c) => key is string path ? c.Key is string p && p == path : c.Key is WeakReference w && ReferenceEquals(w.Target, store);
-        lock (claims)
-        {
-            claims.RemoveAll(c => !c.Owner.IsAlive || (c.Key is WeakReference w && !w.IsAlive));
-            if (claims.Any(c => Same(c) && c.Origin != origin)) throw new InvalidOperationException("store_in_use");
-            claims.Add(new Claim(key, origin, new WeakReference(owner)));
-        }
     }
 }

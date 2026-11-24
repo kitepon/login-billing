@@ -31,7 +31,7 @@ public sealed class MemoryDeviceKeyStore : IDeviceKeyStore
 
 /// <summary>
 /// Linux (and any non-Windows OS): the key as PKCS8 in one file only its user can read (0600 in a 0700 folder), written to a temporary file and
-/// moved into place, as the pass is.
+/// moved into place, as the local record is.
 /// </summary>
 [UnsupportedOSPlatform("windows")]
 public sealed class FileDeviceKeyStore(string path) : IDeviceKeyStore
