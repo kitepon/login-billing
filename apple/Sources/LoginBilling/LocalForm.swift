@@ -17,9 +17,11 @@ public struct LocalRules: Sendable {
     public var googleClientId: String?
     /// How long a Play reply counts, from the phone's token (31 when none is given).
     public var playDays: Int
-    public init(apple: AppleRules, play: PlayRules? = nil, audiences: [String], googleClientId: String? = nil, playDays: Int = 31) {
+    /// 1.43: accounts that count as paid on this device with no purchase, by its own kept sign-in only: lowercase hex SHA-256 of provider + ":" + subject (hashes, never raw subjects); compared in lowercase.
+    public var freeAccounts: [String]
+    public init(apple: AppleRules, play: PlayRules? = nil, audiences: [String], googleClientId: String? = nil, playDays: Int = 31, freeAccounts: [String] = []) {
         precondition(playDays >= 1, "playDays must be at least 1") // 1.38: product configuration, never attacker input
-        self.apple = apple; self.play = play; self.audiences = audiences; self.googleClientId = googleClientId; self.playDays = playDays
+        self.apple = apple; self.play = play; self.audiences = audiences; self.googleClientId = googleClientId; self.playDays = playDays; self.freeAccounts = freeAccounts
     }
 }
 
@@ -239,9 +241,17 @@ public actor LocalForm {
     /// The kept reply checked again against now; nil when none is kept, no sign-in is kept (1.40), or its period has ended.
     public func paidUntil() -> LocalPaid? {
         // 1.40: a paid record never pays without its sign-in (1.31: a sign-out whose paid-record delete failed still leaves the device unpaid).
-        guard keptSignin() != nil else { return nil }
+        guard let own = keptSignin() else { return nil }
+        if isFree(own.provider, own.subject) { return Self.free } // 1.43: before any paid record is read
         guard let data = try? store.read(Self.paidAccount), let kept = try? JSONDecoder().decode(Kept.self, from: data) else { return nil }
         return try? evaluate(kept, now: seams.now())
+    }
+
+    private static let free = LocalPaid(productId: "", until: nil, store: "free")
+
+    private func isFree(_ provider: String, _ subject: String) -> Bool {
+        let hash = SHA256.hash(data: Data("\(provider):\(subject)".utf8)).map { String(format: "%02x", $0) }.joined()
+        return rules.freeAccounts.contains { $0.lowercased() == hash }
     }
 
     private func evaluate(_ k: Kept, now: Date) throws -> LocalPaid {
