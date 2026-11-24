@@ -12,17 +12,11 @@ import java.net.SocketTimeoutException
 import java.net.URLDecoder
 import java.security.SecureRandom
 
-/** How long a web sign-in lives at the operator (contract 1.20, webLoginMinutes); a part waits for its return this long at most. */
+/** How long a part waits for a browser sign-in's return at most. */
 const val WEB_LOGIN_MS = 10 * 60_000L
 
-/** A platform return (the Auth Tab) puts the platform's numeric failure reason under this key; it becomes LoginBillingException.reason. */
-const val REASON_PARAM = "lb_reason"
-
-/** The server's fixed list of web sign-in reasons (1.21); anything else in a return is not passed on. */
-val WEB_REASON = Regex("^(provider_denied|internal|exchange_failed:[a-z_]{1,40}|token_invalid:(signature|issuer|audience|expiry|nonce))$")
-
 /**
- * Where the operator sends the browser that signed in (contract 1.20, design 2.3): a place on this same machine that only this app reads.
+ * Where the browser that signed in is sent back to: a place on this same machine that only this app reads.
  * [await] answers the return's query parameters (result, or error) or null when nothing came in time. A part never accepts a result typed in by hand.
  */
 interface WebReturn : Closeable {
@@ -46,7 +40,7 @@ class LoopbackReturn : WebReturn {
 
     override suspend fun await(timeoutMs: Long): Map<String, String>? = await(timeoutMs, null)
 
-    /** With [state] (1.48): the return counts only with it, GET and POST alike. With none (the operator form's return, which carries no state of ours) a GET is taken as before; a POST always needs its own "<path token>.<port>". */
+    /** With [state] (1.48): the return counts only with it, GET and POST alike. With none a GET is taken as before; a POST always needs its own "<path token>.<port>". */
     suspend fun await(timeoutMs: Long, state: String?): Map<String, String>? = withContext(Dispatchers.IO) {
         val deadline = System.nanoTime() + timeoutMs * 1_000_000
         try {

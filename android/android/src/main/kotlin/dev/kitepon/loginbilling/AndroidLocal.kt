@@ -61,7 +61,7 @@ internal fun Purchase.held() = Held(OwnPurchase(originalJson, signature, product
 
 /**
  * Only PURCHASED ones count (a pending purchase has nothing to prove yet). One PURCHASED and not acknowledged is acknowledged here
- * (1.36: there is no server of the operator to do it, and Google refunds one not acknowledged within three days); a failed
+ * (1.36: there is no server to do it, and Google refunds one not acknowledged within three days); a failed
  * acknowledge leaves the purchase in the answer, and the next call tries again.
  */
 internal suspend fun ownOf(held: List<Held>, acknowledge: suspend (String) -> Unit): List<OwnPurchase> =
@@ -69,7 +69,7 @@ internal suspend fun ownOf(held: List<Held>, acknowledge: suspend (String) -> Un
         if (!h.acknowledged) try { acknowledge(h.own.purchaseToken) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }.map { it.own }
 
-/** The storage name of the local form's own folder and key alias (1.36); the hosted form keeps its own. */
+/** The storage name of the local form's own folder and key alias (1.36). */
 const val DEFAULT_LOCAL_STORAGE = "login_billing_local"
 
 private const val ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK" // API 37; not in compileSdk 36

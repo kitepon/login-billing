@@ -52,11 +52,11 @@ public sealed class LocalRequest : IDisposable
 
     /// <summary>Waits until the phone's reply is accepted (unreachable_same_wifi, request_expired after 10 minutes, or the reply's refusal).</summary>
     /// <summary>1.52 (11.12): keeps this request's own checked sign-in with no second sheet, then ends the request. Call it when the person chooses "start here", then start. request_gone once the request is no longer open.</summary>
-    public async Task KeepSignInAsync() => await LoginBilling.Call(cb => form.KeepSignIn(handle, cb));
+    public async Task KeepSignInAsync() => await Calls.Call(cb => form.KeepSignIn(handle, cb));
 
     public async Task<LocalPaid> AwaitPaidAsync()
     {
-        try { return JsonSerializer.Deserialize((await LoginBilling.Call(cb => form.AwaitPaid(handle, cb)))!, Wire.Default.LocalPaid)!; }
+        try { return JsonSerializer.Deserialize((await Calls.Call(cb => form.AwaitPaid(handle, cb)))!, Wire.Default.LocalPaid)!; }
         finally { Add = form.AddOf(handle) is { } json ? JsonSerializer.Deserialize(json, Wire.Default.KeyholeAdd) : null; }
     }
 
@@ -76,21 +76,21 @@ public sealed class LocalForm(Context context, string serverClientId, LocalConfi
     private readonly DotnetLocalForm lf = new(context.ApplicationContext ?? context, serverClientId, JsonSerializer.Serialize(config, Wire.Default.LocalConfig), storageName,
         log is null ? null : new LogBridge(log), keyholes?.AppId);
 
-    /// <summary>1.53 (11.12): true for exactly what the library's own scanner accepts (the join link, the bare lbq4 text, the older form's handoff QR). An in-app reader hands every scanned text here first and, when true, to <see cref="AnswerAsync(Activity, string, Func{Task{bool}})"/>; it never matches the library's forms itself.</summary>
+    /// <summary>1.53 (11.12): true for exactly what the library's own scanner accepts (the join link and the bare lbq4 text; the older lbq1 and lbq2 texts are refused). An in-app reader hands every scanned text here first and, when true, to <see cref="AnswerAsync(Activity, string, Func{Task{bool}})"/>; it never matches the library's forms itself.</summary>
     public static bool IsLibraryQR(string text) => DotnetQr.IsLibraryQR(text);
 
     /// <summary>A product duty: call in the activity's OnCreate (before it starts), so the library can ask for local network access where Android requires it.</summary>
     public void RegisterLocalNetwork(Activity activity) => lf.RegisterLocalNetwork(activity);
 
     /// <summary>Google sign-in by Credential Manager, or Apple's web sign-in in a Custom Tab when <see cref="LocalConfig.AppleWeb"/> is given (else "apple" is provider_unsupported); keeps provider and subject.</summary>
-    public Task SignInLocalAsync(Activity activity, string provider = "google") => LoginBilling.Call(cb => lf.SignInLocal(activity, provider, cb));
+    public Task SignInLocalAsync(Activity activity, string provider = "google") => Calls.Call(cb => lf.SignInLocal(activity, provider, cb));
 
     /// <summary>
     /// Listens on this device's private addresses and returns the request to show. "google" (or "apple", 1.46) signs in itself (a fresh token made for this request, also with
     /// nothing kept: never signin_required) and a subject other than the kept one replaces it when the reply is accepted (1.38). No private address: unreachable_same_wifi.
     /// </summary>
     public async Task<LocalRequest> MakeRequestAsync(Activity activity, string provider = "google", bool handOver = false) =>
-        new(lf, JsonSerializer.Deserialize((await LoginBilling.Call(cb => lf.MakeRequest(activity, provider, handOver, cb)))!, Wire.Default.MadeRequest)!);
+        new(lf, JsonSerializer.Deserialize((await Calls.Call(cb => lf.MakeRequest(activity, provider, handOver, cb)))!, Wire.Default.MadeRequest)!);
 
     /// <summary>The kept reply checked again against now (call at every app opening); null when none or ended: make a new request.</summary>
     public LocalPaid? PaidUntil() => lf.PaidUntilJson() is { } json ? JsonSerializer.Deserialize(json, Wire.Default.LocalPaid) : null;
@@ -100,11 +100,11 @@ public sealed class LocalForm(Context context, string serverClientId, LocalConfi
 
     /// <summary>The phone's role: reads <paramref name="qr"/>, checks it is this phone's own account (other_account), asks <paramref name="confirm"/>, sends this phone's purchase.</summary>
     public async Task<LocalAnswered> AnswerAsync(Activity activity, string qr, Func<Task<bool>> confirm) =>
-        Answered(await LoginBilling.Call(cb => lf.Answer(activity, qr, new ConfirmBridge(confirm), cb)));
+        Answered(await Calls.Call(cb => lf.Answer(activity, qr, new ConfirmBridge(confirm), cb)));
 
     /// <summary>1.54: <see cref="AnswerAsync(Activity, string, Func{Task{bool}})"/> whose <paramref name="confirm"/> is told the role the wanting device asks for as its hello says it: "parent" (a hand-over of the parent role), "child" (a child's add), or null when the hello carried none.</summary>
     public async Task<LocalAnswered> AnswerAsync(Activity activity, string qr, Func<string?, Task<bool>> confirm) =>
-        Answered(await LoginBilling.Call(cb => lf.AnswerWithRole(activity, qr, new RoleConfirmBridge(confirm), cb)));
+        Answered(await Calls.Call(cb => lf.AnswerWithRole(activity, qr, new RoleConfirmBridge(confirm), cb)));
 
     private static LocalAnswered Answered(string? r) => r switch
     {
@@ -115,18 +115,18 @@ public sealed class LocalForm(Context context, string serverClientId, LocalConfi
 
     /// <summary>Every paid purchase Play holds for this device.</summary>
     public async Task<IReadOnlyList<OwnPurchase>> OwnPurchasesAsync() =>
-        JsonSerializer.Deserialize((await LoginBilling.Call(lf.OwnPurchases))!, Wire.Default.OwnPurchaseArray)!;
+        JsonSerializer.Deserialize((await Calls.Call(lf.OwnPurchases))!, Wire.Default.OwnPurchaseArray)!;
 
     /// <summary>What Play knows of these products. Call it before <see cref="PurchaseAsync"/>, which buys by product id.</summary>
     public async Task<ProductInfo[]> ProductDetailsAsync(IEnumerable<string> productIds, bool subscription)
     {
         var ids = JsonSerializer.Serialize(productIds.ToArray(), Wire.Default.StringArray);
-        return JsonSerializer.Deserialize((await LoginBilling.Call(cb => lf.ProductDetails(ids, subscription, cb)))!, Wire.Default.ProductInfoArray)!;
+        return JsonSerializer.Deserialize((await Calls.Call(cb => lf.ProductDetails(ids, subscription, cb)))!, Wire.Default.ProductInfoArray)!;
     }
 
     /// <summary>The Play purchase screen with no account mark; the paid purchase, acknowledged, or null when cancelled or pending.</summary>
     public async Task<OwnPurchase?> PurchaseAsync(Activity activity, string productId, string? offerToken = null) =>
-        await LoginBilling.Call(cb => lf.Purchase(activity, productId, offerToken, cb)) is { } json ? JsonSerializer.Deserialize(json, Wire.Default.OwnPurchase) : null;
+        await Calls.Call(cb => lf.Purchase(activity, productId, offerToken, cb)) is { } json ? JsonSerializer.Deserialize(json, Wire.Default.OwnPurchase) : null;
 
     /// <summary>Removes provider, subject and the accepted reply; nothing to tell anyone.</summary>
     public void SignOutLocal() => lf.SignOutLocal();

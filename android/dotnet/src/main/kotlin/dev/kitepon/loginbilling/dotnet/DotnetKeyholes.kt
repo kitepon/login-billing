@@ -17,7 +17,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /**
- * The keyholes of contract 1.47 (docs/keyholes.md) for a .NET Android app: translation only, as [DotnetLoginBilling]; every rule stays in [KeyholeClient].
+ * The keyholes of contract 1.47 (docs/keyholes.md) for a .NET Android app: translation only; every rule stays in [KeyholeClient].
  * [baseUrl] is the product's keys prefix (the routes are <baseUrl>/keys/...). The key lives in the Android Keystore under the [storageName] instance (1.24); [DotnetLocalForm] under the same name uses the same store and, when another account signs in, this client's leave (1.48).
  * Keys, signatures and nonces never come out, except the public key and the header value for the product's own HTTP stack.
  */

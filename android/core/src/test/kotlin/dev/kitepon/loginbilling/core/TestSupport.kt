@@ -26,8 +26,3 @@ abstract class ServerTest {
     val wire = WireClient(server.url("/auth/v1").toString().trimEnd('/'), timeoutMs = 5_000)
     @After fun stop() { server.close() }
 }
-
-const val SLOT = "AAAAAAAAAAAAAAAAAAAAAA"
-
-/** Contract 1.29: what the pass store holds, without the origin the part keeps beside it ("o1 <origin> <pass>"; older records have none). */
-fun PassStore.kept(): String? = get()?.let { if (it.startsWith("o1 ")) it.substringAfter(' ').substringAfter(' ') else it }
