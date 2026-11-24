@@ -1166,7 +1166,7 @@ class LocalDirectTest {
         val keys = MemoryDeviceKeys()
         val left = mutableListOf<String>()
         val who = arrayOf("subject-A")
-        val f = LocalForm(config(), GoogleTokenSource { n -> google(who[0], n) }, null, MemoryPassStore(), jwks, loopback, TestClock(now0), pollMs = 20, keyholes = LocalKeyholes(appId, keys, leave = { k -> left += k.pub() }))
+        val f = LocalForm(config(), GoogleTokenSource { n -> google(who[0], n) }, null, MemoryPassStore(), jwks, loopback, TestClock(now0), pollMs = 20, keyholes = LocalKeyholes(appId, keys) { k -> left += k.pub() })
         f.signInLocal("google")
         val keyA = keys.current()!!.pub()
         assertEquals(keys.keptFor("google", "subject-A")!!.pub(), keyA)

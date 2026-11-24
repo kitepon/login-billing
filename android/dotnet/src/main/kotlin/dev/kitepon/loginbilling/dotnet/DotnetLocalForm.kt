@@ -53,7 +53,7 @@ class DotnetLocalForm(context: Context, serverClientId: String, configJson: Stri
         // 1.48: the one store of this storage name (shared with DotnetKeyholes) and, when a DotnetKeyholes of that name exists, its client's leave.
         val keyName = storageName ?: DEFAULT_STORAGE
         val keyholes = if (keyholesAppId != null) {
-            LocalKeyholes(keyholesAppId, KeyRegistry.process.keysFor(keyName) { AndroidDeviceKeys(context.applicationContext, keyName) }, KeyRegistry.process.leaveFor(keyName), KeyRegistry.process.admitFor(keyName))
+            LocalKeyholes(keyholesAppId, KeyRegistry.process.keysFor(keyName) { AndroidDeviceKeys(context.applicationContext, keyName) }, admit = KeyRegistry.process.admitFor(keyName), leave = KeyRegistry.process.leaveFor(keyName))
         } else null
         AndroidLocal(context, serverClientId, parseLocalConfig(configJson), storageName = storageName ?: DEFAULT_LOCAL_STORAGE, log = { log?.line(it) }, keyholes = keyholes)
     }

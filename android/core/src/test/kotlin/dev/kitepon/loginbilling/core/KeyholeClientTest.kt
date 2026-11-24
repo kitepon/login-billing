@@ -67,7 +67,7 @@ class KeyholeClientTest : ServerTest() {
         val browser = Keyholes.newSoftwareKey().second
         val add = Keyholes.signAdd(appId, keys.current()!!, browser, "child", now)
         server.enqueue(reply(200, """{"entry":"E","role":"child"}"""))
-        assertEquals(KeyholeEntry("E", "child"), client.admit(add))
+        client.admit(add)
         val req = server.takeRequest()
         assertEquals("POST", req.method)
         assertEquals("/auth/v1/keys/admit", req.url.encodedPath)

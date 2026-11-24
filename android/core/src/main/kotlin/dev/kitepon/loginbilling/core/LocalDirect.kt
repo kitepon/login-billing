@@ -489,7 +489,7 @@ class LocalPhone(
         val now = own() ?: throw LoginBillingException("signin_required")
         if (now != checked) throw LoginBillingException("other_account")
         val signer = keyholes.keys.keptFor(checked.first, checked.second) ?: throw LoginBillingException("no_key")
-        admit(Keyholes.signAdd(keyholes.appId, signer, qr.key, "child", clock.millis()))
+        admit.admit(Keyholes.signAdd(keyholes.appId, signer, qr.key, "child", clock.millis()))
         return LocalAnswered.Taken
     }
 

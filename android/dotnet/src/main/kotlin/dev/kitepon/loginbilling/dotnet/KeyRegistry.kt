@@ -1,6 +1,7 @@
 package dev.kitepon.loginbilling.dotnet
 
 import dev.kitepon.loginbilling.core.Add
+import dev.kitepon.loginbilling.core.BrowserAdmit
 import dev.kitepon.loginbilling.core.DeviceKey
 import dev.kitepon.loginbilling.core.DeviceKeys
 import dev.kitepon.loginbilling.core.LoginBillingException
@@ -14,7 +15,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal class KeyRegistry {
     private val keys = ConcurrentHashMap<String, DeviceKeys>()
     private val leaves = ConcurrentHashMap<String, suspend (DeviceKey) -> Unit>()
-    private val admits = ConcurrentHashMap<String, suspend (Add) -> Unit>()
+    private val admits = ConcurrentHashMap<String, BrowserAdmit>()
 
     fun keysFor(storageName: String, make: () -> DeviceKeys): DeviceKeys = keys.computeIfAbsent(storageName) { make() }
 
@@ -23,9 +24,11 @@ internal class KeyRegistry {
     /** Looked up when it runs, so the order in which the two facades are made does not matter. */
     fun leaveFor(storageName: String): suspend (DeviceKey) -> Unit = { key -> leaves[storageName]?.invoke(key) }
 
-    fun registerAdmit(storageName: String, admit: suspend (Add) -> Unit) { admits[storageName] = admit }
+    fun registerAdmit(storageName: String, admit: BrowserAdmit) { admits[storageName] = admit }
 
-    fun admitFor(storageName: String): suspend (Add) -> Unit = { add -> (admits[storageName] ?: throw LoginBillingException("admit_missing"))(add) }
+    fun admitFor(storageName: String): BrowserAdmit = object : BrowserAdmit {
+        override suspend fun admit(add: Add) { (admits[storageName] ?: throw LoginBillingException("admit_missing")).admit(add) }
+    }
 
     companion object { val process = KeyRegistry() }
 }

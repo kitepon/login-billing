@@ -49,7 +49,7 @@ class BrowserAdmitTest : ServerTest() {
     private val phoneKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
     private val client = KeyholeClient(origin, appId, phoneKeys, wire, clock)
     private val phoneKey = phoneKeys.current()!!.pub()
-    private fun phone(keyholes: LocalKeyholes? = LocalKeyholes(appId, phoneKeys, admit = { client.admit(it) })) =
+    private fun phone(keyholes: LocalKeyholes? = LocalKeyholes(appId, phoneKeys, admit = client)) =
         LocalPhone(listOf(aud, "apple-services.example"), jwks, clock, keyholes = keyholes)
 
     private fun own(provider: String? = "google", sub: String = "subject-A"): () -> Pair<String, String>? = { provider?.let { it to sub } }
@@ -81,7 +81,7 @@ class BrowserAdmitTest : ServerTest() {
         val keys = MemoryDeviceKeys().also { it.keyFor("apple", "apple-sub") }
         val c = KeyholeClient(origin, appId, keys, wire, clock)
         server.enqueue(reply(200, """{"entry":"E","role":"child"}"""))
-        val p = phone(LocalKeyholes(appId, keys, admit = { c.admit(it) }))
+        val p = phone(LocalKeyholes(appId, keys, admit = c))
         assertEquals(LocalAnswered.Taken, p.answerBrowser(qr("apple", "apple-sub", audience = "apple-services.example"), own("apple", "apple-sub")) { true })
         val req = server.takeRequest()
         assertEquals(keys.current()!!.pub(), Regex("k=(\\S+)").find(req.headers[KEYHOLE_HEADER]!!)!!.groupValues[1])
@@ -122,7 +122,7 @@ class BrowserAdmitTest : ServerTest() {
         val empty = MemoryDeviceKeys()
         val other = MemoryDeviceKeys().also { it.keyFor("google", "subject-B") }
         for (keys in listOf(empty, other)) {
-            val p = phone(LocalKeyholes(appId, keys, admit = { client.admit(it) }))
+            val p = phone(LocalKeyholes(appId, keys, admit = client))
             assertEquals("no_key", failure { p.answerBrowser(qr(), own()) { true } }.code)
         }
         assertEquals(0, server.requestCount)
@@ -142,9 +142,25 @@ class BrowserAdmitTest : ServerTest() {
         assertEquals(403, e.status)
     }
 
+    // A trailing lambda is the leave (the idiom before 1.57), with admit = client given by name: both are used by one form.
+    @Test fun aTrailingLambdaStillBindsToLeaveWhileAdmitIsTheClient() = runBlocking {
+        val left = mutableListOf<String>()
+        val store = MemoryPassStore().also { it.set("""{"p":"google","sub":"subject-A"}""") }
+        var who = "subject-A"
+        val form = LocalForm(LocalConfig(listOf(aud)), GoogleTokenSource { n -> jwt(issuer("google"), who, n, clock.instant(), aud) }, null, store, jwks, clock = clock,
+            keyholes = LocalKeyholes(appId, phoneKeys, admit = client) { left += it.pub() })
+        server.enqueue(reply(200, """{"entry":"E","role":"child"}"""))
+        assertEquals(LocalAnswered.Taken, form.answer(qr(), { true }) { _, _ -> error("no purchase is asked") })
+        admitted(server.takeRequest())
+        assertTrue(left.isEmpty())
+        who = "subject-B"
+        form.signInLocal("google")
+        assertEquals(listOf(phoneKey), left)
+    }
+
     @Test fun theLocalFormRoutesABrowsersTextToIt() = runBlocking {
         val store = MemoryPassStore().also { it.set("""{"p":"google","sub":"subject-A"}""") }
-        val form = LocalForm(LocalConfig(listOf(aud)), null, null, store, jwks, clock = clock, keyholes = LocalKeyholes(appId, phoneKeys, admit = { client.admit(it) }))
+        val form = LocalForm(LocalConfig(listOf(aud)), null, null, store, jwks, clock = clock, keyholes = LocalKeyholes(appId, phoneKeys, admit = client))
         server.enqueue(reply(200, """{"entry":"E","role":"child"}"""))
         assertEquals(LocalAnswered.Taken, form.answer(qr(), { true }) { _, _ -> error("no purchase is asked") })
         admitted(server.takeRequest())

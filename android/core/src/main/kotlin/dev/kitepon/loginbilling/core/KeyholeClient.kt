@@ -14,7 +14,7 @@ import java.time.Clock
  * The header goes only to that origin. A server clock that disagrees is learned once from `time_off` (the offset applies to every later call).
  * Nothing here logs; a key, a signature and a nonce never go into an error.
  */
-class KeyholeClient(origin: String, private val appId: String, private val keys: DeviceKeys, private val http: WireClient, private val clock: Clock = Clock.systemUTC()) {
+class KeyholeClient(origin: String, private val appId: String, private val keys: DeviceKeys, private val http: WireClient, private val clock: Clock = Clock.systemUTC()) : BrowserAdmit {
     private val origin: String = Keyholes.origin(origin) ?: throw LoginBillingException("bad_request")
     private val random = SecureRandom()
     @Volatile private var offsetMs = 0L
@@ -54,8 +54,8 @@ class KeyholeClient(origin: String, private val appId: String, private val keys:
     /** keys/accept: the parent's [add] of this device's key into the parent's entry. */
     suspend fun sendAdd(add: Add): KeyholeEntry = entry(post("accept", buildJsonObject { put("add", wireJson.encodeToJsonElement(Add.serializer(), add)) }))
 
-    /** 1.57 keys/admit: the [add] of a browser's key as a child of this device's entry (this device is a parent); the entry and role the server answers. */
-    suspend fun admit(add: Add): KeyholeEntry = entry(post("admit", buildJsonObject { put("add", wireJson.encodeToJsonElement(Add.serializer(), add)) }))
+    /** 1.57 keys/admit: the [add] of a browser's key as a child of this device's entry (this device is a parent); the server's refusal is the error. */
+    override suspend fun admit(add: Add) { post("admit", buildJsonObject { put("add", wireJson.encodeToJsonElement(Add.serializer(), add)) }) }
 
     /** keys/others: removes every other keyhole of this device's entry (a parent only); how many were removed. */
     suspend fun signOutOthers(): Int =

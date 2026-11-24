@@ -88,13 +88,18 @@ class LocalSignIn(val provider: String, val account: String) {
 /** Paid until [until] (null for a one-time purchase), in [store] ("apple" or "google"; "free" for an account of [LocalConfig.freeAccounts], with no product). */
 class LocalPaid(val productId: String, val until: Instant?, val store: String)
 
+/** 1.57: what a phone sends the add of a browser's key through (keys/admit); [KeyholeClient] is one. A plain interface, so no lambda can be taken for it. */
+interface BrowserAdmit {
+    suspend fun admit(add: Add)
+}
+
 /**
  * Contract 1.47 (docs/keyholes.md) in the local form: this device's keyholes setting. [appId] is the product's app id, [keys] the part's own store of the device key.
  * 1.49: no role here: the hello asks for child, or parent with makeRequest(handOver = true); the server knows the one parent of an entry. 1.48: the local form itself binds the key to each sign-in it makes (switchTo: another account's key leaves
  * with [leave], the product's KeyholeClient leave, then is deleted; with no [leave] the key is deleted with no server call), so the hello's k is the key of its own account.
- * 1.57: [admit] (the product's KeyholeClient admit) is how a phone sends the add of a browser's key; without it a browser's QR is admit_missing.
+ * 1.57: [admit] (the product's KeyholeClient) is how a phone sends the add of a browser's key; without it a browser's QR is admit_missing. [leave] stays last, so a trailing lambda is the leave.
  */
-class LocalKeyholes(val appId: String, val keys: DeviceKeys, val leave: (suspend (DeviceKey) -> Unit)? = null, val admit: (suspend (Add) -> Unit)? = null) {
+class LocalKeyholes(val appId: String, val keys: DeviceKeys, val admit: BrowserAdmit? = null, val leave: (suspend (DeviceKey) -> Unit)? = null) {
     init { Keyholes.checkAppId(appId) }
     override fun toString() = "LocalKeyholes"
 }
