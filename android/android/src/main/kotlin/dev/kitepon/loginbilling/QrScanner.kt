@@ -6,18 +6,23 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import dev.kitepon.loginbilling.core.Handoff
 import dev.kitepon.loginbilling.core.LoginBillingException
+import dev.kitepon.loginbilling.core.parseQr
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 object QrScanner {
-    /** Google's code scanner screen, QR only. Returns the raw payload of a "lbq1:" or "lbq2:" code (other codes are ignored: the screen opens again), or null when the user closed it. */
+    /** Google's code scanner screen, QR only. Returns the raw payload of a "lbq1:" or "lbq2:" code, or of a local-form "lbq4:" code (1.36) (other codes are ignored: the screen opens again), or null when the user closed it. */
     suspend fun scan(context: Context): String? {
         while (true) {
             val raw = scanOnce(context) ?: return null
-            if (Handoff.isQr(raw)) return raw
+            if (accepts(raw)) return raw
         }
     }
+
+    /** A handoff QR, or a local-form QR that [parseQr] accepts. */
+    internal fun accepts(raw: String): Boolean =
+        Handoff.isQr(raw) || (raw.startsWith("lbq4:") && runCatching { parseQr(raw) }.isSuccess)
 
     private suspend fun scanOnce(context: Context): String? = suspendCancellableCoroutine { cont ->
         val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()

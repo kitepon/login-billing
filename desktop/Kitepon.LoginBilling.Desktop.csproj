@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Kitepon.LoginBilling.Desktop</RootNamespace>
     <PackageId>Kitepon.LoginBilling.Desktop</PackageId>
-    <Version>0.20.3</Version>
+    <Version>0.20.4</Version>
     <Authors>kitepon</Authors>
     <Description>login-billing for .NET desktop apps (Windows, Linux): web sign-in with a loopback return, the pass in a per-OS store, handoff, proof.</Description>
     <IsTrimmable>true</IsTrimmable>
