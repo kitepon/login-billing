@@ -69,8 +69,10 @@ enum LF {
     }
 
     /// A reply for `request` with a valid token of this account unless told otherwise.
-    static func reply(_ q: LocalQR, s: String = "apple", jws: String? = jws(), pt: String? = nil, sub: String = "acct-1", provider: String = "google") -> LocalReply {
-        LocalReply(id: q.id, s: s, jws: jws, pt: pt ?? idp.token(provider, sub: sub, nonce: localNonce(prefix: "lbp2", id: q.id), now: now))
+    /// 1.48 K1: with an add, the pt carries the add's nonce (the plain one otherwise).
+    static func reply(_ q: LocalQR, s: String = "apple", jws: String? = jws(), pt: String? = nil, sub: String = "acct-1", provider: String = "google", add: Add? = nil) -> LocalReply {
+        let nonce = add.flatMap { Binding.fromCanonicalB64u($0.signer) }.map { Keyholes.addNonce(id: q.id, signer: $0) } ?? localNonce(prefix: "lbp2", id: q.id)
+        return LocalReply(id: q.id, s: s, jws: jws, pt: pt ?? idp.token(provider, sub: sub, nonce: nonce, now: now), add: add)
     }
 }
 

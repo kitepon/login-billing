@@ -141,12 +141,13 @@ internal fun parseQr(text: String, addressOk: (InetAddress) -> Boolean): LocalQr
         val o = localJsonOf(String(Binding.fromB64u(text.removePrefix("lbq4:")) ?: bad(), Charsets.UTF_8))
         if (o.num("v") != 1L) bad()
         val id = o.str("id") ?: bad()
-        val key = Binding.fromB64u(o.str("k"))?.takeIf { it.size == 16 } ?: bad()
-        if (Binding.fromB64u(id)?.size != 16) bad()
+        // 1.48: id, k and h are read only in their canonical spelling (a spare bit set is another text for the same bytes).
+        val key = Keyholes.unb64u(o.str("k") ?: bad())?.takeIf { it.size == 16 } ?: bad()
+        if (Keyholes.unb64u(id)?.size != 16) bad()
         val addresses = (o["a"] as? JsonArray ?: bad()).map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: bad() }
         if (addresses.size !in 1..4 || addresses.any { a -> addressLiteral(a)?.let(addressOk) != true }) bad()
         val port = o.num("p")?.toInt()?.takeIf { it in 1..65535 } ?: bad()
-        val hash = o.str("h")?.also { if (Binding.fromB64u(it)?.size != 32) bad() }
+        val hash = o.str("h")?.also { if (Keyholes.unb64u(it)?.size != 32) bad() }
         return LocalQr(id, key, addresses, port, hash)
     } catch (e: LoginBillingException) { throw e } catch (_: Exception) { bad() }
 }
@@ -343,12 +344,14 @@ class PhoneReply(val s: String, val jws: String? = null, val data: String? = nul
 enum class LocalAnswered { Taken, NoPurchase, Declined }
 
 /**
- * The phone's whole answer to a QR (docs/local-form.md steps 3 to 5): connect, check the hello's token against the QR's hash and the phone's
- * own subject, [confirm], then the reply from [reply] (given the nonce for its token and whether the hello carried a token), sent and taken
- * (1.38: also a "none" reply, answered [LocalAnswered.NoPurchase] once taken).
- * [ownSubject] is the phone's own Google subject; null with a hello token is signin_required.
- * 1.47: a phone whose [keyholes] role is parent and that has a key signs, after the confirm, the add of the key and role the hello carried (k, r) and puts it
- * in the reply (a "none" reply too); a k that is not a point, or an r that is neither parent nor child, is request_invalid. It keeps nothing. Any other phone sends no add.
+ * The phone's whole answer to a QR (docs/local-form.md steps 3 to 5): connect, check the hello against the QR's hash (1.48 K2: over t, and k and r when the hello carries them;
+ * a hello with only one of k and r is request_invalid) and the hello's token against the phone's own sign-in, [confirm], then the reply from [reply] (given the nonce for its
+ * token and whether a pt is needed even with no purchase), sent and taken (1.38: also a "none" reply, answered [LocalAnswered.NoPurchase] once taken).
+ * [own] reads the phone's own kept sign-in (provider and subject; null when none): it is read before the confirm (null or not Google: signin_required; another subject: other_account)
+ * and again after it (1.48: none: signin_required; another account than the one checked: other_account).
+ * 1.47: a phone whose [keyholes] role is parent and whose kept key belongs to that kept sign-in's account (1.48: it never makes a key here) signs, after the confirm, the add of the key
+ * and role the hello carried (k, r) and puts it in the reply (a "none" reply too); a k that is not a point, or an r that is neither parent nor child, is request_invalid before the
+ * confirm. 1.48 K1: the pt of a reply that carries an add is made with the add's nonce, and is asked for on a "none" reply too. It keeps nothing. Any other phone sends no add.
  */
 class LocalPhone(
     private val audiences: List<String>,
@@ -357,28 +360,37 @@ class LocalPhone(
     private val connector: LocalConnector = LocalConnector(),
     private val keyholes: LocalKeyholes? = null,
 ) {
-    suspend fun answer(qr: LocalQr, ownSubject: String?, confirm: suspend () -> Boolean, reply: suspend (nonce: String, helloHadToken: Boolean) -> PhoneReply): LocalAnswered {
+    suspend fun answer(qr: LocalQr, own: () -> Pair<String, String>?, confirm: suspend () -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered {
         val session = withContext(Dispatchers.IO) { connector.connect(qr) }
         session.use {
             val hello = try { localJsonOf(session.hello) } catch (_: Exception) { throw LoginBillingException("request_invalid") }
             val t = hello.str("t")
             // 1.46: every request carries its wanting device's own token: a hello without t, or a QR without its hash, is no request.
             if (t == null || qr.hash == null) throw LoginBillingException("request_invalid")
-            if (Binding.b64u(java.security.MessageDigest.getInstance("SHA-256").digest(t.toByteArray(Charsets.UTF_8))) != qr.hash) throw LoginBillingException("request_invalid")
+            // 1.48 K2: k and r come together or not at all, and h covers them; checked whether or not this phone will sign.
+            val k = hello.str("k")
+            val role = hello.str("r")
+            if ((hello["k"] == null) != (hello["r"] == null) || (hello["k"] != null && (k == null || role == null))) throw LoginBillingException("request_invalid")
+            if (Keyholes.helloHash(t, k, role) != qr.hash) throw LoginBillingException("request_invalid")
             val claims = withContext(Dispatchers.IO) {
                 try { verifyIdentityToken(t, "google", jwks.keys("google"), audiences, localNonce("lbl2", qr.id), clock.instant()) }
                 catch (e: LoginBillingException) { if (e.code == "request_invalid" && issuerOf(t) in appleIssuers) throw LoginBillingException("other_account") else throw e }
             }
-            if (ownSubject == null) throw LoginBillingException("signin_required")
-            if (claims.sub != ownSubject) throw LoginBillingException("other_account")
-            val signer = keyholes?.takeIf { it.role == "parent" }?.key?.invoke()
-            val k = hello.str("k")
-            val role = hello.str("r")
-            if (signer != null && k != null && !Keyholes.isPoint(k)) throw LoginBillingException("request_invalid")
-            if (signer != null && k != null && role != "parent" && role != "child") throw LoginBillingException("request_invalid")
+            val checked = own()?.takeIf { it.first == "google" } ?: throw LoginBillingException("signin_required")
+            if (claims.sub != checked.second) throw LoginBillingException("other_account")
+            val parent = keyholes?.takeIf { it.role == "parent" }
+            if (parent != null && parent.keys.keptFor(checked.first, checked.second) != null && k != null) {
+                if (!Keyholes.isPoint(k) || (role != "parent" && role != "child")) throw LoginBillingException("request_invalid")
+            }
             if (!confirm()) return LocalAnswered.Declined
-            val r = reply(localNonce("lbp2", qr.id), true)
-            val add = if (signer != null && k != null && role != null) Keyholes.signAdd(keyholes.appId, signer, k, role, clock.millis()) else null
+            // 1.48: the sign-in is read again; the key is read only after it.
+            val now = own() ?: throw LoginBillingException("signin_required")
+            if (now != checked) throw LoginBillingException("other_account")
+            val signer = parent?.keys?.keptFor(now.first, now.second)
+            val willAdd = signer != null && k != null && role != null && Keyholes.isPoint(k) && (role == "parent" || role == "child")
+            val r = reply(if (willAdd) Keyholes.addNonce(qr.id, signer!!.pub())!! else localNonce("lbp2", qr.id), willAdd)
+            // 1.48 K1: an add goes only with its pt; a none reply without one is a plain none.
+            val add = if (willAdd && r.pt != null) Keyholes.signAdd(keyholes!!.appId, signer!!, k!!, role!!, clock.millis()) else null
             val json = buildJsonObject {
                 put("v", 1); put("id", qr.id); put("s", r.s)
                 r.jws?.let { put("jws", it) }; r.data?.let { put("data", it) }; r.sig?.let { put("sig", it) }

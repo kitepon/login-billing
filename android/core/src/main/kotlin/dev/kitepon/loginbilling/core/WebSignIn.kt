@@ -36,6 +36,7 @@ interface WebReturn : Closeable {
  * get 404, and a connection that sends nothing within 5 s, or goes away, is dropped while the wait goes on.
  * Contract 1.46: it also takes one `POST <path>` (application/x-www-form-urlencoded, at most 16 KiB, read within the same 5 s) whose `state` field is
  * "<its path token>.<its port>"; another state is 404 and the wait goes on. The fields come back like query parameters; nothing is logged or kept.
+ * Contract 1.48: a caller that gives its state to [await] takes a GET only with that state too.
  */
 class LoopbackReturn : WebReturn {
     private val socket = ServerSocket(0, 1, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)))
@@ -43,7 +44,10 @@ class LoopbackReturn : WebReturn {
     override val address: String = "http://127.0.0.1:${socket.localPort}$path"
     private val postState = path.removePrefix("/") + "." + socket.localPort
 
-    override suspend fun await(timeoutMs: Long): Map<String, String>? = withContext(Dispatchers.IO) {
+    override suspend fun await(timeoutMs: Long): Map<String, String>? = await(timeoutMs, null)
+
+    /** With [state] (1.48): the return counts only with it, GET and POST alike. With none (the operator form's return, which carries no state of ours) a GET is taken as before; a POST always needs its own "<path token>.<port>". */
+    suspend fun await(timeoutMs: Long, state: String?): Map<String, String>? = withContext(Dispatchers.IO) {
         val deadline = System.nanoTime() + timeoutMs * 1_000_000
         try {
             while (true) {
@@ -57,8 +61,9 @@ class LoopbackReturn : WebReturn {
                     val req = try { readRequest(c) } catch (_: IOException) { return@use null }
                     val params = when {
                         req == null || req.target.substringBefore('?') != path -> null
-                        req.method == "GET" -> parseQuery(req.target.substringAfter('?', ""))
-                        else -> req.form?.let(::parseQuery)?.takeIf { it["state"] == postState }
+                        // 1.48: a caller that awaits a state takes a return, GET or POST, only with it; another state or none is 404 and the wait goes on.
+                        req.method == "GET" -> parseQuery(req.target.substringAfter('?', ""))?.takeIf { state == null || it["state"] == state }
+                        else -> req.form?.let(::parseQuery)?.takeIf { it["state"] == (state ?: postState) }
                     }
                     val text = when {
                         params == null -> "Not found."

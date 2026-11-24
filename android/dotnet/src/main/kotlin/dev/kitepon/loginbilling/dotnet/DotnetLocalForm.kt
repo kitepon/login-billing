@@ -43,16 +43,18 @@ import java.util.concurrent.ConcurrentHashMap
  * [configJson]: { audiences, apple?: { bundleIds, products, sandbox }, play?: { packageName, products, publicKey }, googleDays?, freeAccounts? (1.43: lowercase hex SHA-256 of provider:subject), appleWeb?: { servicesId, returnUrl } (1.46) }.
  * A request is held here under a handle; the QR is the only thing of it that crosses. Subject, tokens, proofs and keys never come out.
  * [log] (1.46): the app's own log, one line per Apple return, from any thread; null for none. [keyholesAppId] and [keyholesRole] (1.47), both given or both null: the keyholes of the QR exchange,
- * with the device key of [DotnetKeyholes] (the Android Keystore under the same [storageName]); a request's [addOf] then holds the parent's add.
+ * with the device key of [DotnetKeyholes] (the Android Keystore under the same [storageName], one store for both: [KeyRegistry]); the library itself binds that key to each sign-in
+ * (1.48: another account's key leaves through the [DotnetKeyholes] of that name, else is deleted with no server call), so the key need not be made first; a request's [addOf] then holds the parent's add.
  * shortcut: no cancellation of a started call from .NET (closeRequest ends a request); add a cancel handle if a product needs one.
  */
 class DotnetLocalForm(context: Context, serverClientId: String, configJson: String, storageName: String?, log: LocalLog?, keyholesAppId: String?, keyholesRole: String?) {
     private val local = run {
-        val keys = if (keyholesAppId != null && keyholesRole != null) AndroidDeviceKeys(context.applicationContext, storageName ?: DEFAULT_STORAGE) else null
-        AndroidLocal(
-            context, serverClientId, parseLocalConfig(configJson), storageName = storageName ?: DEFAULT_LOCAL_STORAGE, log = { log?.line(it) },
-            keyholes = keys?.let { k -> LocalKeyholes(keyholesAppId!!, keyholesRole!!) { k.current() } },
-        )
+        // 1.48: the one store of this storage name (shared with DotnetKeyholes) and, when a DotnetKeyholes of that name exists, its client's leave.
+        val keyName = storageName ?: DEFAULT_STORAGE
+        val keyholes = if (keyholesAppId != null && keyholesRole != null) {
+            LocalKeyholes(keyholesAppId, keyholesRole, KeyRegistry.process.keysFor(keyName) { AndroidDeviceKeys(context.applicationContext, keyName) }, KeyRegistry.process.leaveFor(keyName))
+        } else null
+        AndroidLocal(context, serverClientId, parseLocalConfig(configJson), storageName = storageName ?: DEFAULT_LOCAL_STORAGE, log = { log?.line(it) }, keyholes = keyholes)
     }
     private val bridge = Bridge(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
     private val requests = ConcurrentHashMap<String, LocalRequest>()

@@ -1,4 +1,4 @@
-# State diagram (library 0.21.0, contract 1.47)
+# State diagram (library 0.21.1, contract 1.48)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -83,7 +83,7 @@ Serialization: JVM one `synchronized(lock)` plus `epoch`; Swift the actor plus `
 
 ## 4. Local form: the phone's `answer(qr, confirm)`
 
-PARSE (`qr_invalid`; a QR without a token hash or a hello without `t`: `request_invalid`, 1.46; android permission: `local_network_denied`) -> CONNECT (each address in turn; JVM 3 s, Swift 4 s; none: `unreachable_same_wifi`; refused by the platform: `local_network_denied`) -> OPEN_SENT -> HELLO (JVM 60 s, Swift 10 s; the peer gone after the connect, here or at REPLY: `connection_closed`, 1.44 F7) -> CHECK (hash, token, provider and subject the phone's own: `other_account`; a hash mismatch or a missing `t` with a hash: `request_invalid`; not signed in: `signin_required`, no sheet; 1.44 F7) -> CONFIRM (false: DECLINED, nothing sent) -> REPLY (the store's proof or `none`; `pt` or `at`) -> WAIT_TAKEN (JVM 60 s, Swift 20 s; anything else: `device_refused`) -> TAKEN or NO_PURCHASE.
+PARSE (`qr_invalid`; a QR without a token hash or a hello without `t`: `request_invalid`, 1.46; android permission: `local_network_denied`) -> CONNECT (each address in turn; JVM 3 s, Swift 4 s; none: `unreachable_same_wifi`; refused by the platform: `local_network_denied`) -> OPEN_SENT -> HELLO (JVM 60 s, Swift 10 s; the peer gone after the connect, here or at REPLY: `connection_closed`, 1.44 F7) -> CHECK (hash over t, or t|k|r with keyholes (1.48 K2), token, provider and subject the phone's own: `other_account`; a hash mismatch, only one of k and r, or a missing `t` with a hash: `request_invalid`; not signed in: `signin_required`, no sheet; 1.44 F7) -> CONFIRM (false: DECLINED, nothing sent) -> RECHECK (1.48: the sign-in again; signed out: `signin_required`, another account: `other_account`; exit for both: sign in, a new QR) -> REPLY (with an add: `pt` with the add nonce, `none` included, 1.48 K1) (the store's proof or `none`; `pt` or `at`) -> WAIT_TAKEN (JVM 60 s, Swift 20 s; anything else: `device_refused`) -> TAKEN or NO_PURCHASE.
 
 1.44 F7, one code per step in every part: hash mismatch `request_invalid`; missing `pt` (and `jws`, `data`, `sig`) `proof_invalid`; peer gone `connection_closed`; phone not signed in `signin_required`.
 
@@ -142,6 +142,6 @@ Not repaired (1.44: the operator form is retired after Approval Box's move, 1.42
 | — | JVM, Swift | a failed check on a signed slot signs out the re-issued pass, which is the starter's own: the starter signs in again |
 
 ## 9. Keyholes (contract 1.47 section 11)
-- Device key: NONE -> MADE (first sign-in to an account) -> KEYHOLE (start, or add accepted) -> REMOVED (others, leave) -> KEYHOLE again by a new add, or DELETED (leave at another account's sign-in, account deletion). Signing out keeps the key unused.
+- Device key: NONE -> MADE (first sign-in to an account; 1.48: the local form's own sign-ins switch it) -> KEYHOLE (start, or add accepted) -> REMOVED (others, leave) -> KEYHOLE again by a new add, or DELETED (leave at another account's sign-in, account deletion). Signing out keeps the key unused.
 - Entry: STARTED -> keyholes added, removed, another entry joined into it -> EMPTIED when the last keyhole goes.
-- Signed request guards: key_invalid, time_off (exit: one retry with the server's now), key_replayed (exit: a new nonce), not_signed_in (exit: start, or a parent's QR). accept guards: add_not_yours, add_invalid, signer_not_parent, time_off, add_used (exit for each: a new QR read by a parent). others by a child: not_parent (exit: a parent). Every guard protects against a stranger or a replay moving or adding a keyhole; each leaves by a new signed call.
+- Signed request guards: key_invalid, time_off (exit: one retry with the server's now), key_replayed (exit: a new nonce), not_signed_in (exit: start, or a parent's QR). accept guards: add_not_yours, add_invalid, signer_not_parent, time_off, add_used (exit for each: a new QR read by a parent). others by a child: not_parent (exit: a parent). Every guard protects against a stranger or a replay moving or adding a keyhole; each leaves by a new signed call. 1.48: high-s or non-canonical signatures and keys are key_invalid / add_invalid (exit: the part signs again, always low s); the wanting device's add without the phone's same-account pt is no add (exit: a new QR read by the person's own phone).

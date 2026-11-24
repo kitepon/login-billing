@@ -16,7 +16,7 @@ export interface KeyholeStore {
   useOnce(id: string, untilMs: number): Maybe<boolean>;
 }
 
-/** For tests (and one process). Expired used-number records are dropped on the next call. */
+/** For tests only (1.48): it does not serialize concurrent requests, which a product's store must (docs/keyholes.md "The store"). Expired used-number records are dropped on the next call. */
 export class MemoryKeyholeStore implements KeyholeStore {
   private holes = new Map<string, Keyhole>();
   private used = new Map<string, number>();
@@ -114,14 +114,20 @@ const utf8Strict = new TextDecoder("utf-8", { fatal: true });
 
 const buf = (b: Uint8Array): ArrayBuffer => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
 
-/** ECDSA P-256 / SHA-256 over `text`, the public key a 65-byte point and the signature 64-byte r||s, both b64u. Any malformed input is `false`. */
+/** 1.48: a base64url text is taken only in its canonical form (encoding its bytes again gives the same text). */
+const canonical = (text: string): boolean => { try { return b64u(fromB64u(text)) === text; } catch { return false; } };
+// Half the order of P-256 (1.48 K3: a signature with a higher s is the twin of a low one and is refused).
+const HALF_N = BigInt("0x7FFFFFFF800000007FFFFFFFFFFFFFFFDE737D56D38BCF4279DCE5617E3192A8");
+const lowS = (sig: Uint8Array): boolean => { let s = 0n; for (const b of sig.subarray(32)) s = (s << 8n) | BigInt(b); return s <= HALF_N; };
+
+/** ECDSA P-256 / SHA-256 over `text`, the public key a 65-byte point and the signature 64-byte r||s with low s, both canonical b64u. Any malformed input is `false`. */
 async function verifies(pub: string, text: string, sig: string): Promise<boolean> {
   try {
-    if (!PUB.test(pub) || !SIG.test(sig)) return false;
-    const raw = fromB64u(pub);
-    if (raw.length !== 65 || raw[0] !== 4) return false;
+    if (!PUB.test(pub) || !SIG.test(sig) || !canonical(pub) || !canonical(sig)) return false;
+    const raw = fromB64u(pub), rs = fromB64u(sig);
+    if (raw.length !== 65 || raw[0] !== 4 || rs.length !== 64 || !lowS(rs)) return false;
     const key = await crypto.subtle.importKey("raw", buf(raw), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-    return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, buf(fromB64u(sig)), buf(utf8(text)));
+    return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, buf(rs), buf(utf8(text)));
   } catch {
     return false;
   }
@@ -152,7 +158,7 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
     const m = HEADER.exec(headerValue(req.headers, "login-billing-key") ?? "");
     if (!m) return fail("key_invalid");
     const [, k, t, n, s] = m as unknown as [string, string, string, string, string];
-    if (!req.path.startsWith("/") || /[\r\n]/.test(req.path) || !/^[A-Za-z]+$/.test(req.method)) return fail("key_invalid");
+    if (!req.path.startsWith("/") || /[\r\n]/.test(req.path) || !/^[A-Za-z]+$/.test(req.method) || !canonical(n)) return fail("key_invalid");
     const text = ["lbk1", "req", appId, k, req.method.toUpperCase(), req.path, b64u(await sha256(req.body)), origin, t, n].join("\n");
     if (!(await verifies(k, text, s))) return fail("key_invalid");
     const at = now();
@@ -191,12 +197,14 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
     const { key: addKey, role, issued, signer, s } = add;
     if (typeof addKey !== "string" || !isRole(role) || typeof issued !== "number" || !Number.isSafeInteger(issued) || typeof signer !== "string" || typeof s !== "string") return fail("bad_request");
     if (addKey !== key) return fail("add_not_yours");
-    if (!(await verifies(signer, ["lbk1", "add", appId, addKey, role, String(issued), signer].join("\n"), s))) return fail("add_invalid");
+    const text = ["lbk1", "add", appId, addKey, role, String(issued), signer].join("\n");
+    if (!(await verifies(signer, text, s))) return fail("add_invalid");
     const into = await store.keyhole(signer);
     if (into?.role !== "parent") return fail("signer_not_parent");
     const at = now();
     if (Math.abs(issued - at) > ADD_WINDOW_MS) return fail("time_off", at);
-    if (!(await store.useOnce(`a:${b64u(await sha256(fromB64u(s)))}`, issued + ADD_WINDOW_MS))) return fail("add_used");
+    // 1.48 K3: the record is the signed content, so no other spelling of one signature, and no second signature of one add, is a new add.
+    if (!(await store.useOnce(`a:${b64u(await sha256(utf8(text)))}`, issued + ADD_WINDOW_MS))) return fail("add_used");
 
     const E = into.entry;
     const cur = await store.keyhole(key);

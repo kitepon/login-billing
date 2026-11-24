@@ -34,6 +34,12 @@ enum Binding {
         return Data(base64Encoded: padded)
     }
 
+    /// 1.48: the bytes of a canonical base64url text only: encoding them again must give the same text (the last character's spare bits are zero).
+    static func fromCanonicalB64u(_ text: String) -> Data? {
+        guard let data = fromB64u(text), b64u(data) == text else { return nil }
+        return data
+    }
+
     /// 10 bytes as 16 Crockford base32 characters (big-endian, 5 bits each).
     static func crockford(_ secret: Data) -> String {
         var out = "", acc: UInt32 = 0, bits: UInt32 = 0

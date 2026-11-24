@@ -28,8 +28,9 @@ public sealed record LocalConfig(IReadOnlyList<string> Audiences, string GoogleC
 
 /// <summary>
 /// 1.47 (docs/keyholes.md section 10): what makes a request carry this device's keyhole. <paramref name="AppId"/>: the product's app id (the add's signed text); <paramref name="Role"/>: this device's role, "parent" or "child"; <paramref name="Keys"/>: the device's key.
+/// 1.48 (11.2): <paramref name="Leave"/> is the product's <see cref="KeyholeClient.LeaveAsync"/>; each sign-in this part makes runs <see cref="DeviceKeys.ForAccountAsync"/> with it, so another account leaves with the old key first (none given: the old key is deleted with no server call).
 /// </summary>
-public sealed record LocalKeyholes(string AppId, string Role, DeviceKeys Keys);
+public sealed record LocalKeyholes(string AppId, string Role, DeviceKeys Keys, Func<Task>? Leave = null);
 
 /// <summary>What a reply proved: the product, when it ends (null: no end, a one-time purchase) and the store ("apple" or "google").</summary>
 public sealed record LocalPaid(string ProductId, DateTimeOffset? Until, string Store);
@@ -108,7 +109,7 @@ public sealed class DesktopLocal
 
     private LocalKeyholes? keyholeSetup;
 
-    /// <summary>1.47: with it (and a key on the device) each request's hello carries k and r, and a parent phone's add in the reply is exposed as <see cref="LocalRequest.Add"/>. Role other than parent or child: ArgumentException.</summary>
+    /// <summary>1.47: with it each request's hello carries k and r (1.48: the key of that sign-in's account, made when there is none, see <see cref="LocalKeyholes"/>), and a parent phone's add in the reply is exposed as <see cref="LocalRequest.Add"/> (1.48 K1: behind the phone's pt made with the add's nonce). Role other than parent or child: ArgumentException.</summary>
     public LocalKeyholes? KeyholeSetup
     {
         get => keyholeSetup;
@@ -150,6 +151,7 @@ public sealed class DesktopLocal
         if (provider == "apple") NeedApple();
         var nonce = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16));
         var (_, claims) = provider == "google" ? await GoogleTokenAsync(nonce, openBrowser, ct).ConfigureAwait(false) : await AppleTokenAsync(nonce, openBrowser, ct).ConfigureAwait(false);
+        await SwitchKeyAsync(provider, claims.Sub, ct).ConfigureAwait(false); // 1.48 (11.2): the library binds the key to this sign-in
         lock (gate) // 1.38 (L3): serialized with Accept and SignOutLocal
         {
             var kept = Kept();
@@ -180,10 +182,12 @@ public sealed class DesktopLocal
         int started;
         lock (gate) started = generation; // F6: a sign-out or a sign-in of another account during the sheet changes this
         var (token, claims) = provider == "google" ? await GoogleTokenAsync(LocalProofs.Nonce("lbl2", id), openBrowser, ct).ConfigureAwait(false) : await AppleTokenAsync(LocalProofs.Nonce("lbl2", id), openBrowser, ct).ConfigureAwait(false);
-        var pub = keyholeSetup?.Keys.Pub; // 1.47: read when the request is made; a device with no key sends no k
-        var request = new LocalRequest(id, RandomNumberGenerator.GetBytes(16), provider, token, Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(token))), claims.Sub,
+        // 1.48 (11.2): after the token verified, the key of this sign-in's account (another account leaves first); its pub is the hello's k. 1.48 K2: h covers k and r too.
+        var pub = await SwitchKeyAsync(provider, claims.Sub, ct).ConfigureAwait(false);
+        var role = pub is null ? null : keyholeSetup!.Role;
+        var request = new LocalRequest(id, RandomNumberGenerator.GetBytes(16), provider, token, Keyholes.HelloHash(token, pub, role), claims.Sub,
             addresses, Clock() + Lifetime, Lifetime, OpenTimeout, async (r, c) => { await KeysAsync(provider, c).ConfigureAwait(false); return Accept(r); }, Release, AcceptConnection,
-            pub, pub is null ? null : keyholeSetup!.Role);
+            pub, role);
         bool gone;
         lock (gate) { gone = generation != started; if (!gone) open[id] = request; }
         if (gone) { request.Dispose(); throw new LoginBillingException("request_gone"); } // never begun: only its listeners stop
@@ -195,7 +199,7 @@ public sealed class DesktopLocal
 
     /// <summary>
     /// Checks a reply against its open request and keeps it. request_gone: no open request has the reply's id (also a second reply: the first ends the request, whatever it proved; and a request that ended while the reply was checked: nothing is written).
-    /// The store proof (Apple jws; Play data and sig) is checked, then pt, which every reply carries (1.46; missing: proof_invalid): a token of the request's own provider (nonce lbp2, that provider's keys) whose subject
+    /// The store proof (Apple jws; Play data and sig) is checked, then pt, which every reply carries (1.46; missing: proof_invalid): a token of the request's own provider (nonce lbp2, or from 1.48 K1 the add's nonce when the reply carries an add whose signer is a canonical point; that provider's keys) whose subject
     /// must be this device's own (other_account). A Play proof ends at pt's iat plus GoogleDays (and needs a Google request, else request_invalid), an Apple proof at its own end.
     /// "none" is not_paid (a listed account in <see cref="LocalConfig.FreeAccounts"/> is paid by its own sign-in, 1.43, never by a reply). A Google period that is not after now is ended. The request's provider's public keys must be fetched already
     /// (<see cref="MakeRequestAsync"/> fetched them for the device's own token; the wait fetches them again when the hour is out); with none it is unreachable. Public for tests; <see cref="LocalRequest.AwaitPaidAsync"/> calls it.
@@ -216,7 +220,7 @@ public sealed class DesktopLocal
             LocalPaid paid;
             switch (reply.Store)
             {
-                case "none": KeepAdd(request, reply); throw new LoginBillingException("not_paid");
+                case "none": KeepAdd(request, reply, now, ptChecked: false); throw new LoginBillingException("not_paid");
                 case "apple":
                     var t = LocalProofs.VerifyAppleTransaction(reply.Jws ?? throw new LoginBillingException("proof_invalid"), config.Apple ?? throw new LoginBillingException("not_this_app"), now);
                     paid = new LocalPaid(t.ProductId, t.Until, "apple");
@@ -229,7 +233,9 @@ public sealed class DesktopLocal
             }
             var provider = request.Provider;
             // 1.46: the phone's token is of the request's own provider and its subject is this device's own, for Google and for Apple.
-            var who = LocalProofs.VerifyIdentityToken(reply.Pt ?? throw new LoginBillingException("proof_invalid"), provider, CachedKeys(provider), config.Audiences, LocalProofs.Nonce("lbp2", reply.Id), now);
+            // 1.48 K1: a reply that carries an add made its pt with the add's nonce (the signer a canonical point); any other reply with the plain one.
+            var ptNonce = reply.Add is { } carried && Keyholes.IsPoint(carried.Signer) ? Keyholes.AddNonce(reply.Id, carried.Signer) : LocalProofs.Nonce("lbp2", reply.Id);
+            var who = LocalProofs.VerifyIdentityToken(reply.Pt ?? throw new LoginBillingException("proof_invalid"), provider, CachedKeys(provider), config.Audiences, ptNonce, now);
             if (who.Sub != request.OwnSub) throw new LoginBillingException("other_account");
             // A Play proof states no end: it counts from the time Google signed the phone's token, so it needs a Google request.
             long? iat = null;
@@ -244,19 +250,36 @@ public sealed class DesktopLocal
             if (!request.TryClaim()) throw new LoginBillingException("request_gone");
             claimed = true;
             Keep(provider, who.Sub, JsonNode.Parse(StoredReply(reply))!, iat);
-            KeepAdd(request, reply);
+            KeepAdd(request, reply, now, ptChecked: true);
             request.Complete(paid);
             return paid;
         }
         catch (Exception e) { if (claimed) request.Fail(e); else request.Settle(null, e); throw; }
     }
 
-    /// <summary>1.47: exposes the reply's add on the request when it is a valid add for this request's key and role; anything else is ignored and never fails the result.</summary>
-    private void KeepAdd(LocalRequest request, LocalReply reply)
+    /// <summary>
+    /// 1.47: exposes the reply's add on the request when it is a valid add for this request's key and role; anything else is ignored and never fails the result.
+    /// 1.48 K1: behind a pt of the request's own provider, with this device's subject and the add's nonce. A paid reply's pt was checked that way already (<paramref name="ptChecked"/>); a "none" reply's is checked here, and a pt that fails leaves no add and changes nothing else.
+    /// </summary>
+    /// <summary>1.48 (11.2): this sign-in's key (kept, made, or another account's replaced). A key store that fails leaves no key: the request carries no k and the sign-in goes on, as on every part.</summary>
+    private async Task<string?> SwitchKeyAsync(string provider, string sub, CancellationToken ct)
+    {
+        if (keyholeSetup is not { } kh) return null;
+        try { return await kh.Keys.ForAccountAsync(provider, sub, kh.Leave, ct).ConfigureAwait(false); }
+        catch (LoginBillingException e) when (e.Code == "key_store_unavailable") { return null; }
+    }
+
+    private void KeepAdd(LocalRequest request, LocalReply reply, DateTimeOffset now, bool ptChecked)
     {
         try
         {
-            if (keyholeSetup is { } k && reply.Add is { } add && request.KeyPub is { } pub && add.Key == pub && add.Role == request.KeyRole && Keyholes.VerifyAdd(k.AppId, add)) request.Add = add;
+            if (keyholeSetup is not { } k || reply.Add is not { } add || request.KeyPub is not { } pub || add.Key != pub || add.Role != request.KeyRole || !Keyholes.VerifyAdd(k.AppId, add)) return;
+            if (!ptChecked)
+            {
+                if (reply.Pt is not { } pt) return;
+                if (LocalProofs.VerifyIdentityToken(pt, request.Provider, CachedKeys(request.Provider), config.Audiences, Keyholes.AddNonce(reply.Id, add.Signer), now).Sub != request.OwnSub) return;
+            }
+            request.Add = add;
         }
         catch (Exception) { }
     }
@@ -351,7 +374,7 @@ public sealed class DesktopLocal
         await (openBrowser ?? DesktopLoginBilling.OpenSystemBrowser)(url).ConfigureAwait(false);
         var back = await waiting.ConfigureAwait(false) ?? throw new LoginBillingException("return_not_received");
         if (back.TryGetValue("error", out var error)) throw new LoginBillingException(error == "access_denied" ? "signin_cancelled" : "signin_failed");
-        if (!back.TryGetValue("code", out var code) || back.GetValueOrDefault("state") != state) throw new LoginBillingException("signin_failed");
+        if (!back.TryGetValue("code", out var code)) throw new LoginBillingException("signin_failed"); // 1.48: the loopback took this return only with its own state
 
         using var request = new HttpRequestMessage(HttpMethod.Post, GoogleTokenUrl)
         {

@@ -45,3 +45,10 @@ test("1.46 apple-return: the page holds no visible text, only its script", () =>
   const body = html.match(/<body>([\s\S]*)<\/body>/)![1]!;
   assert.equal(body.replace(/<script>[\s\S]*<\/script>/, "").trim(), "");
 });
+
+test("1.48 apple-return: the page carries its own CSP: no source but its one script (by this script's hash), forms only to 127.0.0.1", async () => {
+  const csp = html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/)![1]!;
+  const hash = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(script))).toString("base64");
+  assert.equal(csp, `default-src 'none'; script-src 'sha256-${hash}'; form-action http://127.0.0.1:*; base-uri 'none'`);
+  assert.equal(html.match(/<script/g)!.length, 1);
+});

@@ -50,10 +50,12 @@ extension LF {
         let bare = try await LF.peer(plain).hello
         #expect(bare.k == nil && bare.r == nil)
         plain.close()
+        // 1.48: a device with no key yet gets one from the request's own sign-in, and the hello carries it
         let (noKey, _) = try await LF.keyholes(.child, makeKey: false)
         let keyless = try await LF.device(keyholes: noKey).makeRequest(provider: "google")
-        let none = try await LF.peer(keyless).hello
-        #expect(none.k == nil && none.r == nil)
+        let made = try await LF.peer(keyless).hello
+        let kept = try noKey.keys.publicKey()
+        #expect(made.k != nil && made.k == kept && made.r == "child")
         keyless.close()
     }
 
@@ -90,6 +92,8 @@ extension LF {
         }
         let wanting = LF.device(keyholes: wantingKH), phone = LF.device(purchases: LF.purchase(), keyholes: phoneKH)
         try await phone.signInLocal("google")
+        // 1.48: a parent whose kept key belongs to another account than its own sign-in signs nothing (its sign-in made no key of this account)
+        if kind == "parent phone with no key", let keys = phoneKH?.keys { _ = try await keys.use(provider: "google", subject: "acct-9", leave: {}) }
         let request = try await wanting.makeRequest(provider: "google")
         let waiting = Task { try await request.awaitPaid() }
         #expect(try await phone.answer(qr: request.qr, confirm: { true }) == .sent)
@@ -119,15 +123,15 @@ extension LF {
         let other = DeviceKeys(store: InMemoryPassStore())
         let otherPub = try await other.use(provider: "google", subject: "acct-2", leave: {})
         func add(_ key: String, _ role: KeyholeRole) throws -> Add { try Keyholes.signAdd(appId: LF.appId, key: key, role: role, issued: LF.now, keys: signerKH.keys) }
-        var reply = LF.reply(q)
-        var json: Data
+        var made: Add?
         switch kind {
-        case "another key": reply.add = try add(otherPub, .child)
-        case "another role": reply.add = try add(wantingPub, .parent)
-        case "tampered": let good = try add(wantingPub, .child); reply.add = Add(key: good.key, role: good.role, issued: good.issued + 1, signer: good.signer, s: good.s)
+        case "another key": made = try add(otherPub, .child)
+        case "another role": made = try add(wantingPub, .parent)
+        case "tampered": let good = try add(wantingPub, .child); made = Add(key: good.key, role: good.role, issued: good.issued + 1, signer: good.signer, s: good.s)
         default: break
         }
-        json = try JSONEncoder().encode(reply)
+        let reply = LF.reply(q, add: made)
+        var json = try JSONEncoder().encode(reply)
         if kind == "not parsable" {
             var o = try #require(try JSONSerialization.jsonObject(with: json) as? [String: Any])
             o["add"] = ["key": 7, "role": "admin"]
@@ -143,8 +147,7 @@ extension LF {
         let request = try await LF.device(keyholes: wantingKH).makeRequest(provider: "google")
         let waiting = Task { try await request.awaitPaid() }
         let (c, q, _) = try await LF.peer(request)
-        var reply = LF.reply(q)
-        reply.add = try Keyholes.signAdd(appId: LF.appId, key: wantingPub, role: .child, issued: LF.now, keys: signerKH.keys)
+        let reply = LF.reply(q, add: try Keyholes.signAdd(appId: LF.appId, key: wantingPub, role: .child, issued: LF.now, keys: signerKH.keys))
         try await c.send(LocalSeal.seal(JSONEncoder().encode(reply), key: q.key, id: q.id, direction: "reply"))
         #expect(try await waiting.value?.productId == "monthly")
         #expect(request.add?.signer == signerPub)
@@ -152,12 +155,14 @@ extension LF {
 
     // MARK: a hello whose k is no key
 
-    private func helloServer(k: String?, r: String?) async throws -> (qr: String, server: LocalServer) {
+    /// coveredK / coveredR: what the QR's h covers (the hello's own by default).
+    private func helloServer(k: String?, r: String?, coveredK: String?? = nil, coveredR: String?? = nil) async throws -> (qr: String, server: LocalServer) {
         let id = Binding.b64u(randomBytes(16)), key = randomBytes(16)
         let token = LF.idp.token("google", sub: "acct-1", nonce: localNonce(prefix: "lbl2", id: id), now: LF.now)
         let server = LocalServer(id: id, key: key, hello: LocalHello(t: token, k: k, r: r))
         let (port, bound) = try await server.start(addresses: ["127.0.0.1"], lifetime: 30)
-        let hash = Binding.b64u(Data(SHA256.hash(data: Data(token.utf8))))
+        let ck = coveredK ?? k, cr = coveredR ?? r
+        let hash = Keyholes.helloHash(t: token, k: ck, r: cr) ?? Keyholes.helloHash(t: token, k: nil, r: nil)!
         return (LocalQR(id: id, key: key, addresses: bound, port: port, hash: hash).encoded(), server)
     }
 
@@ -197,6 +202,212 @@ extension LF {
             #expect(try await phone.answer(qr: qr, confirm: { false }) == .declined)
             server.finish(LoginBillingError(code: "request_gone"))
         }
+    }
+
+    // MARK: 1.48 K1: the add's token
+
+    /// A none reply with a hand-made add: who made it and which pt it carries.
+    private func noneReply(_ q: LocalQR, add: Add, pt: String?) -> LocalReply { LocalReply(id: q.id, s: "none", pt: pt, add: add) }
+
+    private func addNonceToken(_ q: LocalQR, _ add: Add, sub: String = "acct-1", provider: String = "google") -> String {
+        LF.idp.token(provider, sub: sub, nonce: Keyholes.addNonce(id: q.id, signer: Binding.fromB64u(add.signer)!), now: LF.now)
+    }
+
+    /// Someone who holds only the QR: a key in no relation to the account.
+    private func strangerAdd(for key: String) async throws -> Add {
+        let stranger = DeviceKeys(store: InMemoryPassStore())
+        _ = try await stranger.use(provider: "google", subject: "someone-else", leave: {})
+        return try Keyholes.signAdd(appId: LF.appId, key: key, role: .child, issued: LF.now, keys: stranger)
+    }
+
+    @Test func aStrangerWithOnlyTheQRGetsNoAddOnANoneReply() async throws {
+        let (wantingKH, wantingPub) = try await LF.keyholes(.child)
+        let request = try await LF.device(keyholes: wantingKH).makeRequest(provider: "google")
+        let waiting = Task { try await request.awaitPaid() }
+        let (c, q, _) = try await LF.peer(request)
+        try await c.send(LocalSeal.seal(JSONEncoder().encode(noneReply(q, add: try await strangerAdd(for: wantingPub), pt: nil)), key: q.key, id: q.id, direction: "reply"))
+        #expect(try await waiting.value == nil)         // still not_paid
+        #expect(request.add == nil)
+    }
+
+    @Test(arguments: ["plain nonce", "another subject", "another provider"]) func aNoneRepliesAddIsKeptOnlyBehindThePtOfTheAccountWithTheAddNonce(_ kind: String) async throws {
+        let (wantingKH, wantingPub) = try await LF.keyholes(.child)
+        let request = try await LF.device(keyholes: wantingKH).makeRequest(provider: "google")
+        let waiting = Task { try await request.awaitPaid() }
+        let (c, q, _) = try await LF.peer(request)
+        let add = try await strangerAdd(for: wantingPub)
+        let pt = switch kind {
+        case "plain nonce": LF.idp.token("google", sub: "acct-1", nonce: localNonce(prefix: "lbp2", id: q.id), now: LF.now)
+        case "another subject": addNonceToken(q, add, sub: "acct-2")
+        default: addNonceToken(q, add, provider: "apple")
+        }
+        try await c.send(LocalSeal.seal(JSONEncoder().encode(noneReply(q, add: add, pt: pt)), key: q.key, id: q.id, direction: "reply"))
+        #expect(try await waiting.value == nil)
+        #expect(request.add == nil)
+    }
+
+    @Test func aNoneRepliesAddBehindTheAccountsPtWithTheAddNonceIsKept() async throws {
+        let (wantingKH, wantingPub) = try await LF.keyholes(.child)
+        let request = try await LF.device(keyholes: wantingKH).makeRequest(provider: "google")
+        let waiting = Task { try await request.awaitPaid() }
+        let (c, q, _) = try await LF.peer(request)
+        let add = try await strangerAdd(for: wantingPub)
+        try await c.send(LocalSeal.seal(JSONEncoder().encode(noneReply(q, add: add, pt: addNonceToken(q, add))), key: q.key, id: q.id, direction: "reply"))
+        #expect(try await waiting.value == nil)
+        #expect(request.add == add)
+    }
+
+    @Test func aPaidReplyWithAnAddAndAPlainNoncePtIsRefused() async throws {
+        let (wantingKH, wantingPub) = try await LF.keyholes(.child), (signerKH, _) = try await LF.keyholes(.parent)
+        let wanting = LF.device(keyholes: wantingKH)
+        let request = try await wanting.makeRequest(provider: "google")
+        let waiting = Task { try await request.awaitPaid() }
+        let (c, q, _) = try await LF.peer(request)
+        var reply = LF.reply(q)                                   // pt with the plain nonce
+        reply.add = try Keyholes.signAdd(appId: LF.appId, key: wantingPub, role: .child, issued: LF.now, keys: signerKH.keys)
+        try await c.send(LocalSeal.seal(JSONEncoder().encode(reply), key: q.key, id: q.id, direction: "reply"))
+        #expect(await LF.code { _ = try await waiting.value } == "other_request")
+        #expect(request.add == nil)
+        #expect(await wanting.paidUntil() == nil)
+    }
+
+    @Test func aNoneReplyWithAnAddMakesThePhoneShowItsSheetAndOneWithoutDoesNot() async throws {
+        let sheets = Locked(0)
+        let (wantingKH, _) = try await LF.keyholes(.child), (phoneKH, _) = try await LF.keyholes(.parent), (childKH, _) = try await LF.keyholes(.child)
+        for (kh, expected) in [(phoneKH, 1), (childKH, 0)] {
+            sheets.value = 0
+            let phone = LF.device(keyholes: kh, sheet: { _ in sheets.value += 1 })
+            try await phone.signInLocal("google")
+            sheets.value = 0
+            let request = try await LF.device(keyholes: wantingKH).makeRequest(provider: "google")
+            let waiting = Task { try await request.awaitPaid() }
+            #expect(try await phone.answer(qr: request.qr, confirm: { true }) == .noPurchase)
+            _ = try await waiting.value
+            #expect(sheets.value == expected)
+            #expect((request.add != nil) == (expected == 1))
+        }
+    }
+
+    @Test func aPlayProofToAnAppleRequestIsRequestInvalid() async throws {
+        let request = try await LF.device().makeRequest(provider: "apple")
+        let waiting = Task { try await request.awaitPaid() }
+        let (c, q, _) = try await LF.peer(request)
+        let reply = LocalReply(id: q.id, s: "google", data: "{}", sig: "AAAA", pt: LF.idp.token("apple", sub: "acct-1", nonce: localNonce(prefix: "lbp2", id: q.id), now: LF.now))
+        try await c.send(LocalSeal.seal(JSONEncoder().encode(reply), key: q.key, id: q.id, direction: "reply"))
+        #expect(await LF.code { _ = try await waiting.value } == "request_invalid")
+    }
+
+    // MARK: 1.48 K2: the QR hash
+
+    @Test(arguments: ["parent", "child", "none"]) func aHelloWhoseKOrRDiffersFromWhatHCoversIsRequestInvalid(_ phoneKind: String) async throws {
+        let (_, pub) = try await LF.keyholes(.child), (_, other) = try await LF.keyholes(.child)
+        let kh: LocalKeyholes? = phoneKind == "none" ? nil : try await LF.keyholes(phoneKind == "parent" ? .parent : .child).0
+        let cases: [(k: String?, r: String?, ck: String??, cr: String??)] = [
+            (other, "child", pub, "child"),      // another key than h covers
+            (pub, "parent", pub, "child"),       // another role
+            (pub, nil, pub, "child"),            // only a k, h over all three
+            (pub, nil, .some(nil), .some(nil)),  // only a k, h over the token alone
+            (pub, "child", .some(nil), .some(nil)), // k and r, h over the token alone
+        ]
+        for c in cases {
+            let (qr, server) = try await helloServer(k: c.k, r: c.r, coveredK: c.ck, coveredR: c.cr)
+            let phone = LF.device(purchases: LF.purchase(), keyholes: kh)
+            try await phone.signInLocal("google")
+            let asked = Locked(false)
+            #expect(await LF.code { _ = try await phone.answer(qr: qr, confirm: { asked.value = true; return true }) } == "request_invalid")
+            #expect(!asked.value)
+            server.finish(LoginBillingError(code: "request_gone"))
+        }
+    }
+
+    // MARK: 1.48: the key follows the sign-in; the sign-in is read again after the confirm
+
+    @Test func signInLocalMakesTheKeyOfItsAccount() async throws {
+        let (kh, _) = try await LF.keyholes(.child, makeKey: false)
+        #expect(try kh.keys.publicKey() == nil)
+        try await LF.device(keyholes: kh).signInLocal("google")
+        let made = try kh.keys.publicKey()
+        #expect(made != nil)
+        let own = try kh.keys.privateKey(provider: "google", subject: "acct-1"), other = try kh.keys.privateKey(provider: "google", subject: "acct-2")
+        #expect(own != nil && other == nil)
+    }
+
+    @Test func aRequestAfterAnotherAccountsSignInCarriesTheNewKeyAndLeaveRanOnce() async throws {
+        let keys = DeviceKeys(store: InMemoryPassStore()), left = Locked(0)
+        let kh = try LocalKeyholes(appId: LF.appId, role: .child, keys: keys, leave: { left.value += 1 })
+        let sub = Locked("acct-1"), wanting = LF.device(sub: sub, keyholes: kh)
+        try await wanting.signInLocal("google")
+        let first = try #require(try keys.publicKey())
+        #expect(left.value == 0)
+        sub.value = "acct-2"
+        let request = try await wanting.makeRequest(provider: "google")
+        let hello = try await LF.peer(request).hello
+        let second = try keys.publicKey()
+        #expect(hello.k != nil && hello.k != first && hello.k == second)
+        #expect(left.value == 1)
+        request.close()
+        // the same account again: no leave, the same key
+        let again = try await wanting.makeRequest(provider: "google")
+        let sameKey = try await LF.peer(again).hello.k
+        #expect(sameKey == hello.k && left.value == 1)
+        again.close()
+    }
+
+    @Test func withNoLeaveGivenAnotherAccountDeletesTheOldKeyWithNoServerCall() async throws {
+        let (kh, first) = try await LF.keyholes(.child)
+        let sub = Locked("acct-2")
+        try await LF.device(sub: sub, keyholes: kh).signInLocal("google")
+        let now = try kh.keys.publicKey()
+        #expect(now != nil && now != first)
+    }
+
+    @Test func signingOutInsideTheConfirmIsSigninRequiredAndNothingIsSent() async throws {
+        let (wantingKH, _) = try await LF.keyholes(.child), (phoneKH, _) = try await LF.keyholes(.parent)
+        let request = try await LF.device(keyholes: wantingKH).makeRequest(provider: "google")
+        let phone = LF.device(purchases: LF.purchase(), keyholes: phoneKH)
+        try await phone.signInLocal("google")
+        #expect(await LF.code { _ = try await phone.answer(qr: request.qr, confirm: { try? await phone.signOutLocal(); return true }) } == "signin_required")
+        request.close()
+        #expect(await LF.code { _ = try await request.awaitPaid() } == "request_gone")   // no reply reached the wanting device
+        #expect(request.add == nil)
+    }
+
+    @Test func switchingAccountInsideTheConfirmIsOtherAccountAndNothingIsSent() async throws {
+        let (wantingKH, _) = try await LF.keyholes(.child), (phoneKH, _) = try await LF.keyholes(.parent)
+        let request = try await LF.device(keyholes: wantingKH).makeRequest(provider: "google")
+        let sub = Locked("acct-1"), phone = LF.device(sub: sub, purchases: LF.purchase(), keyholes: phoneKH)
+        try await phone.signInLocal("google")
+        let code = await LF.code { _ = try await phone.answer(qr: request.qr, confirm: { sub.value = "acct-2"; try? await phone.signInLocal("google"); return true }) }
+        #expect(code == "other_account")
+        request.close()
+        #expect(await LF.code { _ = try await request.awaitPaid() } == "request_gone")
+    }
+
+    // MARK: 1.48: canonical base64url in the QR
+
+    @Test(arguments: ["id", "k", "h"]) func aQRWithASpareBitSetIsQRInvalid(_ field: String) throws {
+        func spare(_ text: String) -> String {                      // the last character with its lowest bit set: the same bytes, another spelling
+            let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+            let last = alphabet.firstIndex(of: text.last!)!
+            return String(text.dropLast()) + String(alphabet[last | 1])
+        }
+        // 16 bytes end in a character with 4 spare bits, 32 bytes in one with 2
+        let id = Binding.b64u(Data(repeating: 0, count: 16)), key = Data(repeating: 0, count: 16), hash = Binding.b64u(Data(repeating: 0, count: 32))
+        let good = LocalQR(id: id, key: key, addresses: ["127.0.0.1"], port: 5, hash: hash)
+        _ = try LocalQR.parse(good.encoded(), allow: LF.allow)
+        let bad: LocalQR = switch field {
+        case "id": LocalQR(id: spare(id), key: key, addresses: ["127.0.0.1"], port: 5, hash: hash)
+        case "h": LocalQR(id: id, key: key, addresses: ["127.0.0.1"], port: 5, hash: spare(hash))
+        default: good
+        }
+        var text = bad.encoded()
+        if field == "k" {
+            let json = try #require(try JSONSerialization.jsonObject(with: Binding.fromB64u(String(good.encoded().dropFirst(5)))!) as? [String: Any])
+            var o = json
+            o["k"] = spare(Binding.b64u(key))
+            text = "lbq4:" + Binding.b64u(try JSONSerialization.data(withJSONObject: o))
+        }
+        #expect(throws: LoginBillingError(code: "qr_invalid")) { _ = try LocalQR.parse(text, allow: LF.allow) }
     }
 
     // MARK: the reply's text

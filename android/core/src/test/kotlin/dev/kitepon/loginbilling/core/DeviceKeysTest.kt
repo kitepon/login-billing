@@ -106,11 +106,47 @@ class DeviceKeysTest {
         assertFalse(Files.getPosixFilePermissions(File(dir, "device-key").toPath()).contains(PosixFilePermission.GROUP_READ))
     }
 
-    @Test fun aDamagedFileIsNoKey() {
+    // 1.48: a missing file is no key; a file that exists but cannot be read, is short or is malformed is key_store_unavailable, never "no key".
+    @Test fun aMissingFileIsNoKeyButADamagedOneIsKeyStoreUnavailable() {
+        val keys = FileDeviceKeys(dir)
+        assertNull(keys.current())
+        assertNull(keys.keptFor("google", "sub-1"))
+        val good = keys.keyFor("google", "sub-1").pub()
+        val text = File(dir, "device-key").readLines()
+        for ((name, damaged) in mapOf(
+            "garbage" to "garbage\n", "empty" to "", "short" to text.take(2).joinToString("\n") + "\n",
+            "private key not base64" to "${text[0]}\n${text[1]}\n%%%\n", "private key not a key" to "${text[0]}\n${text[1]}\nAAAA\n",
+            "public point not a point" to "${text[0]}\nAAAA\n${text[2]}\n",
+        )) {
+            File(dir, "device-key").writeText(damaged)
+            for (call in listOf<() -> Unit>({ keys.current() }, { keys.keyFor("google", "sub-1") }, { keys.keptFor("google", "sub-1") }, { runBlocking { keys.switchTo("google", "sub-1") {} } }))
+                assertEquals(name, "key_store_unavailable", try { call(); "none" } catch (e: LoginBillingException) { e.code })
+        }
+        // The way out is deleteKey (it never reads the file): then a new key is made.
+        keys.deleteKey()
+        assertNull(keys.current())
+        assertNotEquals(good, keys.keyFor("google", "sub-1").pub())
+    }
+
+    @Test fun aFileThatCannotBeReadIsKeyStoreUnavailable() {
+        assumeTrue(Files.getFileStore(base.toPath()).supportsFileAttributeView("posix"))
         val keys = FileDeviceKeys(dir)
         keys.keyFor("google", "sub-1")
-        File(dir, "device-key").writeText("garbage\n")
-        assertNull(keys.current())
-        assertTrue(keys.keyFor("google", "sub-1").pub().length == 87)
+        val file = File(dir, "device-key")
+        Files.setPosixFilePermissions(file.toPath(), emptySet())
+        try {
+            assumeTrue("running as a user that ignores file modes", !file.canRead())
+            assertEquals("key_store_unavailable", try { keys.current(); "none" } catch (e: LoginBillingException) { e.code })
+        } finally { Files.setPosixFilePermissions(file.toPath(), PosixFilePermissions.fromString("rw-------")) }
+    }
+
+    // 1.48: the phone signs only with the kept key whose account is its own kept sign-in.
+    @Test fun keptForAnswersOnlyTheKeyOfThatAccount() = each { keys ->
+        assertNull(keys.keptFor("google", "sub-1"))
+        val k = keys.keyFor("google", "sub-1")
+        assertEquals(k.pub(), keys.keptFor("google", "sub-1")!!.pub())
+        assertNull(keys.keptFor("google", "sub-2"))
+        assertNull(keys.keptFor("apple", "sub-1"))
+        assertEquals(k.pub(), keys.current()!!.pub()) // asking never changes what is kept
     }
 }

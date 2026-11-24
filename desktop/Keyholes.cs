@@ -1,4 +1,6 @@
 using System.Buffers.Text;
+using System.Globalization;
+using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -48,18 +50,59 @@ public static class Keyholes
         return Base64Url.EncodeToString([0x04, .. q.X!, .. q.Y!]);
     }
 
-    /// <summary>ECDSA P-256 with SHA-256 over the UTF-8 text, as 64-byte r then s (not DER), b64u.</summary>
-    public static string Sign(ECDsa key, string text) =>
-        Base64Url.EncodeToString(key.SignData(Encoding.UTF8.GetBytes(text), HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+    // The order of P-256 and half of it (1.48 K3: one signed text has one signature form, the one with s <= n/2).
+    private static readonly BigInteger N = BigInteger.Parse("0FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551", NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
+    private static readonly BigInteger HalfN = N >> 1;
 
-    /// <summary>False for a bad signature and for a key or signature that is not well formed; it never throws.</summary>
+    private static BigInteger S(ReadOnlySpan<byte> rs) => new(rs[32..], isUnsigned: true, isBigEndian: true);
+
+    /// <summary>1.48: the bytes of a base64url text taken only in its canonical form (encoding them again gives the same text, so no padding and no spare bits); null for anything else.</summary>
+    internal static byte[]? Canonical(string text)
+    {
+        try
+        {
+            var bytes = Base64Url.DecodeFromChars(text);
+            return Base64Url.EncodeToString(bytes) == text ? bytes : null;
+        }
+        catch (FormatException) { return null; }
+    }
+
+    /// <summary>1.48: whether <paramref name="pub"/> is a canonical 65-byte uncompressed point (0x04, X, Y).</summary>
+    internal static bool IsPoint(string pub) => Canonical(pub) is { Length: 65 } p && p[0] == 4;
+
+    /// <summary>
+    /// ECDSA P-256 with SHA-256 over the UTF-8 text, as 64-byte r then s (not DER), b64u. 1.48: low s only; this is the one place a platform signature
+    /// (the file's ECDsa and the CNG key alike) becomes r then s, so s above n/2 is replaced by n - s here.
+    /// </summary>
+    public static string Sign(ECDsa key, string text)
+    {
+        var sig = key.SignData(Encoding.UTF8.GetBytes(text), HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        var s = S(sig);
+        if (s > HalfN)
+        {
+            var low = (N - s).ToByteArray(isUnsigned: true, isBigEndian: true);
+            Array.Clear(sig, 32, 32);
+            low.CopyTo(sig, 64 - low.Length);
+        }
+        return Base64Url.EncodeToString(sig);
+    }
+
+    /// <summary>1.48 K2: the QR's h over what the hello carries: the token alone, or token | k | r when it carries a key and a role.</summary>
+    public static string HelloHash(string token, string? k, string? r) =>
+        Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(k is null ? token : token + "|" + k + "|" + r)));
+
+    /// <summary>1.48 K1: the nonce of the phone's pt when its reply carries an add: lbp2 | request id | b64u(SHA-256 of the signer's 65 point bytes). A signer that is not a canonical point has none (a fault).</summary>
+    public static string AddNonce(string id, string signer) =>
+        Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes("lbp2|" + id + "|" + Base64Url.EncodeToString(SHA256.HashData(IsPoint(signer) ? Canonical(signer)! : throw new LoginBillingException("bad_request"))))));
+
+    /// <summary>False for a bad signature and for a key or signature that is not well formed; it never throws. 1.48: both must be canonical base64url, and s must be at most n/2.</summary>
     public static bool Verify(string pub, string text, string s)
     {
         try
         {
-            var p = Base64Url.DecodeFromChars(pub);
-            var sig = Base64Url.DecodeFromChars(s);
-            if (p.Length != 65 || p[0] != 4 || sig.Length != 64) return false;
+            var p = Canonical(pub);
+            var sig = Canonical(s);
+            if (p is null || sig is null || p.Length != 65 || p[0] != 4 || sig.Length != 64 || S(sig) > HalfN) return false;
             using var key = ECDsa.Create(new ECParameters { Curve = ECCurve.NamedCurves.nistP256, Q = new ECPoint { X = p[1..33], Y = p[33..] } });
             return key.VerifyData(Encoding.UTF8.GetBytes(text), sig, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
         }

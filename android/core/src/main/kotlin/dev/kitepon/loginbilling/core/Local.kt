@@ -193,7 +193,7 @@ fun verifyIdentityToken(token: String, provider: String, jwks: List<Jwk>, audien
     val sub = claims.str("sub")
     val iat = claims.num("iat")
     val exp = claims.num("exp")
-    if (sub == null || iat == null || exp == null) throw LoginBillingException("request_invalid")
+    if (sub.isNullOrEmpty() || iat == null || exp == null) throw LoginBillingException("request_invalid") // 1.48: an empty subject is no account
     if (now.epochSecond >= exp) throw LoginBillingException("request_expired")
     val nonce = claims.str("nonce")
     if (nonce == null || !MessageDigest.isEqual(nonce.toByteArray(Charsets.UTF_8), expectedNonce.toByteArray(Charsets.UTF_8))) throw LoginBillingException("other_request")
