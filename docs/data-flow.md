@@ -1,4 +1,6 @@
-# Data flow (library 0.20.4, contract 1.41; states in docs/state-diagram.md)
+# Data flow (library 0.21.0, contract 1.47; states in docs/state-diagram.md)
+
+Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
 Each flow names the function, the wire path (docs/wire-v1.md) and everything written. "Written" means the product's Storage. The library writes nothing else on the server, only these keys, each with an expiry: nonce:, slot:/code:, sslot:/scode: (1.20 signed starts), weblogin:/wstate:, proof:, refused:, notbefore:, and hit: rate counters (an HMAC under kKey, so no address is stored).
 

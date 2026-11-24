@@ -1,7 +1,8 @@
 # login-billing
 
-Shared login and billing library for kitepon products. It implements Mint's public contract (version 1.19) and the "receipt-on-device login with QR passes" mechanism:
-Apple/Google sign-in only, App Store / Google Play only, and nothing about login or billing is written on the server except short-lived handoff slots and refused pass ids.
+Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
+
+Shared login and billing library for kitepon products, to Mint's public contract (version 1.47). Every device signs in by itself with Apple or Google; the paid check is settled between the person's own devices by a QR over the same Wi-Fi (the local form, docs/local-form.md); a product that has a server keeps only keyholes there (public keys and roles, docs/keyholes.md) and never checks a sign-in or a payment. App Store and Google Play only. The older operator form (a server pass, the handoff QR lbq1/lbq2) takes no new product and is described further down for its remaining users.
 
 | Part | Path | Form |
 |---|---|---|
@@ -12,7 +13,7 @@ Apple/Google sign-in only, App Store / Google Play only, and nothing about login
 | android | `android/core`, `android/android` | Kotlin JVM core + Android library |
 | android .NET | `android/dotnet` | facade over the android part + C# layer, a NuGet package for .NET Android apps |
 
-Diagrams (the source of truth for structure, updated before code): [function diagram](docs/function-diagram.md), [data flow](docs/data-flow.md), [wire contract v1](docs/wire-v1.md). Test vectors: `vectors/`.
+Diagrams (the source of truth for structure, updated before code): [function diagram](docs/function-diagram.md), [data flow](docs/data-flow.md), [state diagram](docs/state-diagram.md); the wires: [local form](docs/local-form.md), [keyholes](docs/keyholes.md), [operator wire v1](docs/wire-v1.md). Test vectors: `vectors/`. The Apple return page: `pages/apple-return.html`, placed at https://login-billing.kitepon.dev/apple-return.
 
 ## Using it in a product
 Pin one release and its checksum:
@@ -100,3 +101,8 @@ For a product whose users keep no account anywhere: the device that wants in (Wi
 - Routing a scanned text (1.44 F8): `lbq4:` goes to `answer`, `lbq1:` and `lbq2:` go to `approve` (which refuses `lbq4:` with bad_request). The library's scanners (`QRScannerView` on iOS, `QrScanner.scan` / `scanQr()` on Android) hand on all three through one callback. Parts with no scanner of their own: .NET Android (the product brings its scanner) and the Mac (no camera scanner; the Mac never answers a local-form QR: on an Apple account it checks its own store, and children are admitted by an iPhone or iPad).
 - Your duties: declare local network access (Apple NSLocalNetworkUsageDescription; Android ACCESS_LOCAL_NETWORK and call `registerLocalNetwork` in onCreate); tell people both devices must be on the same Wi-Fi, marked as a private network on Windows.
 - Development release until the one audit; not proven until real devices run it (see the release notes).
+
+## Keyholes: a product that has a server (contract 1.47; docs/keyholes.md)
+The server knows a device by the device's own key, never by a sign-in or a payment. What a product does:
+- Server: `createKeyholes({ appId, origin, store, onEvent })` from `@kitepon/login-billing/server`; mount `handle` for `keys/start`, `keys/accept`, `keys/others`, `keys/leave` (pass the full path as received: the prefix is signed); call `verify(request)` on every own route in place of the pass; give a `KeyholeStore` whose `write` is atomic and whose calls are serialized; act on the events (added, removed, joined, emptied), e.g. close a connection a removed key still holds.
+- Devices: one `DeviceKeys` per app; at each sign-in hand it the account (another account: the part leaves and makes a new key); give the local form the keyhole setting (app id, role: parent on a phone signed in with its own store, child otherwise). A parent calls `start()` once; a child, after a parent read its QR, sends the request's `add` with `sendAdd`. Every call to the server carries `header(...)`; "sign out my other devices" is `signOutOthers()` on a parent; account deletion calls `leave()` and deletes the key.
