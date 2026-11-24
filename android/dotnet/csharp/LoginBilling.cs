@@ -88,6 +88,9 @@ public sealed class LoginBillingException(string code, int status, int? reason =
 [JsonSerializable(typeof(MadeRequest))]
 [JsonSerializable(typeof(OwnPurchase))]
 [JsonSerializable(typeof(OwnPurchase[]))]
+[JsonSerializable(typeof(KeyholeEntry))]
+[JsonSerializable(typeof(KeyholeAdd))]
+[JsonSerializable(typeof(RemovedAnswer))]
 internal sealed partial class Wire : JsonSerializerContext;
 
 /// <summary>

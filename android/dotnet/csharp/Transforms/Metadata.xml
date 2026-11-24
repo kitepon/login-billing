@@ -1,5 +1,5 @@
 <metadata>
-  <!-- Only DotnetLoginBilling, DotnetLocalForm, Callback, ConfirmAnswer and LocalConfirm cross to C#; the rest of the facade is Kotlin-internal. -->
+  <!-- Only DotnetLoginBilling, DotnetLocalForm, DotnetKeyholes, Callback, ConfirmAnswer and LocalConfirm cross to C#; the rest of the facade is Kotlin-internal. -->
   <remove-node path="/api/package[@name='dev.kitepon.loginbilling.dotnet']/class[@name='Bridge']" />
   <remove-node path="/api/package[@name='dev.kitepon.loginbilling.dotnet']/class[@name='BridgeKt']" />
   <remove-node path="/api/package[@name='dev.kitepon.loginbilling.dotnet']/class[@name='DotnetLoginBillingKt']" />
