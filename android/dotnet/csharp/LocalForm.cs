@@ -15,6 +15,8 @@ public sealed record LocalPlayRules(string PackageName, IReadOnlyList<string> Pr
 public sealed record LocalAppleWeb(string ServicesId, string ReturnUrl);
 /// <summary>What the product names: its Google client ids (the web client id given to <see cref="LocalForm"/> must be one), the store rules it uses, the days a Play proof counts from its token (31), and the accounts outside billing (1.43): each the lowercase hex SHA-256 of "provider:subject" (hashes, never raw subjects); a signed-in account listed counts as paid with no purchase (store "free"); and the Apple web sign-in (1.46) that lets "apple" be chosen here.</summary>
 public sealed record LocalConfig(IReadOnlyList<string> Audiences, LocalAppleRules? Apple = null, LocalPlayRules? Play = null, int GoogleDays = 31, IReadOnlyList<string>? FreeAccounts = null, LocalAppleWeb? AppleWeb = null);
+/// <summary>The keyholes of the QR exchange (contract 1.47): the product's app id (as its server is configured with it) and this device's role, "parent" (signed in with its own store's provider) or "child". The device key is the one <see cref="Keyholes"/> keeps under the same storage name.</summary>
+public sealed record LocalKeyholes(string AppId, string Role);
 /// <summary>Paid until <paramref name="Until"/> (null for a one-time purchase), in <paramref name="Store"/> ("apple" or "google"; "free" with an empty product id for a listed account, 1.43).</summary>
 public sealed record LocalPaid(string ProductId, DateTimeOffset? Until, string Store);
 /// <summary>A paid purchase this phone holds; the token and signature stay in the library.</summary>
@@ -37,9 +39,18 @@ public sealed class LocalRequest : IDisposable
     public string Qr { get; }
     public DateTimeOffset ExpiresAt { get; }
 
+    /// <summary>
+    /// The parent's signed add of this device's key (contract 1.47), when the phone's reply carried one that verifies and names this device's own key and role. Set when <see cref="AwaitPaidAsync"/>
+    /// ends, also when it ends not_paid; null before, and when there is none. The product sends it (<see cref="Keyholes.SendAddAsync"/>); the library does not.
+    /// </summary>
+    public KeyholeAdd? Add { get; private set; }
+
     /// <summary>Waits until the phone's reply is accepted (unreachable_same_wifi, request_expired after 10 minutes, or the reply's refusal).</summary>
-    public async Task<LocalPaid> AwaitPaidAsync() =>
-        JsonSerializer.Deserialize((await LoginBilling.Call(cb => form.AwaitPaid(handle, cb)))!, Wire.Default.LocalPaid)!;
+    public async Task<LocalPaid> AwaitPaidAsync()
+    {
+        try { return JsonSerializer.Deserialize((await LoginBilling.Call(cb => form.AwaitPaid(handle, cb)))!, Wire.Default.LocalPaid)!; }
+        finally { Add = form.AddOf(handle) is { } json ? JsonSerializer.Deserialize(json, Wire.Default.KeyholeAdd) : null; }
+    }
 
     public void Dispose() => form.CloseRequest(handle);
 }
@@ -50,9 +61,12 @@ public sealed class LocalRequest : IDisposable
 /// </summary>
 /// <param name="serverClientId">The Google web client id the tokens are made for; it must be in <paramref name="config"/>'s audiences.</param>
 /// <param name="storageName">The folder and key alias of what the device keeps ([a-z0-9_]{1,40}); null for the default.</param>
-public sealed class LocalForm(Context context, string serverClientId, LocalConfig config, string? storageName = null)
+/// <param name="log">The app's own log (1.46): one line per Apple return (time, which fields arrived, Apple's error code), never a token, a code or a subject; called from any thread. Nothing is sent anywhere.</param>
+/// <param name="keyholes">Contract 1.47: a wanting device puts its key and role in the hello and gets the parent's add on <see cref="LocalRequest.Add"/>; a parent phone signs one into its reply. The key is the Android Keystore key of <see cref="Keyholes"/> under the same <paramref name="storageName"/> (the key must exist: sign in through <see cref="Keyholes.SwitchToAsync"/> first). Null for none.</param>
+public sealed class LocalForm(Context context, string serverClientId, LocalConfig config, string? storageName = null, Action<string>? log = null, LocalKeyholes? keyholes = null)
 {
-    private readonly DotnetLocalForm lf = new(context.ApplicationContext ?? context, serverClientId, JsonSerializer.Serialize(config, Wire.Default.LocalConfig), storageName);
+    private readonly DotnetLocalForm lf = new(context.ApplicationContext ?? context, serverClientId, JsonSerializer.Serialize(config, Wire.Default.LocalConfig), storageName,
+        log is null ? null : new LogBridge(log), keyholes?.AppId, keyholes?.Role);
 
     /// <summary>A product duty: call in the activity's OnCreate (before it starts), so the library can ask for local network access where Android requires it.</summary>
     public void RegisterLocalNetwork(Activity activity) => lf.RegisterLocalNetwork(activity);
@@ -96,6 +110,11 @@ public sealed class LocalForm(Context context, string serverClientId, LocalConfi
 
     /// <summary>Removes provider, subject and the accepted reply; nothing to tell anyone.</summary>
     public void SignOutLocal() => lf.SignOutLocal();
+
+    private sealed class LogBridge(Action<string> log) : Java.Lang.Object, ILocalLog
+    {
+        public void Line(string text) { try { log(text); } catch (Exception) { } } // a failing log never breaks a sign-in
+    }
 
     private sealed class ConfirmBridge(Func<Task<bool>> confirm) : Java.Lang.Object, ILocalConfirm
     {

@@ -26,6 +26,7 @@ import dev.kitepon.loginbilling.core.GoogleTokenSource
 import dev.kitepon.loginbilling.core.HttpJwksFetcher
 import dev.kitepon.loginbilling.core.JwksFetcher
 import dev.kitepon.loginbilling.core.LocalAnswered
+import dev.kitepon.loginbilling.core.LocalKeyholes
 import dev.kitepon.loginbilling.core.LocalConfig
 import dev.kitepon.loginbilling.core.LocalForm
 import dev.kitepon.loginbilling.core.LocalPaid
@@ -95,6 +96,8 @@ class AndroidLocal(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     /** 1.46: the app's own log on this device; each Apple return writes one line (time, fields, Apple's code), never a token or subject. */
     log: (String) -> Unit = {},
+    /** 1.47 (docs/keyholes.md): the keyholes of the QR exchange; null for none. As the wanting device the hello carries the key and role, and [LocalRequest.add] holds the parent's add; as a parent phone the reply carries one. */
+    keyholes: LocalKeyholes? = null,
 ) {
     init { require(serverClientId in config.audiences) { "serverClientId must be one of config.audiences" } }
 
@@ -105,7 +108,7 @@ class AndroidLocal(
     private val appleTokens = config.appleWeb?.let { web ->
         appleWebTokens(web, openBrowser = { url -> CustomTabsIntent.Builder().build().launchUrl(activity.get() ?: throw LoginBillingException("signin_failed"), Uri.parse(url)) }, log = log)
     }
-    private val form = LocalForm(config, tokens, appleTokens, store ?: KeystorePassStore(context, storageName = storageName), jwks)
+    private val form = LocalForm(config, tokens, appleTokens, store ?: KeystorePassStore(context, storageName = storageName), jwks, keyholes = keyholes)
     private val permission = LocalNetworkPermission()
 
     /** A product duty, in the activity's onCreate (before it starts): lets the part ask for ACCESS_LOCAL_NETWORK where the platform requires it (API 37+, target 37+). */

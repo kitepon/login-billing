@@ -112,7 +112,7 @@ object Keyholes {
     fun verifyAdd(appId: String, add: Add): Boolean =
         (add.role == "parent" || add.role == "child") && verify(add.signer, addText(appId, add.key, add.role, add.issued, add.signer), add.s)
 
-    private fun isPoint(pub: String) = unb64u(pub)?.let { it.size == 65 && it[0] == 4.toByte() } == true
+    internal fun isPoint(pub: String) = unb64u(pub)?.let { it.size == 65 && it[0] == 4.toByte() } == true
 
     /** True when [sig] (b64u r||s, 64 bytes) is [pub]'s ECDSA P-256 / SHA-256 signature of [text]. Any malformed input is false. */
     fun verify(pub: String, text: String, sig: String): Boolean {

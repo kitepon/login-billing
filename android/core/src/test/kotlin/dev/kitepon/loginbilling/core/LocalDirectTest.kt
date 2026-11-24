@@ -84,10 +84,10 @@ class LocalDirectTest {
         freeAccounts = free,
     )
 
-    private fun form(clock: Clock = TestClock(now0), addresses: AddressSource = loopback, store: PassStore = MemoryPassStore(), subject: String = "subject-A", days: Long = 31, openMs: Int = 5_000, free: List<String> = emptyList(), appleSubject: String = "apple-subject") =
-        LocalForm(config(days, free), GoogleTokenSource { nonce -> google(subject, nonce, clock.instant()) }, AppleTokenSource { nonce -> apple(appleSubject, nonce, clock.instant()) }, store, jwks, addresses, clock, pollMs = 20, openMs = openMs)
+    private fun form(clock: Clock = TestClock(now0), addresses: AddressSource = loopback, store: PassStore = MemoryPassStore(), subject: String = "subject-A", days: Long = 31, openMs: Int = 5_000, free: List<String> = emptyList(), appleSubject: String = "apple-subject", keyholes: LocalKeyholes? = null) =
+        LocalForm(config(days, free), GoogleTokenSource { nonce -> google(subject, nonce, clock.instant()) }, AppleTokenSource { nonce -> apple(appleSubject, nonce, clock.instant()) }, store, jwks, addresses, clock, pollMs = 20, openMs = openMs, keyholes = keyholes)
 
-    private fun phone(clock: Clock = TestClock(now0)) = LocalPhone(listOf(aud, "dev.example.app"), jwks, clock, LocalConnector(connectTimeoutMs = 2_000, readTimeoutMs = 5_000))
+    private fun phone(clock: Clock = TestClock(now0), keyholes: LocalKeyholes? = null) = LocalPhone(listOf(aud, "dev.example.app"), jwks, clock, LocalConnector(connectTimeoutMs = 2_000, readTimeoutMs = 5_000), keyholes)
 
     // The QR as the phone reads it; 127.0.0.1 passes only here, through the test's own address rule.
     private fun readQr(r: LocalRequest) = parseQr(r.qr) { true }
@@ -586,7 +586,7 @@ class LocalDirectTest {
     }
 
     // A wanting device that is not ours: reads the open, says hello (with its Google token t, or without), reads the reply, then sends taken or not.
-    private fun fakeWanting(sendTaken: Boolean, helloToken: Boolean = true, qrHash: Boolean = true): LocalQr {
+    private fun fakeWanting(sendTaken: Boolean, helloToken: Boolean = true, qrHash: Boolean = true, helloExtra: String = ""): LocalQr {
         val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         val id = Binding.b64u(randomBytes(16)); val key = randomBytes(16)
         val token = google("subject-A", localNonce("lbl2", id))
@@ -594,7 +594,7 @@ class LocalDirectTest {
             runCatching { server.use { sv -> sv.accept().use { s ->
                 s.soTimeout = 5_000
                 LocalFrames.read(s.getInputStream(), key, id, "open")
-                val hello = if (helloToken) "{\"v\":1,\"t\":\"$token\"}" else "{\"v\":1}"
+                val hello = if (helloToken) "{\"v\":1,\"t\":\"$token\"$helloExtra}" else "{\"v\":1}"
                 s.getOutputStream().apply { write(LocalFrames.seal(key, id, "hello", hello)); flush() }
                 LocalFrames.read(s.getInputStream(), key, id, "reply")
                 if (sendTaken) s.getOutputStream().apply { write(LocalFrames.seal(key, id, "taken", "{\"v\":1,\"taken\":true}")); flush() }
@@ -736,5 +736,128 @@ class LocalDirectTest {
         Thread { server.use { sv -> sv.accept().use { s -> s.soTimeout = 5_000; LocalFrames.read(s.getInputStream(), key, id, "open") } } }.apply { isDaemon = true; start() }
         val qr = parseQr(makeQr(id, key, listOf("127.0.0.1"), server.localPort, null)) { true }
         assertEquals("connection_closed", failure { phone().answer(qr, null, { true }) { _, _ -> PhoneReply("none") } }.code)
+    }
+
+    // ---- 1.47: keyholes in the QR exchange (docs/keyholes.md, section 10 additions) ----
+
+    private val appId = "dev.example.app.keys"
+    private fun jca() = Keyholes.newSoftwareKey().let { (priv, pub) -> JcaDeviceKey(priv, pub) }
+    private fun kh(role: String, key: DeviceKey?) = LocalKeyholes(appId, role, { key })
+
+    @Test fun aWantingDevicesHelloCarriesItsKeyAndRoleOnlyWithKeyholesAndAKey() = blocking {
+        val key = jca()
+        suspend fun helloOf(f: LocalForm): JsonObject {
+            f.signInLocal("google")
+            val req = f.makeRequest("google")
+            val qr = readQr(req)
+            try {
+                Socket("127.0.0.1", qr.port).use { sock ->
+                    sock.soTimeout = 5_000
+                    sock.getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "open", "{\"v\":1}")); flush() }
+                    return Json.parseToJsonElement(LocalFrames.read(sock.getInputStream(), qr.key, qr.id, "hello")).jsonObject
+                }
+            } finally { req.close() }
+        }
+        val h = helloOf(form(keyholes = kh("child", key)))
+        assertEquals(key.pub(), h.p("k")); assertEquals("child", h.p("r")); assertNotNull(h["t"])
+        assertEquals("parent", helloOf(form(keyholes = kh("parent", key))).p("r"))
+        for (f in listOf(form(), form(keyholes = kh("child", null)))) helloOf(f).let { assertNull(it["k"]); assertNull(it["r"]) }
+    }
+
+    @Test fun aParentPhonesAddReachesTheWantingDeviceWithItsPaidResult() = blocking {
+        val childKey = jca(); val parentKey = jca()
+        val f = form(keyholes = kh("child", childKey))
+        val req = f.makeRequest("google")
+        assertNull(req.add)
+        val paid = async { req.awaitPaid() }
+        assertEquals(LocalAnswered.Taken, phone(keyholes = kh("parent", parentKey)).answer(readQr(req), "subject-A", { true }) { n, _ -> playReply(n) })
+        assertEquals("monthly", paid.await().productId)
+        val add = req.add!!
+        assertTrue(Keyholes.verifyAdd(appId, add))
+        assertEquals(childKey.pub(), add.key); assertEquals("child", add.role); assertEquals(parentKey.pub(), add.signer); assertEquals(now0.toEpochMilli(), add.issued)
+    }
+
+    @Test fun aNoneReplyCarriesTheAddAndItIsReadableWhenTheRequestEndsNotPaid() = blocking {
+        val childKey = jca(); val parentKey = jca()
+        val req = form(keyholes = kh("child", childKey)).makeRequest("google")
+        val paid = async { runCatching { req.awaitPaid() } }
+        assertEquals(LocalAnswered.NoPurchase, phone(keyholes = kh("parent", parentKey)).answer(readQr(req), "subject-A", { true }) { _, _ -> PhoneReply("none") })
+        assertEquals("not_paid", (paid.await().exceptionOrNull() as LoginBillingException).code)
+        val add = req.add!!
+        assertTrue(Keyholes.verifyAdd(appId, add)); assertEquals(childKey.pub(), add.key); assertEquals(parentKey.pub(), add.signer)
+    }
+
+    @Test fun aPhoneThatIsNotAParentWithAKeyAddsNothing() = blocking {
+        val childKey = jca()
+        for (p in listOf(phone(), phone(keyholes = kh("child", jca())), phone(keyholes = kh("parent", null)))) {
+            val req = form(keyholes = kh("child", childKey)).makeRequest("google")
+            val paid = async { req.awaitPaid() }
+            assertEquals(LocalAnswered.Taken, p.answer(readQr(req), "subject-A", { true }) { n, _ -> playReply(n) })
+            paid.await()
+            assertNull(req.add)
+        }
+    }
+
+    @Test fun aWantingDeviceWithoutKeyholesSendsNoKAndGetsNoAdd() = blocking {
+        val req = form().makeRequest("google")
+        val paid = async { req.awaitPaid() }
+        assertEquals(LocalAnswered.Taken, phone(keyholes = kh("parent", jca())).answer(readQr(req), "subject-A", { true }) { n, _ -> playReply(n) })
+        paid.await()
+        assertNull(req.add) // no hello k: the phone signed nothing
+    }
+
+    // The add of another key, or of another role, or a bad signature, is ignored: the paid result stands.
+    @Test fun aReplyAddThatDoesNotNameThisDevicesKeyAndRoleIsIgnored() = blocking {
+        val childKey = jca(); val parentKey = jca(); val other = jca()
+        fun addJson(a: Add) = Json.encodeToString(Add.serializer(), a)
+        val good = Keyholes.signAdd(appId, parentKey, childKey.pub(), "child", now0.toEpochMilli())
+        val bad = mapOf(
+            "another key" to Keyholes.signAdd(appId, parentKey, other.pub(), "child", now0.toEpochMilli()),
+            "another role" to Keyholes.signAdd(appId, parentKey, childKey.pub(), "parent", now0.toEpochMilli()),
+            "a changed time" to good.copy(issued = good.issued + 1),
+            "another app id" to Keyholes.signAdd("other.app", parentKey, childKey.pub(), "child", now0.toEpochMilli()),
+        )
+        for ((name, a) in bad + ("good" to good)) {
+            val req = form(keyholes = kh("child", childKey)).makeRequest("google")
+            val qr = readQr(req)
+            val paid = async { req.awaitPaid() }
+            keyHolder(qr).use { s ->
+                val r = reply(qr.id, "google", "data" to playOk.p("data"), "sig" to playOk.p("sig"), "pt" to google("subject-A", localNonce("lbp2", qr.id)))
+                s.sendReply(qr, r.dropLast(1) + ",\"add\":${addJson(a)}}")
+                assertTrue(LocalFrames.read(s.getInputStream(), qr.key, qr.id, "taken").contains("true"))
+            }
+            assertEquals(name, "monthly", paid.await().productId)
+            if (name == "good") assertEquals(good, req.add) else assertNull(name, req.add)
+        }
+    }
+
+    @Test fun anAddOfAnotherKeyOnANoneReplyIsIgnoredToo() = blocking {
+        val childKey = jca(); val parentKey = jca()
+        val req = form(keyholes = kh("child", childKey)).makeRequest("google")
+        val qr = readQr(req)
+        val paid = async { runCatching { req.awaitPaid() } }
+        keyHolder(qr).use { s ->
+            val a = Keyholes.signAdd(appId, parentKey, jca().pub(), "child", now0.toEpochMilli())
+            s.sendReply(qr, """{"v":1,"id":"${qr.id}","s":"none","add":${Json.encodeToString(Add.serializer(), a)}}""")
+            assertTrue(LocalFrames.read(s.getInputStream(), qr.key, qr.id, "taken").contains("true"))
+        }
+        assertEquals("not_paid", (paid.await().exceptionOrNull() as LoginBillingException).code)
+        assertNull(req.add)
+    }
+
+    @Test fun aHelloKThatIsNotAPointIsRequestInvalidForASigningPhone() = blocking {
+        val parent = phone(keyholes = kh("parent", jca()))
+        for (extra in listOf(",\"k\":\"AAAA\",\"r\":\"child\"", ",\"k\":\"${jca().pub().dropLast(1)}\",\"r\":\"child\"", ",\"k\":\"${jca().pub()}\",\"r\":\"admin\"", ",\"k\":\"${jca().pub()}\"")) {
+            assertEquals(extra, "request_invalid", failure { parent.answer(fakeWanting(sendTaken = true, helloExtra = extra), "subject-A", { true }) { _, _ -> error("not asked") } }.code)
+        }
+        // A phone that would sign nothing does not read k at all.
+        assertEquals(LocalAnswered.NoPurchase, phone().answer(fakeWanting(sendTaken = true, helloExtra = ",\"k\":\"AAAA\""), "subject-A", { true }) { _, _ -> PhoneReply("none") })
+    }
+
+    @Test fun anAddKeepsTheReplyInsideTheFrameLimit() {
+        val a = Keyholes.signAdd(appId, jca(), jca().pub(), "child", now0.toEpochMilli())
+        val reply = """{"v":1,"id":"${Binding.b64u(randomBytes(16))}","s":"google","data":"${"d".repeat(4000)}","sig":"${"s".repeat(400)}","pt":"${"t".repeat(2000)}","add":${Json.encodeToString(Add.serializer(), a)}}"""
+        assertTrue(reply.length < LocalFrames.MAX_FRAME - 28)
+        LocalFrames.seal(randomBytes(16), "id", "reply", reply)
     }
 }
