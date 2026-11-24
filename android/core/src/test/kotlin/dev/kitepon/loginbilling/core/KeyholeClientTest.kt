@@ -179,4 +179,12 @@ class KeyholeClientTest : ServerTest() {
         val m = Regex("k=(\\S+)").find(server.takeRequest().headers[KEYHOLE_HEADER]!!)!!
         assertEquals(fresh.pub(), m.groupValues[1])
     }
+
+    @Test fun aProductsOwnCallRefusedForTheTimeGivesTheServerTimeBackAndTheNextHeaderIsSignedWithIt() {
+        // 1.48 11.10: the product read "now" from its own call's 401 time_off answer
+        val serverNow = now + 300_000
+        assertTrue(client.header("GET", "$origin/x")!!.contains(" t=$now "))
+        client.useServerTime(serverNow)
+        assertTrue(client.header("GET", "$origin/x")!!.contains(" t=$serverNow "))
+    }
 }

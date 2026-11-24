@@ -85,6 +85,7 @@ public sealed class LoginBillingException(string code, int status, int? reason =
 [JsonSerializable(typeof(CodeAnswer))]
 [JsonSerializable(typeof(LocalConfig))]
 [JsonSerializable(typeof(LocalPaid))]
+[JsonSerializable(typeof(LocalSignIn))]
 [JsonSerializable(typeof(MadeRequest))]
 [JsonSerializable(typeof(OwnPurchase))]
 [JsonSerializable(typeof(OwnPurchase[]))]

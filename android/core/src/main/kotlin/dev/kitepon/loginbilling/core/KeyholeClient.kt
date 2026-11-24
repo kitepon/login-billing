@@ -42,6 +42,12 @@ class KeyholeClient(origin: String, private val appId: String, private val keys:
         return Keyholes.headerValue(pub, t, nonce, key.sign(Keyholes.reqText(appId, pub, method, path, body, origin, t, nonce)))
     }
 
+    /**
+     * 1.48 11.10: for a product that signs its own calls with [header]: when its own call is refused with 401 time_off, give the answer's "now" (the server's ms,
+     * from the JSON body { "error": "time_off", "now": ... }); every later header is signed with that clock. Then sign the call again with a new header, once.
+     */
+    fun useServerTime(nowMs: Long) { offsetMs = nowMs - clock.millis() }
+
     /** keys/start: this device's key becomes the first keyhole of a new entry (a parent only). */
     suspend fun start(): KeyholeEntry = entry(post("start", buildJsonObject { put("role", "parent") }))
 

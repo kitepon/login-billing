@@ -65,6 +65,7 @@ req
   5. k is a keyhole: answers `{ entry, key: k, role }`. Otherwise `not_signed_in` (401), except on `keys/start` and `keys/accept`.
 - **Client retry:** on `time_off` the client sets its offset = now − its own clock and retries the same call once, signed again with a new nonce. Then it gives up with `time_off`.
 - **Other HTTP stacks:** the client part offers `header(method, url, body)` for a product's own HTTP stack (as passHeader was). It is given only for the configured origin.
+- **The server's time on a product's own call (1.48 11.10):** when such a call is answered 401 with the JSON body `{ "error": "time_off", "now": <server ms> }`, the product reads `now` from it and gives it to `useServerTime(now)` (Kotlin, Swift; `UseServerTime` in C#). Every later header is signed with that clock. The product then signs the same call again with a new header, once, as the part does for its own calls.
 
 ## Add statement
 The parent signs it after the confirm screen of section 10's exchange. Type `add`:

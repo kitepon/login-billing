@@ -86,6 +86,9 @@ class DotnetLocalForm(context: Context, serverClientId: String, configJson: Stri
 
     fun closeRequest(handle: String) { requests.remove(handle)?.close() }
 
+    /** 1.48 11.10: { provider, account } (account: lowercase hex SHA-256 of provider:subject, never the subject) or null when no sign-in is kept. */
+    fun keptSignInJson(): String? = local.keptSignIn()?.let { s -> buildJsonObject { put("provider", s.provider); put("account", s.account) }.toString() }
+
     /** { productId, until?, store } or null (none kept, or its period ended: make a new request). */
     fun paidUntilJson(): String? = local.paidUntil()?.json()?.toString()
 

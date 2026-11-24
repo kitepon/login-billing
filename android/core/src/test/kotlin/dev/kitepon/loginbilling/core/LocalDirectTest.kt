@@ -182,6 +182,21 @@ class LocalDirectTest {
     }
 
     // 1.46: signInLocal("apple") keeps apple and the subject; the same account again keeps what was paid for, another ends the open request.
+    @Test fun theKeptSignInIsReadableAsProviderAndAccountHashNeverTheSubject() = blocking {
+        // 1.48 11.10: a product shows "signed in" and gets the hash freeAccounts is configured with
+        val store = MemoryPassStore()
+        val f = LocalForm(config(), GoogleTokenSource { n -> google("subject-A", n) }, AppleTokenSource { n -> apple("apple-A", n) }, store, jwks, loopback, TestClock(now0), pollMs = 20)
+        assertNull(f.keptSignIn())
+        f.signInLocal("google")
+        val hex = java.security.MessageDigest.getInstance("SHA-256").digest("google:subject-A".toByteArray()).joinToString("") { "%02x".format(it) }
+        assertEquals(LocalSignIn("google", hex), f.keptSignIn())
+        assertFalse(f.keptSignIn().toString().contains("subject-A"))
+        f.signInLocal("apple")
+        assertEquals("apple", f.keptSignIn()!!.provider)
+        f.signOutLocal()
+        assertNull(f.keptSignIn())
+    }
+
     @Test fun signInLocalAppleKeepsAppleAndTheSubject() = blocking {
         val store = MemoryPassStore()
         val who = arrayOf("apple-A")

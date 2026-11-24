@@ -46,6 +46,10 @@ public class MainActivity : Activity
             await local.SignInLocalAsync(this);
             using (var request = await local.MakeRequestAsync(this)) { Android.Util.Log.Info("sample", request.Qr + request.ExpiresAt); _ = (await request.AwaitPaidAsync()).Until; }
             _ = local.PaidUntil()?.Store;
+            _ = local.KeptSignIn()?.Account; // 1.48 11.10
+            var keyholes = new Keyholes(this, "https://api.example.com/auth/v1/", "dev.example.app");
+            keyholes.UseServerTime(1_795_000_000_000); // 1.48 11.10: the "now" of a time_off answer to the product's own call
+            _ = keyholes.Header("GET", "https://api.example.com/auth/v1/x");
             _ = await local.AnswerAsync(this, "lbq4:AAAA", () => Task.FromResult(true)) == LocalAnswered.Taken;
             _ = (await local.OwnPurchasesAsync()).Count;
             var lp = await local.ProductDetailsAsync(["monthly"], subscription: true);

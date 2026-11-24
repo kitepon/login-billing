@@ -1,4 +1,4 @@
-# Function diagram (library 0.21.1, contract 1.48)
+# Function diagram (library 0.21.2, contract 1.48)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -260,4 +260,5 @@ In the QR exchange (section 10): a wanting device with keyholes puts its public 
 - K2: the QR's `h` = SHA-256 of `t`, or of `t|k|r` when the hello carries a key; the phone checks it over the hello it got (only one of k and r: request_invalid).
 - K1: a reply with an `add` carries `pt` with the add nonce (`lbp2|id|b64u(SHA-256(signer))`), `none` included; the wanting device keeps an add only behind such a pt of its own subject.
 - K3 and encodings: every signer gives low s; every verifier (server, `verifyAdd`, `verify`) refuses high s and non-canonical base64url keys, signatures and nonces. The server's add record is `a:` + SHA-256 of the add's signed text.
+- 0.21.2 (11.10 and section 10, no change of specification, wire unchanged): the JVM core has Google's flow for desktop apps (`GoogleDesktop.kt`: `googleDesktopTokens(GoogleDesktop(clientId, clientSecret?), openBrowser)` -> a `GoogleTokenSource`; browser, `LoopbackReturn` with its own state, PKCE S256, openid, the nonce as given, the code exchange with the secret when given), so a JVM desktop app signs in with Google by itself as the .NET part does; every part's local form answers `keptSignIn()` (provider and account hash, never the subject; desktop `SignedInProvider` reads it); every part's KeyholeClient takes `useServerTime(now)` from a time_off answer to the product's own call.
 - Also: every loopback return needs its own state (GET and POST; JVM `LoopbackReturn`, desktop `LoopbackReturn.AwaitAsync`); the device's own Apple web token has audience = the Services ID alone and a non-empty subject; Swift refuses a Play proof against an Apple request; the JVM `FileDeviceKeys` answers `key_store_unavailable` for a key file it cannot read; the .NET Android binding has one `AndroidDeviceKeys` (one lock) per storage name; `pages/apple-return.html` carries its own content security policy.

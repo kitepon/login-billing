@@ -275,6 +275,16 @@ struct KeyholeVectors {
         return Keyholes.verify(key: p.k, text: text, signature: p.s)
     }
 
+    @Test func aProductsOwnCallRefusedForTheTimeGivesTheServerTimeBack() async throws {
+        // 1.48 11.10: the product read "now" from its own call's 401 time_off answer; the next header is signed with it
+        let stub = Stub { _ in .init(body: "{}") }
+        let (client, _, _) = try await Self.make(stub)
+        let url = stub.baseURL.appendingPathComponent("x")
+        #expect(try Self.parse(try #require(client.header(method: "GET", url: url, body: Data()))).t == Self.clockNow)
+        client.useServerTime(Self.clockNow + 300_000)
+        #expect(try Self.parse(try #require(client.header(method: "GET", url: url, body: Data()))).t == Self.clockNow + 300_000)
+    }
+
     @Test func startSendsASignedRequestWithTheDocumentedFields() async throws {
         let stub = Stub { _ in .init(body: #"{"entry":"ENTRY","role":"parent"}"#) }
         let (client, _, pub) = try await Self.make(stub)
