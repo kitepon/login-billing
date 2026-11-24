@@ -11,9 +11,9 @@ namespace Kitepon.LoginBilling;
 public sealed record LocalAppleRules(IReadOnlyList<string> BundleIds, IReadOnlyList<string> Products, bool Sandbox = false);
 /// <summary>Play's rules for a reply's signed purchase: the app's package, the products, and its Base64 public key from Play Console.</summary>
 public sealed record LocalPlayRules(string PackageName, IReadOnlyList<string> Products, string PublicKey);
-/// <summary>What the product names: its Google client ids (the web client id given to <see cref="LocalForm"/> must be one), the store rules it uses, and the days a Play proof counts from its token (31).</summary>
-public sealed record LocalConfig(IReadOnlyList<string> Audiences, LocalAppleRules? Apple = null, LocalPlayRules? Play = null, int GoogleDays = 31);
-/// <summary>Paid until <paramref name="Until"/> (null for a one-time purchase), in <paramref name="Store"/> ("apple" or "google").</summary>
+/// <summary>What the product names: its Google client ids (the web client id given to <see cref="LocalForm"/> must be one), the store rules it uses, the days a Play proof counts from its token (31), and the accounts outside billing (1.43): each the lowercase hex SHA-256 of "provider:subject" (hashes, never raw subjects); a signed-in account listed counts as paid with no purchase (store "free").</summary>
+public sealed record LocalConfig(IReadOnlyList<string> Audiences, LocalAppleRules? Apple = null, LocalPlayRules? Play = null, int GoogleDays = 31, IReadOnlyList<string>? FreeAccounts = null);
+/// <summary>Paid until <paramref name="Until"/> (null for a one-time purchase), in <paramref name="Store"/> ("apple" or "google"; "free" with an empty product id for a listed account, 1.43).</summary>
 public sealed record LocalPaid(string ProductId, DateTimeOffset? Until, string Store);
 /// <summary>A paid purchase this phone holds; the token and signature stay in the library.</summary>
 public sealed record OwnPurchase(IReadOnlyList<string> Products);

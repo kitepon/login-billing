@@ -22,9 +22,16 @@ import java.time.Instant
  * over the local network, kept on this device. No server takes part. A token, a proof and a subject never reach a message, toString or log.
  */
 
-/** What the product names: its Google client ids, the stores' rules (a store it does not use stays null), and Play's days (1.36: 31 when none). */
-class LocalConfig(val audiences: List<String>, val apple: AppleRules? = null, val play: PlayRules? = null, val googleDays: Long = 31) {
+/**
+ * What the product names: its Google client ids, the stores' rules (a store it does not use stays null), Play's days (1.36: 31 when none), and
+ * [freeAccounts] (1.43): lowercase hex SHA-256 of provider + ":" + subject, accounts outside billing (hashes, never raw subjects; compared case-insensitively),
+ * checked against this device's own kept sign-in only (paidUntil); a reply's token is never used for it.
+ */
+class LocalConfig(val audiences: List<String>, val apple: AppleRules? = null, val play: PlayRules? = null, val googleDays: Long = 31, val freeAccounts: List<String> = emptyList()) {
     init { require(googleDays >= 1) { "googleDays must be at least 1" } } // 1.38: a Play period of no whole day never passes accept
+    private val freeSet = freeAccounts.map { it.lowercase() }.toSet()
+    internal fun isFree(provider: String, subject: String) = freeSet.isNotEmpty() && sha256Hex("$provider:$subject") in freeSet
+    private fun sha256Hex(text: String) = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 }
 
 /** Makes a Google identity token for [nonce] (Credential Manager on Android, the browser and a loopback address on desktops). */
@@ -67,7 +74,7 @@ class FileLocalStore(file: File) : PassStore {
     override fun delete() = files.delete(name)
 }
 
-/** Paid until [until] (null for a one-time purchase), in [store] ("apple" or "google"). */
+/** Paid until [until] (null for a one-time purchase), in [store] ("apple" or "google"; "free" for an account of [LocalConfig.freeAccounts], with no product). */
 class LocalPaid(val productId: String, val until: Instant?, val store: String)
 
 /** One request: show [qr], then [awaitPaid]; [close] ends it (awaitPaid then fails with request_gone). */
@@ -229,7 +236,9 @@ class LocalForm(
     fun paidUntil(): LocalPaid? {
         val k = kept() ?: return null
         // 1.40: a paid record never pays without its sign-in (1.31: a sign-out always leaves the device signed out).
-        if (k.str("p").isNullOrEmpty() || k.str("sub").isNullOrEmpty()) return null
+        val p = k.str("p"); val sub = k.str("sub")
+        if (p.isNullOrEmpty() || sub.isNullOrEmpty()) return null
+        if (config.isFree(p, sub)) return LocalPaid("", null, "free") // 1.43: a listed account counts as paid with no purchase and no reply
         val now = clock.instant()
         return try {
             when (k.str("s")) {
