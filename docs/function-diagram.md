@@ -1,6 +1,8 @@
-# Function diagram
+# Function diagram (library 0.21.0, contract 1.47)
 
-Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.20; library 0.10.0), design-qr-pass.md and design-reading3.md. This file is the library's own diagram; code follows it.
+Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
+
+Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.47; library 0.21.0), design-qr-pass.md and design-reading3.md for the operator form. This file is the library's own diagram; code follows it.
 
 ## Parts
 | Part | Runs in | Owns | Never |
