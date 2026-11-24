@@ -34,14 +34,6 @@ public sealed record LocalConfig(IReadOnlyList<string> Audiences, string GoogleC
 /// </summary>
 public sealed record LocalKeyholes(string AppId, DeviceKeys Keys, Func<Task>? Leave = null);
 
-/// <summary>1.49 (11.12): the guidance after sign-in, word for word (vectors/guidance.json). Show <see cref="QrJa"/> / <see cref="QrEn"/> beside the QR and <see cref="StartJa"/> / <see cref="StartEn"/> as the first device's one choice.</summary>
-public static class LocalGuidance
-{
-    public const string QrJa = "親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。";
-    public const string QrEn = "Scan this QR code with the camera of your parent device (we recommend the smartphone you use for purchases).";
-    public const string StartJa = "この端末を親にする（はじめて使う）";
-    public const string StartEn = "Make this device the parent (first use)";
-}
 
 /// <summary>What a reply proved: the product, when it ends (null: no end, a one-time purchase) and the store ("apple" or "google").</summary>
 public sealed record LocalPaid(string ProductId, DateTimeOffset? Until, string Store);
@@ -201,6 +193,8 @@ public sealed class DesktopLocal
         if (provider is not ("google" or "apple")) throw new ArgumentException("provider", nameof(provider));
         if (provider == "apple") NeedApple();
         var addresses = Addresses();
+        if (addresses.Count > 4) Log?.Invoke("login-billing local: " + (addresses.Count - 4) + " private addresses left out of the QR (at most 4)"); // 1.50: never silently; a count, no address value
+        addresses = addresses.Take(4).ToList();
         if (addresses.Count == 0) throw new LoginBillingException("unreachable_same_wifi");
         var id = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16));
         int started;

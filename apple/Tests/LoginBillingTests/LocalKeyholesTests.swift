@@ -426,16 +426,6 @@ extension LF {
     }
 }
 
-@Suite struct LocalGuidanceTests {
-    @Test func theTextsAreTheVectorsWordForWord() throws {
-        var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        while !FileManager.default.fileExists(atPath: dir.appendingPathComponent("vectors/guidance.json").path) { dir.deleteLastPathComponent() }
-        let v = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("vectors/guidance.json"))) as! [String: Any]
-        let qr = v["qr"] as! [String: String], start = v["start"] as! [String: String]
-        #expect(LocalGuidance.qrJa == qr["ja"] && LocalGuidance.qrEn == qr["en"])
-        #expect(LocalGuidance.startJa == start["ja"] && LocalGuidance.startEn == start["en"])
-    }
-}
 
 @Suite struct LocalJoinLinkTests {
     @Test func theQrIsTheJoinLinkOfTheAppIdWithTheLbq4TextInItsFragment() async throws {

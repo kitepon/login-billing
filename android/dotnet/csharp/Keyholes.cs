@@ -33,7 +33,7 @@ public sealed class Keyholes(Context context, string baseUrl, string appId, stri
     /// <summary>1.48 11.10: when the product's own call is refused with 401 time_off, give the answer's "now" (the server's ms, from the JSON body { "error": "time_off", "now": ... }); every later <see cref="Header"/> is signed with that clock. Then sign the call again, once.</summary>
     public void UseServerTime(long nowMs) => kh.UseServerTime(nowMs);
 
-    /// <summary>keys/start: this device becomes the first keyhole of a new entry, its one parent. 1.49: call it only when the person chooses "start here" (<see cref="LocalGuidance.StartJa"/>) on the first device; the library never calls it.</summary>
+    /// <summary>keys/start: this device becomes the first keyhole of a new entry, its one parent. 1.49: call it only when the person chooses "start here" on the first device; the library never calls it.</summary>
     public async Task<KeyholeEntry> StartAsync() => Entry(await LoginBilling.Call(kh.Start));
 
     /// <summary>keys/accept: the parent's add (the reply's "add") puts this device's key into the parent's entry.</summary>

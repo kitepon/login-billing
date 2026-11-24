@@ -51,7 +51,7 @@ public final class KeyholeClient: @unchecked Sendable {
     /// from the JSON body { "error": "time_off", "now": ... }); every later header is signed with that clock. Then sign the call again with a new header, once.
     public func useServerTime(_ nowMs: Int64) { lock.withLock { offset = nowMs - clock() } }
 
-    /// The first device of an entry, its one parent. Answers the new entry. 1.49: call it only when the person chooses "start here" (`LocalGuidance.startJa`) on the first device; the library never calls it.
+    /// The first device of an entry, its one parent. Answers the new entry. 1.49: call it only when the person chooses "start here" on the first device; the library never calls it.
     public func start() async throws -> KeyholeEntry { try await post("keys/start", ["role": "parent"]) }
 
     /// The wanting device sends the parent's add (the reply's `add`). Answers the entry the key went into.

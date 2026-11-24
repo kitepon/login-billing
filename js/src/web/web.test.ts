@@ -190,9 +190,3 @@ test("1.31: a bearer sign-out always signs out and says whether the server was t
   assert.equal(jar.size, 0);
 });
 
-test("1.49 LOCAL_GUIDANCE: the texts are vectors/guidance.json word for word", async () => {
-  const { readFileSync } = await import("node:fs");
-  const { LOCAL_GUIDANCE } = await import("./index.js");
-  const v = JSON.parse(readFileSync(new URL("../../../vectors/guidance.json", import.meta.url), "utf8"));
-  assert.deepEqual({ qr: LOCAL_GUIDANCE.qr, start: LOCAL_GUIDANCE.start }, { qr: v.qr, start: v.start });
-});

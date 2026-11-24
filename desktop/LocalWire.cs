@@ -130,7 +130,7 @@ internal static class LocalWire
 
     /// <summary>The private addresses among <paramref name="all"/>: IPv4 first, at most 4 (the QR's limit).</summary>
     internal static IReadOnlyList<IPAddress> Private(IEnumerable<IPAddress> all) =>
-        all.Where(IsPrivate).Distinct().OrderBy(a => a.AddressFamily == AddressFamily.InterNetwork ? 0 : 1).Take(4).ToList();
+        all.Where(IsPrivate).Distinct().OrderBy(a => a.AddressFamily == AddressFamily.InterNetwork ? 0 : 1).ToList(); // 0.22.1: every one; the request takes four and logs the count it leaves out
 
     /// <summary>This machine's private addresses: interfaces that are up and not loopback.</summary>
     internal static IReadOnlyList<IPAddress> PrivateAddresses() => Private(NetworkInterface.GetAllNetworkInterfaces()

@@ -32,15 +32,8 @@ A product that has a server knows a device by the device's own key. The server k
 - **Role (1.49, section 11.12):** an entry has exactly one **parent**: the device that started it, or the device the parent handed the role to. Every other device is a **child**, an iPhone, iPad, Mac or Android device of the same account included. Such a child still reads its own store for payment. The server keeps the role; the library sets what a device asks for (below), never the product.
 - **Start (1.49):** only on the person's own choice of "start here" (the start text below), on the first device. The library never starts an entry on sign-in. A device that is not the first signs in and shows its QR for the parent.
 
-## The guidance after sign-in (1.49, section 11.12)
-The guidance is the library's. After sign-in, a device that is in no entry shows its QR with this text, and beside it the one choice "start here" for the first device. A product shows both on its QR screen, the local form's QR of section 10 included; a product with more languages translates the same meaning. Every part gives them as constants (`vectors/guidance.json`; JS `LOCAL_GUIDANCE`, Kotlin, Swift and C# `LocalGuidance`):
-
-| | Japanese (word for word) | English |
-|---|---|---|
-| QR | 親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。 | Scan this QR code with the camera of your parent device (we recommend the smartphone you use for purchases). |
-| start | この端末を親にする（はじめて使う） | Make this device the parent (first use) |
-
-When `keys/accept` answers `signer_not_parent` (the QR was read by a device that is not the entry's parent), the product shows the QR guidance again.
+## The texts a person sees (contract 1.50, section 11.12: a guideline for products)
+The texts are not part of the library (the Owner, 2026-11-24). A product writes them on its own screens, following contract section 11.12: the first sign-in screen, the QR screen (the local form's QR included), the one choice "start here" on the first device, and what it shows when `keys/accept` answers `signer_not_parent` (the QR was read by a device that is not the entry's parent). The library's own static `/join/` page is the only text the library shows.
 
 ## Signed request (replaces the pass)
 **Header:**

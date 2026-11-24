@@ -854,13 +854,34 @@ class LocalDirectTest {
         assertEquals("lbq4:x", joinLink("app id with spaces", "lbq4:x"))
     }
 
-    @Test fun theGuidanceTextsAreTheVectorsWordForWord() {
-        var dir: java.io.File? = java.io.File("").absoluteFile
-        while (dir != null && !java.io.File(dir, "vectors/guidance.json").exists()) dir = dir.parentFile
-        val v = Json.parseToJsonElement(java.io.File(dir!!, "vectors/guidance.json").readText()).jsonObject
-        fun t(k: String, l: String) = v[k]!!.jsonObject[l]!!.jsonPrimitive.content
-        assertEquals(t("qr", "ja"), LocalGuidance.QR_JA); assertEquals(t("qr", "en"), LocalGuidance.QR_EN)
-        assertEquals(t("start", "ja"), LocalGuidance.START_JA); assertEquals(t("start", "en"), LocalGuidance.START_EN)
+    // 0.22.1 (contract 1.50): one listener serves every address of the request; a connection to any other local address is closed before anything
+    private fun helloOver(address: String, l: LocalListener, id: String, key: ByteArray): Boolean = try {
+        Socket(address, l.port).use { sock ->
+            sock.soTimeout = 3_000
+            sock.getOutputStream().apply { write(LocalFrames.seal(key, id, "open", "{\"v\":1}")); flush() }
+            LocalFrames.read(sock.getInputStream(), key, id, "hello"); true
+        }
+    } catch (_: Exception) { false }
+
+    @Test fun twoAddressesAreBothInTheQrAndBothServedAndAnotherLocalAddressIsClosed() {
+        val id = Binding.b64u(randomBytes(16)); val key = randomBytes(16)
+        val both = LocalListener.open(id, key, AddressSource { listOf(InetAddress.getByName("127.0.0.1"), InetAddress.getByName("::1")) }, pollMs = 20)
+        both.serve("{\"v\":1}") { }
+        try {
+            assertEquals(listOf("127.0.0.1", "0:0:0:0:0:0:0:1"), both.addresses)
+            assertTrue(helloOver("::1", both, id, key)); assertTrue(helloOver("127.0.0.1", both, id, key))
+        } finally { both.close() }
+        val one = LocalListener.open(id, key, AddressSource { listOf(InetAddress.getByName("::1")) }, pollMs = 20)
+        one.serve("{\"v\":1}") { }
+        try {
+            assertTrue(helloOver("::1", one, id, key))
+            assertFalse(helloOver("127.0.0.1", one, id, key)) // not the QR's address: closed before anything
+        } finally { one.close() }
+        val logged = mutableListOf<String>()
+        val five = LocalListener.open(id, key, AddressSource { (1..5).map { InetAddress.getByName("10.0.0.$it") } }, pollMs = 20, log = { logged += it })
+        five.close()
+        assertEquals(4, five.addresses.size)
+        assertEquals(listOf("login-billing local: 1 private addresses left out of the QR (at most 4)"), logged) // a count, never an address
     }
 
     @Test fun aWantingDeviceWithoutKeyholesSendsNoKAndGetsNoAdd() = blocking {
