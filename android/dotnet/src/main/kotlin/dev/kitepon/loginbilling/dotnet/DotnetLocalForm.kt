@@ -35,12 +35,12 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The local form for a .NET Android app (contract 1.36): translation only, as [DotnetLoginBilling]; every rule stays in [AndroidLocal].
- * [configJson]: { audiences, apple?: { bundleIds, products, sandbox }, play?: { packageName, products, publicKey }, googleDays? }.
+ * [configJson]: { audiences, apple?: { bundleIds, products, sandbox }, play?: { packageName, products, publicKey }, googleDays?, freeAccounts? (1.43: lowercase hex SHA-256 of provider:subject) }.
  * A request is held here under a handle; the QR is the only thing of it that crosses. Subject, tokens, proofs and keys never come out.
  * shortcut: no cancellation of a started call from .NET (closeRequest ends a request); add a cancel handle if a product needs one.
  */
 class DotnetLocalForm(context: Context, serverClientId: String, configJson: String, storageName: String?) {
-    private val local = AndroidLocal(context, serverClientId, config(configJson), storageName = storageName ?: DEFAULT_LOCAL_STORAGE)
+    private val local = AndroidLocal(context, serverClientId, parseLocalConfig(configJson), storageName = storageName ?: DEFAULT_LOCAL_STORAGE)
     private val bridge = Bridge(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
     private val requests = ConcurrentHashMap<String, LocalRequest>()
     private val products = ConcurrentHashMap<String, ProductDetails>()
@@ -103,7 +103,7 @@ class DotnetLocalForm(context: Context, serverClientId: String, configJson: Stri
     fun signOutLocal() = local.signOutLocal()
 }
 
-private fun config(text: String): LocalConfig {
+internal fun parseLocalConfig(text: String): LocalConfig {
     val o = Json.parseToJsonElement(text).jsonObject
     fun strings(e: JsonObject, k: String) = e[k]!!.jsonArray.map { it.jsonPrimitive.content }
     return LocalConfig(
@@ -111,6 +111,7 @@ private fun config(text: String): LocalConfig {
         apple = (o["apple"] as? JsonObject)?.let { AppleRules(strings(it, "bundleIds"), strings(it, "products"), it["sandbox"]?.jsonPrimitive?.booleanOrNull ?: false) },
         play = (o["play"] as? JsonObject)?.let { PlayRules(it["packageName"]!!.jsonPrimitive.content, strings(it, "products"), it["publicKey"]!!.jsonPrimitive.content) },
         googleDays = (o["googleDays"] as? JsonPrimitive)?.longOrNull ?: 31,
+        freeAccounts = (o["freeAccounts"] as? JsonArray)?.map { it.jsonPrimitive.content } ?: emptyList(), // 1.43: SHA-256 hex of provider:subject; missing or null: none
     )
 }
 

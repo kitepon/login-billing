@@ -67,6 +67,7 @@ An error accepting one connection ends that connection only (1.38 L2): C# pauses
 | SIGNED_IN | { provider, subject } | `local.signin` |
 | PAID(until) | the same record + the accepted reply (+ iat) | `local.signin` + `local.paid` |
 | PAID_ENDED | the record stays; paidUntil answers none | the same |
+| FREE (1.43) | SIGNED_IN whose SHA-256(provider:subject) is in freeAccounts: paidUntil answers store "free", no end, whatever paid record exists; leaves only by sign-out or another account's sign-in | the same |
 | UNREADABLE | read as NOTHING; paidUntil none, never fails (1.44 F4; a desktop part with no store configured fails at construction) | read as NOTHING |
 
 | Operation | Transition |

@@ -76,15 +76,16 @@ class LocalDirectTest {
 
     private val loopback = AddressSource { listOf(InetAddress.getByName("127.0.0.1")) }
 
-    private fun config(days: Long = 31) = LocalConfig(
+    private fun config(days: Long = 31, free: List<String> = emptyList()) = LocalConfig(
         audiences = listOf(aud, "dev.example.app"),
         apple = AppleRules(strings(appleCfg, "bundleIds"), strings(appleCfg, "products"), false, listOf(cases["apple"]!!.jsonObject["testRoot"]!!.jsonPrimitive.content)),
         play = PlayRules(playCfg["packageName"]!!.jsonPrimitive.content, strings(playCfg, "products"), playCfg["publicKey"]!!.jsonPrimitive.content),
         googleDays = days,
+        freeAccounts = free,
     )
 
-    private fun form(clock: Clock = TestClock(now0), addresses: AddressSource = loopback, store: PassStore = MemoryPassStore(), subject: String = "subject-A", days: Long = 31, openMs: Int = 5_000) =
-        LocalForm(config(days), GoogleTokenSource { nonce -> google(subject, nonce, clock.instant()) }, store, jwks, addresses, clock, pollMs = 20, openMs = openMs)
+    private fun form(clock: Clock = TestClock(now0), addresses: AddressSource = loopback, store: PassStore = MemoryPassStore(), subject: String = "subject-A", days: Long = 31, openMs: Int = 5_000, free: List<String> = emptyList()) =
+        LocalForm(config(days, free), GoogleTokenSource { nonce -> google(subject, nonce, clock.instant()) }, store, jwks, addresses, clock, pollMs = 20, openMs = openMs)
 
     private fun phone(clock: Clock = TestClock(now0)) = LocalPhone(listOf(aud, "dev.example.app"), jwks, clock, LocalConnector(connectTimeoutMs = 2_000, readTimeoutMs = 5_000))
 
@@ -311,6 +312,42 @@ class LocalDirectTest {
         clock.t = now0.plus(Duration.ofDays(31))
         assertNull(f.paidUntil())
         req.close()
+    }
+
+    // ---- 1.43: accounts outside billing (freeAccounts: SHA-256 hex of provider:subject), checked against this device's own kept sign-in only ----
+
+    private fun hex(account: String) = java.security.MessageDigest.getInstance("SHA-256").digest(account.toByteArray()).joinToString("") { "%02x".format(it) }
+
+    @Test fun aListedKeptSignInIsFreeWithNoPurchaseAndNoReply() = blocking {
+        val f = form(free = listOf(hex("google:subject-A").uppercase())) // compared case-insensitively
+        assertNull(f.paidUntil()) // nothing kept yet
+        f.signInLocal("google")
+        val p = f.paidUntil()
+        assertNotNull("a listed kept sign-in answers free", p)
+        assertEquals("free", p!!.store); assertEquals("", p.productId); assertNull(p.until)
+        f.signOutLocal()
+        assertNull(f.paidUntil()) // 1.40: no sign-in kept, no pay
+    }
+
+    @Test fun anUnlistedKeptSignInIsNotFree() = blocking {
+        val f = form(free = listOf(hex("google:subject-B"), hex("apple:subject-A"), hex("subject-A")))
+        f.signInLocal("google")
+        assertNull(f.paidUntil())
+        assertNull(form().paidUntil()) // an empty list lists nobody
+    }
+
+    @Test fun aListedHashWhoseSignInTokenFailsKeepsNothing() = blocking {
+        val store = MemoryPassStore()
+        val bad = listOf<Pair<String, (String) -> String>>(
+            "other_request" to { _ -> google("subject-A", "another-nonce") },
+            "request_invalid" to { n -> jwt("https://accounts.google.com", "subject-A", n, now0, "someone-else.apps.googleusercontent.com") },
+        )
+        for ((code, token) in bad) {
+            val f = LocalForm(config(free = listOf(hex("google:subject-A"))), GoogleTokenSource(token), store, jwks, loopback, TestClock(now0), pollMs = 20)
+            assertEquals(code, failure { f.signInLocal("google") }.code)
+            assertNull(store.get())
+            assertNull(f.paidUntil())
+        }
     }
 
     // 1.40: no sign-in kept, no pay, whatever paid record remains (1.31: a sign-out always leaves the device signed out).

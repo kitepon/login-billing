@@ -15,8 +15,9 @@ namespace Kitepon.LoginBilling.Desktop;
 /// <paramref name="GoogleDays"/>: how long a Play proof counts from the time Google signed the phone's token (31 when none).
 /// <paramref name="GoogleClientSecret"/> (1.37): that Desktop client's secret, sent in the token request when given, PKCE kept; Google answers a Desktop client
 /// without it "client_secret is missing." Product configuration like the ids (Google treats an installed app's secret as non-confidential); never logged.
+/// <paramref name="FreeAccounts"/> (1.43): lowercase hex SHA-256 of provider + ":" + subject; a signed-in account listed here counts as paid with no purchase and no reply (store "free", no end).
 /// </summary>
-public sealed record LocalConfig(IReadOnlyList<string> Audiences, string GoogleClientId, AppleRules? Apple = null, PlayRules? Play = null, int GoogleDays = 31, string? GoogleClientSecret = null)
+public sealed record LocalConfig(IReadOnlyList<string> Audiences, string GoogleClientId, AppleRules? Apple = null, PlayRules? Play = null, int GoogleDays = 31, string? GoogleClientSecret = null, IReadOnlyList<string>? FreeAccounts = null)
 {
     // The secret is product configuration, not a person's, but it still never goes into a log or a ToString.
     public override string ToString() => "LocalConfig(" + GoogleClientId + ")";
@@ -87,6 +88,7 @@ public sealed class DesktopLocal
     private readonly Dictionary<string, LocalRequest> open = [];
     private int generation; // raised under gate by SettleOpen
     private readonly Dictionary<string, (JsonNode Keys, DateTimeOffset At)> keys = [];
+    private readonly HashSet<string> free; // 1.43: config.FreeAccounts, lowercased
     internal Func<DateTimeOffset> Clock { get; set; } = () => DateTimeOffset.UtcNow;
     internal Func<IReadOnlyList<IPAddress>> Addresses { get; set; } = LocalWire.PrivateAddresses;
     internal TimeSpan Lifetime { get; set; } = TimeSpan.FromMinutes(10);
@@ -103,6 +105,7 @@ public sealed class DesktopLocal
         if (config.Apple is null && config.Play is null) throw new ArgumentException("no store configured: give Apple or Play", nameof(config)); // F4: a part with no store fails here, not in PaidUntil
         this.config = config;
         this.store = store;
+        free = (config.FreeAccounts ?? []).Select(h => h.ToLowerInvariant()).ToHashSet();
         http = new HttpClient(transport ?? new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(15) };
     }
 
@@ -163,7 +166,7 @@ public sealed class DesktopLocal
     /// Checks a reply against its open request and keeps it. request_gone: no open request has the reply's id (also a second reply: the first ends the request, whatever it proved; and a request that ended while the reply was checked: nothing is written).
     /// The store proof (Apple jws; Play data and sig) is checked, then the token that follows the hello: with the device's own Google token, pt (Google, nonce lbp2) must be the same
     /// account (other_account); without one, at (Apple) is checked and kept as this device's sign-in. A Play proof ends at pt's iat plus GoogleDays, an Apple proof at its own end.
-    /// "none" is not_paid. A Google period that is not after now is ended. A reply that lacks what the hello asked for (pt or at) is proof_invalid. The provider's public keys must be fetched already (<see cref="MakeRequestAsync"/> fetches Google's,
+    /// "none" is not_paid (a listed account in <see cref="LocalConfig.FreeAccounts"/> is paid by its own sign-in, 1.43, never by a reply). A Google period that is not after now is ended. A reply that lacks what the hello asked for (pt or at) is proof_invalid. The provider's public keys must be fetched already (<see cref="MakeRequestAsync"/> fetches Google's,
     /// <see cref="LocalRequest.AwaitPaidAsync"/> fetches Apple's when the reply carries at); with none it is unreachable. Public for tests; <see cref="LocalRequest.AwaitPaidAsync"/> calls it.
     /// </summary>
     public LocalPaid Accept(LocalReply reply)
@@ -226,15 +229,22 @@ public sealed class DesktopLocal
         catch (Exception e) { if (claimed) request.Fail(e); else request.Settle(null, e); throw; }
     }
 
+    private static readonly LocalPaid FreePaid = new("", null, "free");
+
+    // 1.43: the list holds SHA-256(provider + ":" + subject) in lowercase hex, never a raw subject.
+    private bool IsFree(string provider, string sub) => free.Contains(Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(provider + ":" + sub))));
+
     /// <summary>What the kept reply proves now (the proof checked again against this device's clock), or null: nothing kept, no sign-in kept (1.40), or the period ended. Call it at every app opening; when null, make a new request.</summary>
     public LocalPaid? PaidUntil()
     {
         // 1.38, F4: whatever is wrong (a record that does not parse, a field missing or of another type, a store that cannot be read, a proof that no longer holds, a store not configured) pays nothing; it never throws.
         try
         {
-            if (Kept() is not { } k || k["reply"] is not JsonObject r) return null;
+            if (Kept() is not { } k) return null;
             // 1.40: a paid record never pays without its sign-in (1.31: a sign-out always leaves the device signed out).
             if (new[] { "provider", "sub" }.Any(f => k[f] is not JsonValue v || !v.TryGetValue<string>(out var x) || x.Length == 0)) return null;
+            if (IsFree(k["provider"]!.GetValue<string>(), k["sub"]!.GetValue<string>())) return FreePaid; // 1.43: a listed account is paid with no reply
+            if (k["reply"] is not JsonObject r) return null;
             string? S(string key) => r[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
             var now = Clock();
             if (S("s") == "apple")
