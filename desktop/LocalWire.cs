@@ -120,6 +120,31 @@ internal static class LocalWire
         catch (Exception e) when (LocalProofs.IsBadInput(e) || e is NullReferenceException) { throw new LoginBillingException("qr_invalid"); }
     }
 
+    /// <summary>1.57: what a browser's QR carries: its request id, its key (the 65-byte P-256 point, b64u), the identity provider and the identity token.</summary>
+    internal sealed record BrowserQr(string Id, string Key, string Provider, string Token);
+
+    /// <summary>
+    /// 1.57: the browser's join link https://login-billing.kitepon.dev/join/&lt;appId&gt;#lbw1:&lt;id&gt;.&lt;key&gt;.&lt;provider&gt;.&lt;token&gt; (no bare form): id 16 bytes and key an on-curve 65-byte point, both canonical base64url;
+    /// provider google or apple; token three non-empty parts. Anything else is qr_invalid. A desktop has no phone role and never answers it; this only tells the library's QR from a foreign one.
+    /// </summary>
+    internal static BrowserQr ParseBrowserQr(string qr)
+    {
+        try
+        {
+            if (!qr.StartsWith(JoinPrefix, StringComparison.Ordinal)) throw new FormatException();
+            var rest = qr[JoinPrefix.Length..];
+            var cut = rest.IndexOf('#');
+            if (cut < 0 || !JoinAppId.IsMatch(rest[..cut]) || !rest[(cut + 1)..].StartsWith("lbw1:", StringComparison.Ordinal)) throw new FormatException();
+            var parts = rest[(cut + 6)..].Split('.', 4);
+            if (parts.Length != 4 || Keyholes.Canonical(parts[0]) is not { Length: 16 } || !Keyholes.IsPoint(parts[1]) || parts[2] is not ("google" or "apple")
+                || parts[3].Split('.') is not { Length: 3 } jwt || jwt.Any(p => p.Length == 0)) throw new FormatException();
+            var p = Keyholes.Canonical(parts[1])!;
+            using var onCurve = ECDsa.Create(new ECParameters { Curve = ECCurve.NamedCurves.nistP256, Q = new ECPoint { X = p[1..33], Y = p[33..] } }); // throws when the point is not on the curve
+            return new BrowserQr(parts[0], parts[1], parts[2], parts[3]);
+        }
+        catch (Exception e) when (LocalProofs.IsBadInput(e) || e is NullReferenceException) { throw new LoginBillingException("qr_invalid"); }
+    }
+
     /// <summary>The one private-address rule: IPv4 10/8, 172.16/12, 192.168/16 and IPv6 fc00::/7; never a global, shared (100.64/10), link-local or loopback address.</summary>
     internal static bool IsPrivate(IPAddress a) => a.AddressFamily switch
     {

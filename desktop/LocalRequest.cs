@@ -176,7 +176,12 @@ public sealed class LocalRequest : IDisposable
             var none = reply.Store == "none";
             if (none) await Taken(stream).ConfigureAwait(false); // 1.38: "none" (no purchase) is taken too: the phone is answered first, then the wait reports not_paid
             try { await take(reply, stop).ConfigureAwait(false); }
-            catch (Exception e) { Settle(null, e); return; }
+            catch (Exception e)
+            {
+                if (!none && Add is not null) await Taken(stream).ConfigureAwait(false); // 1.57: a refused proof after the add was taken: the phone still hears taken (its add stands); a refusal before the add sends nothing
+                Settle(null, e);
+                return;
+            }
             if (!none) await Taken(stream).ConfigureAwait(false);
         }
         finally { Interlocked.Decrement(ref active); }
