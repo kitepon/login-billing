@@ -16,5 +16,8 @@ import Testing
         #expect(!scannerAccepts(local("8.8.8.8"))) // a public address is not the local form's
     }
 
-    @Test func stillPassesAHandoffQr() { #expect(scannerAccepts("lbq1:" + Binding.b64u(Data(repeating: 2, count: 16)))) }
+    @Test func refusesTheOlderHandoffQrs() {
+        let text = Binding.b64u(Data(repeating: 2, count: 16))
+        #expect(!scannerAccepts("lbq1:" + text) && !scannerAccepts("lbq2:" + text))
+    }
 }

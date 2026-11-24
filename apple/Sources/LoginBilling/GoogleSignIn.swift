@@ -50,7 +50,7 @@ enum GoogleSignIn {
     static func idToken(clientId: String, nonce: String, anchor: @escaping @MainActor () -> ASPresentationAnchor, session: URLSession = .shared) async throws -> String {
         let verifier = Binding.b64u(Data((0..<32).map { _ in UInt8.random(in: 0...255) })), state = Binding.b64u(Data((0..<16).map { _ in UInt8.random(in: 0...255) }))
         guard let url = authURL(clientId: clientId, nonce: nonce, state: state, challenge: challenge(verifier)) else { throw LoginBillingError(code: "bad_request") }
-        let callback = try await WebAuthSession.run(url: url, callback: .scheme(scheme(clientId: clientId)), anchor: anchor)
+        let callback = try await WebAuthSession.run(url: url, scheme: scheme(clientId: clientId), anchor: anchor)
         return try await exchange(code: try code(from: callback, state: state), clientId: clientId, verifier: verifier, session: session)
     }
 }

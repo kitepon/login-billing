@@ -1,6 +1,15 @@
 import CryptoKit
 import Foundation
 
+/// scheme://host[:port] of url: lowercase host, default port dropped, no path (contract 1.20); nil when it is not http(s) with a host.
+public func homeAudience(of url: URL) -> String? {
+    guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+          let host = url.host?.lowercased(), !host.isEmpty else { return nil }
+    let shown = host.contains(":") ? "[" + host + "]" : host
+    let port = url.port.flatMap { $0 == (scheme == "https" ? 443 : 80) ? nil : ":\($0)" } ?? ""
+    return scheme + "://" + shown + port
+}
+
 /// What the server answers to keys/start, keys/accept: the entry (b64u) and the caller's role.
 public struct KeyholeEntry: Decodable, Equatable, Sendable {
     public let entry: String
@@ -36,7 +45,7 @@ public final class KeyholeClient: @unchecked Sendable {
         self.session = session ?? URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
     }
 
-    /// The Login-Billing-Key value for a product's own HTTP stack (as passHeader was): only for the configured origin, and nil when the device has no key.
+    /// The Login-Billing-Key value for a product's own HTTP stack: only for the configured origin, and nil when the device has no key.
     public func header(method: String, url: URL, body: Data) -> String? {
         guard homeAudience(of: url) == audience, let key = try? keys.privateKey(),
               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
