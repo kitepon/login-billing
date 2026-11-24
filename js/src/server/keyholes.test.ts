@@ -1,0 +1,379 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
+import { createKeyholes, MemoryKeyholeStore, KeyholeError, type KeyholeEvent, type KeyholeRequest, type KeyholeStore } from "./index.js";
+
+const V = JSON.parse(readFileSync(new URL("../../../vectors/keyholes/cases.json", import.meta.url), "utf8"));
+const APP: string = V.appId;
+const ORIGIN = "https://api.example.com";
+const T0 = 1_795_000_000_000;
+
+interface Dev { priv: KeyObject; pub: string }
+const b64u = (b: Buffer | Uint8Array) => Buffer.from(b).toString("base64url");
+function fromD(d: string): Dev {
+  const pkcs8 = Buffer.concat([Buffer.from("3041020100301306072a8648ce3d020106082a8648ce3d030107042730250201010420", "hex"), Buffer.from(d, "base64url")]);
+  const priv = createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" });
+  return { priv, pub: pubOf(priv) };
+}
+function pubOf(priv: KeyObject): string {
+  const jwk = createPublicKey(priv).export({ format: "jwk" });
+  return b64u(Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x!, "base64url"), Buffer.from(jwk.y!, "base64url")]));
+}
+const fresh = (): Dev => { const priv = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey; return { priv, pub: pubOf(priv) }; };
+const sig = (d: Dev, text: string) => b64u(sign("sha256", Buffer.from(text, "utf8"), { key: d.priv, dsaEncoding: "ieee-p1363" }));
+const bodyBytes = (b: unknown) => new Uint8Array(Buffer.from(typeof b === "string" ? b : JSON.stringify(b), "utf8"));
+
+function reqText(k: string, method: string, path: string, body: Uint8Array, origin: string, t: number, n: string) {
+  return ["lbk1", "req", APP, k, method.toUpperCase(), path, b64u(createHash("sha256").update(body).digest()), origin, String(t), n].join("\n");
+}
+interface SignOpts { t?: number; n?: string; signedPath?: string; signedOrigin?: string }
+function signedReq(d: Dev, method: string, path: string, body: unknown, at: number, o: SignOpts = {}): KeyholeRequest {
+  const bytes = bodyBytes(body);
+  const t = o.t ?? at, n = o.n ?? b64u(randomBytes(16));
+  const s = sig(d, reqText(d.pub, method, o.signedPath ?? path, bytes, o.signedOrigin ?? ORIGIN, t, n));
+  return { method, path, headers: { "Login-Billing-Key": `v1 k=${d.pub} t=${t} n=${n} s=${s}` }, body: bytes };
+}
+const addText = (a: { key: string; role: string; issued: number; signer: string }) => ["lbk1", "add", APP, a.key, a.role, String(a.issued), a.signer].join("\n");
+function makeAdd(signer: Dev, key: string, role: "parent" | "child", issued: number) {
+  const a = { key, role, issued, signer: signer.pub };
+  return { ...a, s: sig(signer, addText(a)) };
+}
+
+function setup() {
+  const clock = { t: T0 };
+  const now = () => clock.t;
+  const store = new MemoryKeyholeStore(now);
+  const events: KeyholeEvent[] = [];
+  let ids = 0;
+  const kh = createKeyholes({ appId: APP, origin: ORIGIN, store, now, onEvent: (e) => { events.push(e); }, random: (n) => new Uint8Array(n).fill(++ids) });
+  const call = async (d: Dev, route: string, body: unknown = {}, o: SignOpts = {}) => {
+    const r = await kh.handle(signedReq(d, "POST", "/p/keys/" + route, body, clock.t, o));
+    return { status: r.status, body: (await r.json()) as Record<string, unknown> };
+  };
+  return { clock, store, events, kh, call };
+}
+const parent = fromD(V.keys.parent.d), child = fromD(V.keys.child.d), stranger = fromD(V.keys.stranger.d);
+
+// ---- vectors
+
+test("vectors: the signed text rebuilds byte for byte, s verifies, tampered texts and signatures are refused", async () => {
+  assert.equal(parent.pub, V.keys.parent.pub);
+  const dev = (k: string) => [parent, child, stranger].find((d) => d.pub === k)!;
+  for (const r of V.requests) {
+    const body = new Uint8Array(Buffer.from(r.body, "utf8"));
+    assert.equal(reqText(r.k, r.method, r.path, body, r.origin, r.t, r.n), r.text, r.name);
+    assert.equal(r.header, `v1 k=${r.k} t=${r.t} n=${r.n} s=${r.s}`);
+    const st = new MemoryKeyholeStore(() => r.t);
+    st.write({ set: [[r.k, { entry: "E", role: "child" }]], delete: [] });
+    const mk = (origin: string) => createKeyholes({ appId: APP, origin, store: st, now: () => r.t });
+    const req = (header: string): KeyholeRequest => ({ method: r.method, path: r.path, headers: new Headers({ "login-billing-key": header }), body });
+    assert.deepEqual(await mk(r.origin).verify(req(r.header)), { entry: "E", key: r.k, role: "child" }, r.name);
+    // the same signature does not verify for another path, another origin or a tampered s
+    const bad = async (kh: ReturnType<typeof mk>, rq: KeyholeRequest) => assert.rejects(kh.verify(rq), (e: unknown) => e instanceof KeyholeError && e.code === "key_invalid");
+    await bad(mk(r.origin), req(r.header.replace(r.s, r.tampered.s)));
+    await bad(mk(r.origin), { ...req(r.header.replace(/n=\S+/, "n=" + b64u(randomBytes(16)))), path: r.path });
+    await bad(mk(r.origin), { ...req(r.header), path: r.path + "x" });
+    await bad(mk("https://evil.example"), req(r.header));
+    // our own fresh signature of `text` verifies the same way as the given one (the vector text is what the module signs over)
+    const own = sig(dev(r.k), r.text);
+    const st2 = new MemoryKeyholeStore(() => r.t);
+    st2.write({ set: [[r.k, { entry: "E", role: "child" }]], delete: [] });
+    assert.equal((await createKeyholes({ appId: APP, origin: r.origin, store: st2, now: () => r.t }).verify(req(r.header.replace(r.s, own)))).entry, "E");
+    // the tampered texts are texts the given s does not sign
+    for (const text of [r.tampered.otherPath, r.tampered.otherOrigin]) assert.notEqual(text, r.text);
+  }
+  for (const a of V.adds) {
+    assert.equal(addText(a), a.text, a.name);
+    // a signed add verifies under its signer; tampered s and a child's signature do not: seen through accept
+    const run = async (s: string) => {
+      const store = new MemoryKeyholeStore(() => a.issued);
+      store.write({ set: [[a.signer, { entry: "E", role: "parent" }]], delete: [] });
+      const kh = createKeyholes({ appId: APP, origin: ORIGIN, store, now: () => a.issued });
+      const target = [parent, child, stranger].find((d) => d.pub === a.key)!;
+      return (await kh.handle(signedReq(target, "POST", "/keys/accept", { add: { key: a.key, role: a.role, issued: a.issued, signer: a.signer, s } }, a.issued))).status;
+    };
+    assert.equal(await run(a.s), 200, a.name);
+    assert.equal(await run(a.tampered.s), 403, a.name + ": tampered s");
+    assert.equal(await run(a.tampered.byChild), 403, a.name + ": signed by a child");
+  }
+});
+
+// ---- the signed request
+
+test("a signed request is accepted; replayed, it is key_replayed", async () => {
+  const { store, kh, clock } = setup();
+  store.write({ set: [[child.pub, { entry: "E", role: "child" }]], delete: [] });
+  const req = signedReq(child, "POST", "/api/items?x=1", { a: 1 }, clock.t);
+  assert.deepEqual(await kh.verify(req), { entry: "E", key: child.pub, role: "child" });
+  await assert.rejects(kh.verify(req), (e: unknown) => e instanceof KeyholeError && e.code === "key_replayed" && e.status === 401);
+  // the same number from another key is another pair; from the same key after t + 120000 it is time_off first
+  const fixed = b64u(randomBytes(16));
+  store.write({ set: [[parent.pub, { entry: "E", role: "parent" }]], delete: [] });
+  await kh.verify(signedReq(child, "GET", "/a", "", clock.t, { n: fixed }));
+  await kh.verify(signedReq(parent, "GET", "/a", "", clock.t, { n: fixed }));
+});
+
+test("a wrong time is time_off with the server's now; the retry with the corrected time is accepted", async () => {
+  const { store, kh, clock } = setup();
+  store.write({ set: [[child.pub, { entry: "E", role: "child" }]], delete: [] });
+  const wrong = signedReq(child, "POST", "/x", {}, clock.t, { t: clock.t + 120_001 });
+  await assert.rejects(kh.verify(wrong), (e: unknown) => e instanceof KeyholeError && e.code === "time_off" && e.now === clock.t && e.status === 401);
+  await kh.verify(signedReq(child, "POST", "/x", {}, clock.t, { t: clock.t + 120_000 })); // the edge is inside
+  await kh.verify(signedReq(child, "POST", "/x", {}, clock.t, { t: clock.t - 120_000 }));
+  const res = await kh.handle(signedReq(child, "POST", "/p/keys/leave", {}, clock.t, { t: clock.t - 500_000 }));
+  assert.equal(res.status, 401);
+  assert.deepEqual(await res.json(), { error: "time_off", now: clock.t });
+  // the client's offset = now - its clock; it signs again with a new nonce
+  assert.equal((await kh.handle(signedReq(child, "POST", "/p/keys/leave", {}, clock.t, { t: clock.t }))).status, 200);
+});
+
+test("a nonce is kept until t + 120000 and then dropped by the store", async () => {
+  const { store, clock } = setup();
+  assert.equal(store.useOnce("a", clock.t + 10), true);
+  assert.equal(store.useOnce("a", clock.t + 10), false);
+  clock.t += 11;
+  assert.equal(store.useOnce("a", clock.t + 10), true, "expired record dropped");
+});
+
+test("a path or an origin that differs from what was signed is key_invalid; so is a malformed header", async () => {
+  const { store, kh, clock } = setup();
+  store.write({ set: [[child.pub, { entry: "E", role: "child" }]], delete: [] });
+  const code = async (req: KeyholeRequest) => kh.verify(req).then(() => "ok", (e: unknown) => (e as KeyholeError).code);
+  assert.equal(await code(signedReq(child, "POST", "/a?x=1", {}, clock.t, { signedPath: "/a?x=2" })), "key_invalid");
+  assert.equal(await code(signedReq(child, "POST", "/a", {}, clock.t, { signedOrigin: "https://other.example" })), "key_invalid");
+  assert.equal(await code(signedReq(child, "POST", "/a", {}, clock.t, { signedOrigin: "http://api.example.com" })), "key_invalid");
+  const ok = signedReq(child, "POST", "/a", {}, clock.t);
+  assert.equal(await code({ ...ok, method: "PUT" }), "key_invalid");
+  assert.equal(await code({ ...ok, body: bodyBytes({ x: 1 }) }), "key_invalid");
+  const h = (ok.headers as Record<string, string>)["Login-Billing-Key"]!;
+  for (const bad of ["", "v2" + h.slice(2), h.replace(" t=", "  t="), h + " x=1", h.replace("k=", "k=A"), "Bearer x"]) assert.equal(await code({ ...ok, headers: bad ? { "login-billing-key": bad } : {} }), "key_invalid", bad);
+  assert.equal(await code({ ...ok, headers: new Headers() }), "key_invalid");
+});
+
+test("the origin is the configured one in any spelling; the request's own url is never read", async () => {
+  const clock = { t: T0 };
+  const store = new MemoryKeyholeStore(() => clock.t);
+  store.write({ set: [[child.pub, { entry: "E", role: "child" }]], delete: [] });
+  const kh = createKeyholes({ appId: APP, origin: "HTTPS://API.Example.com:443", store, now: () => clock.t });
+  assert.equal((await kh.verify(signedReq(child, "GET", "/a", "", clock.t))).entry, "E");
+  assert.throws(() => createKeyholes({ appId: APP, origin: "https://x/path", store }));
+  assert.throws(() => createKeyholes({ appId: "a\nb", origin: ORIGIN, store }));
+  assert.throws(() => createKeyholes({ appId: "x".repeat(129), origin: ORIGIN, store }));
+});
+
+test("a key in no entry is not_signed_in on a product route (verify) and on others and leave", async () => {
+  const { kh, call, clock } = setup();
+  await assert.rejects(kh.verify(signedReq(child, "GET", "/api/ws", "", clock.t)), (e: unknown) => e instanceof KeyholeError && e.code === "not_signed_in" && e.status === 401);
+  assert.deepEqual(await call(child, "others"), { status: 401, body: { error: "not_signed_in" } });
+  assert.deepEqual(await call(child, "leave"), { status: 401, body: { error: "not_signed_in" } });
+});
+
+// ---- the routes
+
+test("start: a parent makes an entry (event added); twice is already_in_entry; as a child is not_parent", async () => {
+  const { call, events, store } = setup();
+  const r = await call(parent, "start", { role: "parent" });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body, { entry: b64u(new Uint8Array(16).fill(1)), role: "parent" });
+  assert.deepEqual(store.keyhole(parent.pub), { entry: r.body.entry, role: "parent" });
+  assert.deepEqual(events, [{ type: "added", entry: r.body.entry as string, key: parent.pub, role: "parent" }]);
+  assert.deepEqual(await call(parent, "start", { role: "parent" }), { status: 409, body: { error: "already_in_entry" } });
+  assert.deepEqual(await call(child, "start", { role: "child" }), { status: 403, body: { error: "not_parent" } });
+  assert.equal(store.keyhole(child.pub), undefined);
+  assert.equal(events.length, 1);
+  for (const b of [{}, { role: "x" }, "nope", "[1]", "{"]) assert.deepEqual(await call(stranger, "start", b), { status: 400, body: { error: "bad_request" } });
+});
+
+async function twoEntries() {
+  const w = setup();
+  await w.call(parent, "start", { role: "parent" });
+  w.events.length = 0;
+  return w;
+}
+
+test("accept: an add taken puts the key in the signer's entry (added); the same add twice is add_used", async () => {
+  const { call, events, store, clock } = await twoEntries();
+  const entry = store.keyhole(parent.pub)!.entry;
+  const add = makeAdd(parent, child.pub, "child", clock.t - 5_000);
+  assert.deepEqual(await call(child, "accept", { add }), { status: 200, body: { entry, role: "child" } });
+  assert.deepEqual(store.keyhole(child.pub), { entry, role: "child" });
+  assert.deepEqual(events, [{ type: "added", entry, key: child.pub, role: "child" }]);
+  assert.deepEqual(await call(child, "accept", { add }), { status: 409, body: { error: "add_used" } });
+  assert.equal(events.length, 1);
+  // the record is kept until issued + 600000 and then dropped: the add is then time_off by the clock, not add_used
+  clock.t += 600_000 + 5_001;
+  assert.deepEqual(await call(child, "accept", { add }), { status: 401, body: { error: "time_off", now: clock.t } });
+});
+
+test("accept: an add whose request is signed by another key is add_not_yours; nothing is spent", async () => {
+  const { call, store, clock } = await twoEntries();
+  const add = makeAdd(parent, child.pub, "child", clock.t);
+  assert.deepEqual(await call(stranger, "accept", { add }), { status: 403, body: { error: "add_not_yours" } });
+  assert.equal(store.keyhole(child.pub), undefined);
+  assert.equal((await call(child, "accept", { add })).status, 200, "the owner of the key can still take it");
+});
+
+test("accept: an add signed by a child, by a removed key, or by a stranger is refused", async () => {
+  const { call, store, clock } = await twoEntries();
+  const entry = store.keyhole(parent.pub)!.entry;
+  assert.equal((await call(child, "accept", { add: makeAdd(parent, child.pub, "child", clock.t) })).status, 200);
+  // signed by a child (it is in the entry, but not a parent)
+  const byChild = makeAdd(child, stranger.pub, "child", clock.t);
+  assert.deepEqual(await call(stranger, "accept", { add: byChild }), { status: 403, body: { error: "signer_not_parent" } });
+  // signed by a removed key: a second parent joins, then is removed by leave
+  const p2 = fresh();
+  assert.equal((await call(p2, "accept", { add: makeAdd(parent, p2.pub, "parent", clock.t) })).status, 200);
+  assert.equal((await call(p2, "leave")).status, 200);
+  assert.deepEqual(await call(stranger, "accept", { add: makeAdd(p2, stranger.pub, "child", clock.t) }), { status: 403, body: { error: "signer_not_parent" } });
+  // signed by a key that was never in any entry
+  assert.deepEqual(await call(stranger, "accept", { add: makeAdd(fresh(), stranger.pub, "child", clock.t) }), { status: 403, body: { error: "signer_not_parent" } });
+  // a signature that is not the signer's
+  const forged = { ...makeAdd(parent, stranger.pub, "child", clock.t), role: "parent" };
+  assert.deepEqual(await call(stranger, "accept", { add: forged }), { status: 403, body: { error: "add_invalid" } });
+  assert.deepEqual(await call(stranger, "accept", { add: { ...makeAdd(parent, stranger.pub, "child", clock.t), s: "x" } }), { status: 403, body: { error: "add_invalid" } });
+  assert.equal(store.keyhole(stranger.pub), undefined);
+  assert.equal(store.keyhole(parent.pub)!.entry, entry);
+});
+
+test("accept: an add older (or newer) than 10 minutes is time_off with now; at the edge it is taken", async () => {
+  const { call, store, clock } = await twoEntries();
+  assert.deepEqual(await call(child, "accept", { add: makeAdd(parent, child.pub, "child", clock.t - 600_001) }), { status: 401, body: { error: "time_off", now: clock.t } });
+  assert.deepEqual(await call(child, "accept", { add: makeAdd(parent, child.pub, "child", clock.t + 600_001) }), { status: 401, body: { error: "time_off", now: clock.t } });
+  assert.equal(store.keyhole(child.pub), undefined);
+  assert.equal((await call(child, "accept", { add: makeAdd(parent, child.pub, "child", clock.t - 600_000) })).status, 200);
+});
+
+test("accept: a key already in the entry changes nothing but its role; no event", async () => {
+  const { call, store, events, clock } = await twoEntries();
+  const entry = store.keyhole(parent.pub)!.entry;
+  await call(child, "accept", { add: makeAdd(parent, child.pub, "child", clock.t) });
+  events.length = 0;
+  assert.deepEqual(await call(child, "accept", { add: makeAdd(parent, child.pub, "parent", clock.t + 1) }), { status: 200, body: { entry, role: "parent" } });
+  assert.deepEqual(store.keyhole(child.pub), { entry, role: "parent" });
+  assert.deepEqual(await call(child, "accept", { add: makeAdd(parent, child.pub, "parent", clock.t + 2) }), { status: 200, body: { entry, role: "parent" } });
+  assert.deepEqual(events, []);
+  assert.equal(store.keys(entry).length, 2);
+});
+
+test("accept: a child moves alone (removed, added); emptied when it was the last", async () => {
+  const { call, store, events, clock } = await twoEntries();
+  const E1 = store.keyhole(parent.pub)!.entry;
+  const p2 = fresh();
+  await call(p2, "start", { role: "parent" });
+  const E2 = store.keyhole(p2.pub)!.entry;
+  // child in E1 with a sibling, moves to E2: E1 keeps its parent and the sibling
+  const sib = fresh();
+  await call(child, "accept", { add: makeAdd(parent, child.pub, "child", clock.t) });
+  await call(sib, "accept", { add: makeAdd(parent, sib.pub, "child", clock.t) });
+  events.length = 0;
+  assert.deepEqual(await call(child, "accept", { add: makeAdd(p2, child.pub, "child", clock.t) }), { status: 200, body: { entry: E2, role: "child" } });
+  assert.deepEqual(events, [{ type: "removed", entry: E1, key: child.pub, role: "child" }, { type: "added", entry: E2, key: child.pub, role: "child" }]);
+  assert.deepEqual(store.keyhole(child.pub), { entry: E2, role: "child" });
+  assert.deepEqual(store.keys(E1).map((h) => h.key).sort(), [parent.pub, sib.pub].sort());
+  // a child alone in its entry moves: the old entry is emptied
+  const lone = fresh();
+  store.write({ set: [[lone.pub, { entry: "LONE", role: "child" }]], delete: [] });
+  events.length = 0;
+  await call(lone, "accept", { add: makeAdd(parent, lone.pub, "child", clock.t) });
+  assert.deepEqual(events, [{ type: "removed", entry: "LONE", key: lone.pub, role: "child" }, { type: "added", entry: E1, key: lone.pub, role: "child" }, { type: "emptied", entry: "LONE" }]);
+});
+
+test("accept: a parent brings its whole entry in one write (joined); the old entry is gone", async () => {
+  const { call, store, events, clock } = await twoEntries();
+  const E1 = store.keyhole(parent.pub)!.entry;
+  const p2 = fresh(), c2 = fresh(), c3 = fresh();
+  await call(p2, "start", { role: "parent" });
+  const E2 = store.keyhole(p2.pub)!.entry;
+  await call(c2, "accept", { add: makeAdd(p2, c2.pub, "child", clock.t) });
+  await call(c3, "accept", { add: makeAdd(p2, c3.pub, "child", clock.t) });
+  events.length = 0;
+  let writes = 0;
+  const orig = store.write.bind(store);
+  store.write = (ops) => { writes++; orig(ops); };
+  assert.deepEqual(await call(p2, "accept", { add: makeAdd(parent, p2.pub, "parent", clock.t) }), { status: 200, body: { entry: E1, role: "parent" } });
+  assert.equal(writes, 1);
+  assert.deepEqual(events, [{ type: "joined", from: E2, into: E1 }]);
+  assert.deepEqual(store.keys(E2), []);
+  assert.deepEqual(store.keys(E1).map((h) => `${h.key}:${h.role}`).sort(), [`${parent.pub}:parent`, `${p2.pub}:parent`, `${c2.pub}:child`, `${c3.pub}:child`].sort());
+});
+
+test("others: a parent removes every other keyhole (removed for each); a child is not_parent", async () => {
+  const { call, store, events, clock } = await twoEntries();
+  const entry = store.keyhole(parent.pub)!.entry;
+  const p2 = fresh();
+  await call(child, "accept", { add: makeAdd(parent, child.pub, "child", clock.t) });
+  await call(p2, "accept", { add: makeAdd(parent, p2.pub, "parent", clock.t) });
+  events.length = 0;
+  assert.deepEqual(await call(child, "others"), { status: 403, body: { error: "not_parent" } });
+  assert.equal(store.keys(entry).length, 3);
+  assert.deepEqual(await call(parent, "others"), { status: 200, body: { removed: 2 } });
+  assert.deepEqual(store.keys(entry), [{ key: parent.pub, role: "parent" }]);
+  assert.deepEqual(events.map((e) => e.type), ["removed", "removed"]);
+  assert.deepEqual(events.map((e) => (e as { key: string }).key).sort(), [child.pub, p2.pub].sort());
+  assert.deepEqual(await call(child, "leave"), { status: 401, body: { error: "not_signed_in" } });
+  events.length = 0;
+  assert.deepEqual(await call(parent, "others"), { status: 200, body: { removed: 0 } });
+  assert.deepEqual(events, []);
+});
+
+test("leave: removes the caller's keyhole (removed); emptied when it was the last", async () => {
+  const { call, store, events, clock } = await twoEntries();
+  const entry = store.keyhole(parent.pub)!.entry;
+  await call(child, "accept", { add: makeAdd(parent, child.pub, "child", clock.t) });
+  events.length = 0;
+  assert.deepEqual(await call(child, "leave"), { status: 200, body: {} });
+  assert.equal(store.keyhole(child.pub), undefined);
+  assert.deepEqual(events, [{ type: "removed", entry, key: child.pub, role: "child" }]);
+  events.length = 0;
+  assert.deepEqual(await call(parent, "leave"), { status: 200, body: {} });
+  assert.deepEqual(events, [{ type: "removed", entry, key: parent.pub, role: "parent" }, { type: "emptied", entry }]);
+});
+
+test("a throwing or rejecting onEvent never fails the call; events still come in order", async () => {
+  for (const mode of ["throw", "reject"]) {
+    const clock = { t: T0 };
+    const store = new MemoryKeyholeStore(() => clock.t);
+    const seen: string[] = [];
+    const kh = createKeyholes({ appId: APP, origin: ORIGIN, store, now: () => clock.t, onEvent: (e) => { seen.push(e.type); if (mode === "throw") throw new Error("boom"); return Promise.reject(new Error("boom")); } });
+    const call = async (d: Dev, route: string, body: unknown) => (await kh.handle(signedReq(d, "POST", "/keys/" + route, body, clock.t))).status;
+    assert.equal(await call(parent, "start", { role: "parent" }), 200);
+    assert.equal(await call(child, "accept", { add: makeAdd(parent, child.pub, "child", clock.t) }), 200);
+    assert.equal(await call(parent, "others", {}), 200);
+    assert.equal(await call(parent, "leave", {}), 200);
+    assert.deepEqual(seen, ["added", "added", "removed", "removed", "emptied"]);
+  }
+});
+
+test("a store that fails is internal; the answer echoes nothing; nothing is logged", async () => {
+  const clock = { t: T0 };
+  const inner = new MemoryKeyholeStore(() => clock.t);
+  const store: KeyholeStore = { keyhole: (k) => inner.keyhole(k), keys: (e) => inner.keys(e), useOnce: (i, u) => inner.useOnce(i, u), write: () => { throw new Error("secret-detail " + parent.pub); } };
+  const kh = createKeyholes({ appId: APP, origin: ORIGIN, store, now: () => clock.t });
+  const saved = { ...console };
+  const seen: string[] = [];
+  for (const m of ["log", "info", "warn", "error", "debug", "trace"] as const) console[m] = (...a: unknown[]) => { seen.push(a.map(String).join(" ")); };
+  try {
+    const r = await kh.handle(signedReq(parent, "POST", "/keys/start", { role: "parent" }, clock.t));
+    assert.equal(r.status, 500);
+    const text = await r.text();
+    assert.equal(text, '{"error":"internal"}');
+    for (const bad of [signedReq(parent, "POST", "/keys/start", "{", clock.t), signedReq(parent, "POST", "/keys/nope", {}, clock.t), signedReq(parent, "GET", "/keys/start", {}, clock.t)]) {
+      const e = await kh.handle(bad);
+      assert.ok(!(await e.text()).includes(parent.pub));
+    }
+  } finally {
+    Object.assign(console, saved);
+  }
+  assert.deepEqual(seen, []);
+});
+
+test("routes: only POST on the four routes; anything else is not_found without a signature check", async () => {
+  const { kh, clock } = setup();
+  const r = await kh.handle(signedReq(parent, "GET", "/p/keys/start", {}, clock.t));
+  assert.deepEqual([r.status, await r.json()], [404, { error: "not_found" }]);
+  const r2 = await kh.handle({ method: "POST", path: "/p/keys/other", headers: {}, body: new Uint8Array() });
+  assert.equal(r2.status, 404);
+  const r3 = await kh.handle({ method: "POST", path: "/p/keys/start", headers: {}, body: new Uint8Array() });
+  assert.deepEqual([r3.status, await r3.json()], [401, { error: "key_invalid" }]);
+});
