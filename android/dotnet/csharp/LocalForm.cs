@@ -51,6 +51,9 @@ public sealed class LocalRequest : IDisposable
     public KeyholeAdd? Add { get; private set; }
 
     /// <summary>Waits until the phone's reply is accepted (unreachable_same_wifi, request_expired after 10 minutes, or the reply's refusal).</summary>
+    /// <summary>1.52 (11.12): keeps this request's own checked sign-in with no second sheet, then ends the request. Call it when the person chooses "start here", then start. request_gone once the request is no longer open.</summary>
+    public async Task KeepSignInAsync() => await LoginBilling.Call(cb => form.KeepSignIn(handle, cb));
+
     public async Task<LocalPaid> AwaitPaidAsync()
     {
         try { return JsonSerializer.Deserialize((await LoginBilling.Call(cb => form.AwaitPaid(handle, cb)))!, Wire.Default.LocalPaid)!; }

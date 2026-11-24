@@ -103,10 +103,16 @@ class LocalKeyholes(val appId: String, val keys: DeviceKeys, val leave: (suspend
  * when the phone's reply carried one that verifies and names this device's own key and role; it is set before awaitPaid completes (also for a reply that ends not_paid),
  * and the product (or its KeyholeClient.sendAdd) sends it: LocalForm never does.
  */
-class LocalRequest internal constructor(val qr: String, val expiresAt: Instant, private val wait: suspend () -> LocalPaid, private val stop: () -> Unit, private val addOf: () -> Add? = { null }) {
+class LocalRequest internal constructor(val qr: String, val expiresAt: Instant, private val wait: suspend () -> LocalPaid, private val stop: () -> Unit, private val addOf: () -> Add? = { null }, private val keep: () -> Unit = {}) {
     val add: Add? get() = addOf()
     suspend fun awaitPaid(): LocalPaid = wait()
     fun close() = stop()
+
+    /**
+     * 1.52 (11.12, one sign-in on the first-use path): keeps this request's own checked sign-in (provider and subject) as [LocalForm.signInLocal] keeps one, with no sheet
+     * (the key was switched when the request was made), then ends the request. Call it when the person chooses "start here", then start. request_gone once the request is no longer open.
+     */
+    fun keepSignIn() = keep()
     override fun toString() = "LocalRequest"
 }
 
@@ -186,6 +192,17 @@ class LocalForm(
         }
     }
 
+    /** 1.52: the open request's own sign-in kept through signInLocal's keep (same account: the paid record stays; another: it replaces it), then the request ends. */
+    private fun keepRequestSignIn(open: Open) {
+        synchronized(lock) {
+            if (current !== open) throw LoginBillingException("request_gone")
+            val old = kept()
+            val same = old?.str("p") == open.provider && old.str("sub") == open.sub
+            endOpen()
+            if (!same) store.set(buildJsonObject { put("p", open.provider); put("sub", open.sub) }.toString())
+        }
+    }
+
     // Under [lock]: ends the open request and every reply of it already being checked.
     private fun endOpen() {
         epoch++
@@ -219,7 +236,7 @@ class LocalForm(
             listener.serve(buildJsonObject { put("v", 1); put("t", token); open.k?.let { put("k", it); put("r", open.role!!) } }.toString()) { accept(it) }
             // 1.49: the join link of the product's app id (config, else the keyholes' one), the lbq4 text in its fragment
             val qr = joinLink(config.appId ?: keyholes?.appId, makeQr(id, key, listener.addresses, listener.port, Keyholes.helloHash(token, open.k, open.role)))
-            return LocalRequest(qr, listener.expiresAt, { listener.await(); open.paid ?: throw LoginBillingException("request_gone") }, listener::close) { open.add }
+            return LocalRequest(qr, listener.expiresAt, { listener.await(); open.paid ?: throw LoginBillingException("request_gone") }, listener::close, { open.add }) { keepRequestSignIn(open) }
         } catch (e: Throwable) {
             listener.close(); throw e
         }

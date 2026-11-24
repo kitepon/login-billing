@@ -140,6 +140,10 @@ public final class LocalRequest: @unchecked Sendable {
     }
 
     /// The accepted reply's period; nil when the phone holds no purchase. Throws what accept throws, request_expired after the lifetime and request_gone once closed.
+    /// 1.52 (11.12, one sign-in on the first-use path): keeps this request's own checked sign-in (provider and subject) as signInLocal keeps one, with no sheet
+    /// (the key was switched when the request was made), then ends the request. Call it when the person chooses "start here", then start. request_gone once the request is no longer open.
+    public func keepSignIn() async throws { try await form.keepRequestSignIn(id: id) }
+
     public func awaitPaid() async throws -> LocalPaid? {
         let (reply, channel) = try await server.firstReply()
         defer { channel.cancel() }
@@ -202,6 +206,13 @@ public actor LocalForm {
 
     /// Keeps this sign-in. From the kept one's read to the write nothing awaits, so signIn, signOutLocal and accept's write never interleave (1.38, L3).
     /// Another account's sign-in drops the old paid record first (a failed delete leaves the old sign-in) and every open request (1.38).
+    /// 1.52: the open request's own sign-in kept through signInLocal's keep (same account: the paid record stays; another: it replaces it), then the request ends.
+    func keepRequestSignIn(id: String) throws {
+        guard let open = book.take(id) else { throw LoginBillingError(code: "request_gone") }
+        try keep(open.provider, open.subject)
+        open.server.finish(LoginBillingError(code: "request_gone"))
+    }
+
     private func keep(_ provider: String, _ subject: String) throws {
         let had = keptSignin()
         let changed = had?.provider != provider || had?.subject != subject

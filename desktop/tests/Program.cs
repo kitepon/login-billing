@@ -769,6 +769,19 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             Check(e.Code == "other_account" && e.Message == "other_account" && (await phone).Back is null && local.PaidUntil() is null, "1.36 local form: another Google account is other_account; nothing kept, no taken");
         }
 
+        // 1.52 (0.22.3): "start here" on a device in no entry: the request's own sign-in is kept with no second browser, and the request ends
+        {
+            var opened = 0;
+            Task Counted(Uri u) { opened++; return OpenBrowser(u); }
+            var keeper = NewLocal();
+            var req = await keeper.MakeRequestAsync("google", Counted);
+            var waiting = req.AwaitPaidAsync();
+            var before = keeper.KeptSignIn();
+            req.KeepSignIn();
+            var after = keeper.KeptSignIn();
+            Check(before is null && after?.Provider == "google" && opened == 1 && (await Fails(() => waiting)).Code == "request_gone" && Outcome(() => { req.KeepSignIn(); return "ok"; }) == "error:request_gone", "1.52 local form: KeepSignIn keeps the request's sign-in with no second browser, ends the request, and is request_gone after");
+        }
+
         // 0.22.1 (contract 1.50): one listener serves every address of the request; a connection to another local address is closed before anything; more than four is logged as a count.
         {
             async Task<bool> HelloOver(IPAddress at, LocalRequest r)

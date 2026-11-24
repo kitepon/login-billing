@@ -92,6 +92,15 @@ public sealed class LocalRequest : IDisposable
     public Task<LocalPaid> AwaitPaidAsync(CancellationToken ct = default) => result.Task.WaitAsync(ct);
 
     /// <summary>Closes the listeners and the wait (nothing is left listening).</summary>
+    /// <summary>The part's keep path for <see cref="KeepSignIn"/>, set by <see cref="DesktopLocal"/>.</summary>
+    internal Action<LocalRequest>? Keep { get; set; }
+
+    /// <summary>
+    /// 1.52 (11.12, one sign-in on the first-use path): keeps this request's own checked sign-in (provider and subject) as SignInLocalAsync keeps one, with no browser
+    /// (the key was switched when the request was made), then ends the request. Call it when the person chooses "start here", then start. request_gone once the request is no longer open.
+    /// </summary>
+    public void KeepSignIn() => (Keep ?? throw new LoginBillingException("request_gone"))(this);
+
     public void Dispose()
     {
         Settle(null, new ObjectDisposedException(nameof(LocalRequest)));

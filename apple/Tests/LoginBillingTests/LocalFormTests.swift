@@ -440,3 +440,19 @@ enum LF {
         #expect(!(try await Self.helloOver("127.0.0.1", request)))
     }
 }
+
+/// 1.52 (0.22.3): "start here" on a device in no entry: the request's own sign-in is kept with no second sheet, and the request ends.
+@Suite struct LocalKeepSignInTests {
+    @Test func keepSignInKeepsTheRequestsSignInWithNoSecondIdentityCall() async throws {
+        let sheets = Locked(0)
+        let d = LF.device(sheet: { _ in sheets.value += 1 })
+        let request = try await d.makeRequest(provider: "google")
+        let waiting = Task { try await request.awaitPaid() }
+        #expect(await d.keptSignIn() == nil)
+        try await request.keepSignIn()
+        #expect(sheets.value == 1)
+        #expect(await d.keptSignIn()?.provider == "google")
+        #expect(await LF.code { _ = try await waiting.value } == "request_gone")
+        #expect(await LF.code { try await request.keepSignIn() } == "request_gone")
+    }
+}
