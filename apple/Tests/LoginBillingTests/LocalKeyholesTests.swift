@@ -443,3 +443,23 @@ extension LF {
         #expect(!scannerAccepts("https://login-billing.kitepon.dev/join/dev.example.app"))
     }
 }
+
+@Suite struct LocalConfirmRoleTests {
+    /// 1.54: the phone's confirm is told the role the hello asks for, so a hand-over is told from a child's add.
+    @Test(arguments: [(false, KeyholeRole.child), (true, KeyholeRole.parent)]) func theConfirmIsToldTheHellosRole(_ c: (Bool, KeyholeRole)) async throws {
+        let (wantingKH, _) = try await LF.keyholes(.child), (phoneKH, _) = try await LF.keyholes(.child)
+        let wanting = LF.device(keyholes: wantingKH), phone = LF.device(purchases: LF.purchase(), keyholes: phoneKH)
+        try await phone.signInLocal("google")
+        let request = try await wanting.makeRequest(provider: "google", handOver: c.0)
+        let waiting = Task { try await request.awaitPaid() }
+        let told = Locked<KeyholeRole?>(nil)
+        #expect(try await phone.answer(qr: request.qr, confirm: { (role: KeyholeRole?) async -> Bool in told.value = role; return true }) == .sent)
+        _ = try await waiting.value
+        #expect(told.value == c.1)
+        // the existing no-input confirm is unchanged
+        let again = try await wanting.makeRequest(provider: "google")
+        let waitingAgain = Task { try await again.awaitPaid() }
+        #expect(try await phone.answer(qr: again.qr, confirm: { true }) == .sent)
+        _ = try await waitingAgain.value
+    }
+}

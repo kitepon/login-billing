@@ -344,6 +344,10 @@ class LocalForm(
     suspend fun answer(qr: LocalQr, confirm: suspend () -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered =
         LocalPhone(config.audiences, jwks, clock, connector, keyholes).answer(qr, { kept()?.let { k -> k.str("p")?.let { p -> k.str("sub")?.let { p to it } } } }, confirm, reply)
 
+    /** 1.54: [answer] whose confirm receives the hello's role, "parent" (a hand-over) or "child"; null when the hello carried none. */
+    suspend fun answerWithRole(qr: LocalQr, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered =
+        LocalPhone(config.audiences, jwks, clock, connector, keyholes).answerWithRole(qr, { kept()?.let { k -> k.str("p")?.let { p -> k.str("sub")?.let { p to it } } } }, confirm, reply)
+
     /** 1.48 11.10: whether this device is signed in, with which provider, and the account's hash; null when no sign-in is kept. */
     fun keptSignIn(): LocalSignIn? {
         val k = kept() ?: return null

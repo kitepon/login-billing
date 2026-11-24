@@ -400,7 +400,14 @@ class LocalPhone(
     private val connector: LocalConnector = LocalConnector(),
     private val keyholes: LocalKeyholes? = null,
 ) {
-    suspend fun answer(qr: LocalQr, own: () -> Pair<String, String>?, confirm: suspend () -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered {
+    suspend fun answer(qr: LocalQr, own: () -> Pair<String, String>?, confirm: suspend () -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered =
+        answerWithRole(qr, own, { confirm() }, reply)
+
+    /**
+     * 1.54: [answer] whose confirm is given the role the wanting device asks for, as its hello says it: "parent" (a hand-over of the parent role) or "child" (a child's add);
+     * null when the hello carried no key and role. The product's confirm screen can then tell a hand-over from an ordinary add. Nothing else differs.
+     */
+    suspend fun answerWithRole(qr: LocalQr, own: () -> Pair<String, String>?, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered {
         val session = withContext(Dispatchers.IO) { connector.connect(qr) }
         session.use {
             val hello = try { localJsonOf(session.hello) } catch (_: Exception) { throw LoginBillingException("request_invalid") }
@@ -422,7 +429,7 @@ class LocalPhone(
             if (parent != null && parent.keys.keptFor(checked.first, checked.second) != null && k != null) {
                 if (!Keyholes.isPoint(k) || (role != "parent" && role != "child")) throw LoginBillingException("request_invalid")
             }
-            if (!confirm()) return LocalAnswered.Declined
+            if (!confirm(role)) return LocalAnswered.Declined
             // 1.48: the sign-in is read again; the key is read only after it.
             val now = own() ?: throw LoginBillingException("signin_required")
             if (now != checked) throw LoginBillingException("other_account")

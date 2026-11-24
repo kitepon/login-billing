@@ -364,6 +364,12 @@ public actor LocalForm {
     /// The phone must already be signed in (`signInLocal`): a phone that is not throws signin_required, and this call opens no sign-in sheet (1.44 F7); the product signs in first.
     /// The store and a fresh token's sheet show here; confirm is the product's screen.
     public func answer(qr: String, confirm: @Sendable () async -> Bool) async throws -> LocalAnswer {
+        try await answer(qr: qr, confirm: { @Sendable (_: KeyholeRole?) async -> Bool in await confirm() })
+    }
+
+    /// 1.54: `answer` whose confirm is told the role the wanting device asks for as its hello says it: `.parent` (a hand-over of the parent role) or `.child` (a child's add);
+    /// nil when the hello carried none. The product's confirm screen can then tell a hand-over from an ordinary add. Nothing else differs.
+    public func answer(qr: String, confirm: @Sendable (KeyholeRole?) async -> Bool) async throws -> LocalAnswer {
         let q = try LocalQR.parse(qr, allow: seams.allow)
         let channel = try await connect(q)
         defer { channel.cancel() }
@@ -393,7 +399,7 @@ public actor LocalForm {
             signer = (kh, k, role)
         }
 
-        guard await confirm() else { return .declined }
+        guard await confirm(hello.r.flatMap(KeyholeRole.init(rawValue:))) else { return .declined }
 
         // 1.48: the sign-in is read again after the confirm: signed out meanwhile, or another account, sends nothing.
         guard let still = signedIn else { throw LoginBillingError(code: "signin_required") }
