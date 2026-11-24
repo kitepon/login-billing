@@ -636,6 +636,8 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             using var body = new StringContent(string.Join("&", fields.Select(f => Uri.EscapeDataString(f.Key) + "=" + Uri.EscapeDataString(f.Value))), Encoding.ASCII, type ?? "text/plain");
             return await plain.PostAsync(to ?? "http://127.0.0.1:" + q["state"][(dot + 1)..] + "/" + q["state"][..dot], body);
         }
+        // The status a request is answered with (0: the connection is refused, the listener having closed on it).
+        async Task<int> Code(Func<Task<HttpResponseMessage>> send) { try { return (int)(await send()).StatusCode; } catch (HttpRequestException) { return 0; } }
         // The person's browser: opens Google's or Apple's address, then the provider sends it back to the loopback return.
         async Task OpenBrowser(Uri u)
         {
@@ -764,7 +766,7 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             Check(e.Code == "other_account" && e.Message == "other_account" && (await phone).Back is null && local.PaidUntil() is null, "1.36 local form: another Google account is other_account; nothing kept, no taken");
         }
 
-        // 1.47 section 10: the hello carries k and r when the part has keyholes and a key; a parent phone's add in the reply is checked and exposed as request.Add (paid or none), and ignored when it is not for this key and role or does not verify.
+        // 1.47 section 10, 1.48 K1 and K2: the hello carries k and r when the part has keyholes, and h covers them; a parent phone's add in the reply is checked and exposed as request.Add, behind a pt made with the add's nonce, and ignored when it is not for this key and role or does not verify.
         {
             const string khApp = "dev.example.app";
             var dk = new DeviceKeys(new MemoryDeviceKeyStore());
@@ -773,30 +775,74 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             using var stranger = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var nowMs = now.ToUnixTimeMilliseconds();
             var kh = new LocalKeyholes(khApp, "child", dk);
-            async Task<(LocalRequest Req, JsonNode Hello, string Outcome)> KhRun(LocalKeyholes? setup, bool none, JsonNode? addNode)
+            string? SignerOf(JsonNode? n) { try { return n?["signer"]?.GetValue<string>(); } catch (Exception) { return null; } }
+            // The pt of an honest phone: the add's nonce when the reply carries an add with a signer, else the plain one.
+            Func<string, string> Honest(JsonNode? addNode, string sub = "subject-A") => id => Jwt(androidClient, SignerOf(addNode) is { } sg && Keyholes.IsPoint(sg) ? Keyholes.AddNonce(id, sg) : LocalProofs.Nonce("lbp2", id), sub);
+            Func<string, string> Plain(string sub = "subject-A") => id => Jwt(androidClient, LocalProofs.Nonce("lbp2", id), sub);
+            // pt: how the phone makes its token (null: it sends none, only for a "none" reply).
+            async Task<(LocalRequest Req, JsonNode Hello, string Outcome, string? Hash)> KhRun(LocalKeyholes? setup, bool none, JsonNode? addNode, Func<string, string>? pt = null, bool noPt = false)
             {
                 var local = NewLocal(kh: setup);
                 var req = await local.MakeRequestAsync("google", OpenBrowser);
-                var id = QrOf(req.Qr).Id;
+                var (id, _, _, hash) = QrOf(req.Qr);
                 var waiting = Wait(req);
-                var phone = Phone(req.Qr, none ? ReplyJson(id, "none", add: addNode) : ReplyJson(id, "apple", jws: AppleJws(), pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", id), "subject-A"), add: addNode));
+                var token = noPt ? null : (pt ?? Honest(addNode))(id);
+                var phone = Phone(req.Qr, none ? ReplyJson(id, "none", pt: token, add: addNode) : ReplyJson(id, "apple", jws: AppleJws(), pt: token, add: addNode));
                 string outcome;
                 try { outcome = (await waiting).ProductId; } catch (LoginBillingException e) { outcome = e.Code; }
-                return (req, JsonNode.Parse((await phone).Hello!)!, outcome);
+                return (req, JsonNode.Parse((await phone).Hello!)!, outcome, hash);
             }
             var good = Keyholes.SignAdd(parent, khApp, myPub, "child", nowMs);
 
             var plainRun = await KhRun(null, false, null);
             Check(!plainRun.Hello.AsObject().ContainsKey("k") && !plainRun.Hello.AsObject().ContainsKey("r") && plainRun.Req.Add is null && plainRun.Outcome == "monthly", "1.47 local form: a request without keyholes sends no k and no r");
-            var noKey = await KhRun(new LocalKeyholes(khApp, "child", new DeviceKeys(new MemoryDeviceKeyStore())), false, good.ToJson());
-            Check(!noKey.Hello.AsObject().ContainsKey("k") && !noKey.Hello.AsObject().ContainsKey("r") && noKey.Req.Add is null && noKey.Outcome == "monthly", "1.47 local form: keyholes with no key on the device send no k and no r, and use no add");
+            Check(plainRun.Hash == Keyholes.HelloHash(plainRun.Hello["t"]!.GetValue<string>(), null, null) && plainRun.Hash == B64(SHA256.HashData(Encoding.UTF8.GetBytes(plainRun.Hello["t"]!.GetValue<string>()))), "1.48 K2 local form: with no k the QR's h covers the token alone");
+            var fresh = new DeviceKeys(new MemoryDeviceKeyStore());
+            var noKey = await KhRun(new LocalKeyholes(khApp, "child", fresh), false, good.ToJson());
+            Check(noKey.Hello["k"]?.GetValue<string>() == fresh.Pub && noKey.Hello["r"]?.GetValue<string>() == "child" && noKey.Req.Add is null && noKey.Outcome == "monthly", "1.48 (11.2) local form: keyholes with no key yet: the request makes the key of its sign-in's account and sends it (an add for another key is ignored)");
             var withKh = await KhRun(kh, false, good.ToJson());
-            Check(withKh.Hello["v"]!.GetValue<int>() == 1 && withKh.Hello["k"]!.GetValue<string>() == myPub && withKh.Hello["r"]!.GetValue<string>() == "child" && withKh.Hello["t"] is not null, "1.47 local form: with keyholes the hello carries k (own pub) and r (role) besides v and t");
-            Check(withKh.Outcome == "monthly" && withKh.Req.Add == good, "1.47 local form: a valid add is exposed on the request after AwaitPaidAsync, the paid result as before");
+            var helloT = withKh.Hello["t"]!.GetValue<string>();
+            Check(withKh.Hello["v"]!.GetValue<int>() == 1 && withKh.Hello["k"]?.GetValue<string>() == myPub && withKh.Hello["r"]?.GetValue<string>() == "child" && helloT.Length > 0, "1.47 local form: with keyholes the hello carries k (own pub) and r (role) besides v and t");
+            Check(withKh.Hash == Keyholes.HelloHash(helloT, myPub, "child") && withKh.Hash == B64(SHA256.HashData(Encoding.UTF8.GetBytes(helloT + "|" + myPub + "|child"))) && withKh.Hash != Keyholes.HelloHash(helloT, null, null), "1.48 K2 local form: with k and r the QR's h covers token | k | r");
+            Check(withKh.Outcome == "monthly" && withKh.Req.Add == good, "1.47 local form: a valid add is exposed on the request after AwaitPaidAsync, the paid result as before (its pt made with the add's nonce)");
             var withNone = await KhRun(kh, true, good.ToJson());
-            Check(withNone.Outcome == "not_paid" && withNone.Req.Add == good, "1.47 local form: a none reply ends not_paid and the add is set before it");
+            Check(withNone.Outcome == "not_paid" && withNone.Req.Add == good, "1.48 K1 local form: a none reply with the same account's pt made with the add's nonce ends not_paid and keeps the add");
             var noAdd = await KhRun(kh, false, null);
             Check(noAdd.Outcome == "monthly" && noAdd.Req.Add is null, "1.47 local form: a reply with no add leaves Add null");
+
+            // 1.48 K1: a stranger who holds only the QR answers none with a self-signed add and no pt: not_paid, no add. Every other pt that is not the same account's, with this add's nonce, is no proof either.
+            var strangerAdd = Keyholes.SignAdd(stranger, khApp, myPub, "child", nowMs).ToJson();
+            var k1 = await KhRun(kh, true, strangerAdd, noPt: true);
+            Check(k1.Outcome == "not_paid" && k1.Req.Add is null, "1.48 K1 local form: a stranger's none reply with a self-signed add and no pt: not_paid and no add");
+            var k1None = await KhRun(kh, true, good.ToJson(), noPt: true);
+            Check(k1None.Outcome == "not_paid" && k1None.Req.Add is null, "1.48 K1 local form: a none reply with an add and no pt: no add");
+            foreach (var (what, make) in new (string, Func<string, string>)[]
+            {
+                ("the plain nonce", Plain()),
+                ("the nonce of another signer", id => Jwt(androidClient, Keyholes.AddNonce(id, Keyholes.PublicKey(stranger)), "subject-A")),
+                ("another request's nonce", id => Jwt(androidClient, Keyholes.AddNonce("other-request", good.Signer), "subject-A")),
+                ("another subject", Honest(good.ToJson(), "someone-else")),
+                ("an audience that is not the product's", id => Jwt("stranger-client", Keyholes.AddNonce(id, good.Signer), "subject-A")),
+                ("a token that is not the request's provider", id => Jwt("dev.example.app", Keyholes.AddNonce(id, good.Signer), "subject-A", apple: true)),
+                ("a token that is not a token", id => "not.a.token"),
+            })
+            {
+                var r = await KhRun(kh, true, good.ToJson(), make);
+                Check(r.Outcome == "not_paid" && r.Req.Add is null, "1.48 K1 local form: a none reply whose pt has " + what + " keeps no add, and the result stays not_paid");
+            }
+            var noKeyholes = await KhRun(null, true, good.ToJson());
+            Check(noKeyholes.Outcome == "not_paid" && noKeyholes.Req.Add is null, "1.48 K1 local form: a device without keyholes keeps no add from a none reply");
+            // A paid reply carrying an add whose pt has the plain nonce is refused; with the add's nonce it is paid and keeps the add.
+            var plainPt = await KhRun(kh, false, good.ToJson(), Plain());
+            Check(plainPt.Outcome == "other_request" && plainPt.Req.Add is null, "1.48 K1 local form: a paid reply carrying an add whose pt has the plain nonce is refused (other_request)");
+            var otherSigner = await KhRun(kh, false, good.ToJson(), id => Jwt(androidClient, Keyholes.AddNonce(id, Keyholes.PublicKey(stranger)), "subject-A"));
+            Check(otherSigner.Outcome == "other_request" && otherSigner.Req.Add is null, "1.48 K1 local form: a paid reply whose pt names another signer than the add's is refused (other_request)");
+            var addNoPt = await KhRun(kh, false, good.ToJson(), noPt: true);
+            Check(addNoPt.Outcome == "proof_invalid" && addNoPt.Req.Add is null, "1.48 K1 local form: a paid reply with no pt is proof_invalid, an add or not");
+            var junkSigner = JsonNode.Parse((good with { Signer = good.Signer + "A" }).ToJson().ToJsonString())!;
+            var junk = await KhRun(kh, false, junkSigner, Plain());
+            Check(junk.Outcome == "monthly" && junk.Req.Add is null, "1.48 K1 local form: an add whose signer is no canonical point is checked with the plain nonce, and kept never");
+
             foreach (var (what, bad) in new (string, JsonNode)[]
             {
                 ("an add naming another key", Keyholes.SignAdd(parent, khApp, Keyholes.PublicKey(stranger), "child", nowMs).ToJson()),
@@ -815,6 +861,36 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             var refusedRole = false;
             try { NewLocal(kh: new LocalKeyholes(khApp, "boss", dk)); } catch (ArgumentException) { refusedRole = true; }
             Check(refusedRole, "1.47 local form: a role that is not parent or child is refused when the keyholes are set");
+
+            // 1.48 (11.2): the library binds the key to each sign-in it makes. A request after a sign-in of another account carries the new account's key, and the leave ran once, with the old key still the signer.
+            {
+                var dk2 = new DeviceKeys(new MemoryDeviceKeyStore());
+                var pubA = await dk2.ForAccountAsync("google", "subject-A");
+                var leaves = 0;
+                string? leaverKey = null;
+                var kh2 = new LocalKeyholes(khApp, "child", dk2, () => { leaves++; leaverKey = dk2.Pub; return Task.CompletedTask; });
+                var same = await KhRun(kh2, false, null);
+                Check(same.Hello["k"]?.GetValue<string>() == pubA && leaves == 0, "1.48 (11.2) local form: the same account's request keeps its key and never leaves");
+                signSub = "subject-B";
+                var other = await KhRun(kh2, false, null, Plain("subject-B"));
+                signSub = "subject-A";
+                var pubB = dk2.Pub;
+                Check(other.Outcome == "monthly" && pubB != pubA && other.Hello["k"]?.GetValue<string>() == pubB && leaves == 1 && leaverKey == pubA, "1.48 (11.2) local form: a request after another account's sign-in carries the new account's key, and leave ran once with the old key");
+                Check(other.Hash == Keyholes.HelloHash(other.Hello["t"]!.GetValue<string>(), pubB, "child"), "1.48 K2 local form: h covers the new account's key");
+                // signInLocal binds as well.
+                signSub = "subject-C";
+                await NewLocal(kh: kh2).SignInLocalAsync("google", OpenBrowser);
+                var pubC = dk2.Pub;
+                Check(pubC != pubB && pubC != pubA && leaves == 2 && leaverKey == pubB, "1.48 (11.2) local form: signInLocal of another account leaves with the old key and makes the new account's key");
+                await NewLocal(kh: kh2).SignInLocalAsync("google", OpenBrowser);
+                signSub = "subject-A";
+                Check(dk2.Pub == pubC && leaves == 2, "1.48 (11.2) local form: signInLocal of the same account keeps the key and never leaves");
+                // No leave given: the old key is deleted with no server call, and the new account has a new key.
+                var dk3 = new DeviceKeys(new MemoryDeviceKeyStore());
+                var pub3 = await dk3.ForAccountAsync("google", "someone-else");
+                var bare = await KhRun(new LocalKeyholes(khApp, "child", dk3), false, null);
+                Check(bare.Outcome == "monthly" && dk3.Pub != pub3 && bare.Hello["k"]?.GetValue<string>() == dk3.Pub, "1.48 (11.2) local form: with no leave given another account's key is deleted and a new one made");
+            }
         }
 
         // A connection that does not open is dropped and the listener waits on; a length over 16 KiB likewise; then a good phone is taken.
@@ -942,7 +1018,26 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             Check(e.Code == "other_request" && other.SignedInProvider is null, "1.36 local form: a token whose nonce is not the one sent is refused (other_request)");
             nonceOverride = null;
             Check((await Fails(() => NewLocal().SignInLocalAsync("google", async u => { var q = u.Query; await plain.GetAsync(Uri.UnescapeDataString(q.Split("redirect_uri=")[1].Split('&')[0]) + "?error=access_denied&state=" + q.Split("state=")[1].Split('&')[0]); }))).Code == "signin_cancelled", "1.36 local form: the person's cancel is signin_cancelled (Google's error carries the state, 1.38)");
-            Check((await Fails(() => NewLocal().SignInLocalAsync("google", async u => { var q = u.Query; await plain.GetAsync(Uri.UnescapeDataString(q.Split("redirect_uri=")[1].Split('&')[0]) + "?code=x&state=wrong"); }))).Code == "signin_failed", "1.36 local form: a return with another state is signin_failed");
+            // 1.48: a return with another state, or none, is 404 and the wait goes on (here it ends with no return); the real return after it is taken.
+            var google404 = new List<int>();
+            var gl = NewLocal();
+            gl.ReturnTimeout = TimeSpan.FromSeconds(10);
+            string? google404Error = null;
+            try { await gl.SignInLocalAsync("google", async u =>
+            {
+                var q = QueryOf(u);
+                authNonce = q["nonce"];
+                var back = q["redirect_uri"];
+                google404.Add(await Code(() => plain.GetAsync(back + "?code=x&state=wrong")));
+                google404.Add(await Code(() => plain.GetAsync(back + "?code=x")));
+                google404.Add(await Code(() => plain.GetAsync(back + "?id_token=x")));
+                await Code(() => plain.GetAsync(back + "?code=authcode&state=" + Uri.EscapeDataString(q["state"])));
+            }); }
+            catch (LoginBillingException ge) { google404Error = ge.Code; }
+            Check(google404.SequenceEqual([404, 404, 404]) && google404Error is null && gl.SignedInProvider == "google", "1.36, 1.48 local form: a Google return with another state or none is 404 and the wait goes on; the real return is taken (" + string.Join(",", google404) + " " + google404Error + ")");
+            var glQuiet = NewLocal();
+            glQuiet.ReturnTimeout = TimeSpan.FromMilliseconds(500);
+            Check((await Fails(() => glQuiet.SignInLocalAsync("google", async u => await plain.GetAsync(QueryOf(u)["redirect_uri"] + "?code=x&state=wrong")))).Code == "return_not_received", "1.48 local form: a Google return with another state alone is no return (return_not_received)");
             var noApple = new DesktopLocal(config with { AppleServicesId = null, AppleReturnUrl = null }, new MemoryPassStore(), google) { Clock = () => now, Addresses = () => [IPAddress.Loopback] };
             Check((await Fails2<NotSupportedException>(() => noApple.SignInLocalAsync("apple"))).Message.Contains("not configured") && (await Fails2<NotSupportedException>(() => noApple.MakeRequestAsync("apple", OpenBrowser))).Message.Contains("not configured"),
                 "1.46 local form: Apple without a Services ID configured is NotSupportedException, for SignInLocal and MakeRequest");
@@ -1006,6 +1101,13 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             Check((await Signin(Returns(q => new() { ["id_token"] = Id(q, nonce: "another-nonce"), ["state"] = q["state"] }))).Code == "other_request", "1.46 local form: a token for another nonce is other_request");
             Check((await Signin(Returns(q => new() { ["id_token"] = Id(q, aud: "dev.example.app"), ["state"] = q["state"] }))).Code == "request_invalid", "1.46 local form: a token whose audience is not the Services ID is request_invalid");
             Check((await Signin(Returns(q => new() { ["id_token"] = Id(q, apple: false), ["state"] = q["state"] }))).Code == "request_invalid", "1.46 local form: a token that is not Apple's is request_invalid");
+            // 1.48: the device's own Apple token is for the Services ID alone (not another configured audience, Google's client included), and an empty subject is refused (also Google's and a phone's pt).
+            Check((await Signin(Returns(q => new() { ["id_token"] = Id(q, aud: desktopClient), ["state"] = q["state"] }))).Code == "request_invalid", "1.48 local form: an Apple web token whose audience is another configured client is request_invalid");
+            Check((await Signin(Returns(q => new() { ["id_token"] = Id(q, sub: ""), ["state"] = q["state"] }))).Code == "request_invalid", "1.48 local form: an Apple web token with an empty subject is request_invalid");
+            signSub = "";
+            var emptyGoogle = await Fails(() => NewLocal().SignInLocalAsync("google", OpenBrowser));
+            signSub = "subject-A";
+            Check(emptyGoogle.Code == "request_invalid", "1.48 local form: a Google token with an empty subject is request_invalid");
             var quiet = NewLocal();
             quiet.ReturnTimeout = TimeSpan.FromMilliseconds(400);
             Check((await Fails(() => quiet.SignInLocalAsync("apple", _ => Task.CompletedTask))).Code == "return_not_received", "1.46 local form: no return at all is return_not_received");
@@ -1042,8 +1144,16 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                 statuses.Add("too long " + await Raw(port, "POST " + path + " HTTP/1.1\r\nHost: x\r\n" + Type + "Content-Length: 16385\r\n\r\n"));
                 statuses.Add("put " + await Raw(port, "PUT " + path + " HTTP/1.1\r\nHost: x\r\n" + Type + "Content-Length: 0\r\n\r\n"));
                 statuses.Add("get with another state " + (int)(await plain.GetAsync("http://127.0.0.1:" + port + path + "?error=x&state=another.1")).StatusCode);
+                // 1.48: a return needs its own state on a GET too (a token with no state, a code with another, an error with none), and none of them ends the wait.
+                statuses.Add("get id_token no state " + await Code(() => plain.GetAsync("http://127.0.0.1:" + port + path + "?id_token=x")));
+                statuses.Add("get id_token another state " + await Code(() => plain.GetAsync("http://127.0.0.1:" + port + path + "?id_token=x&state=another.1")));
+                statuses.Add("get error no state " + await Code(() => plain.GetAsync("http://127.0.0.1:" + port + path + "?error=x")));
+                statuses.Add("get no query " + await Code(() => plain.GetAsync("http://127.0.0.1:" + port + path)));
+                statuses.Add("post no state " + await Code(() => PagePost(q, new() { ["id_token"] = Jwt(appleServices, q["nonce"], "iphone-sub", apple: true) })));
                 // A body that stops short is dropped within the 5 s, and the real return after it is taken.
-                using (var stalled = new TcpClient())
+                try
+                {
+                using var stalled = new TcpClient();
                 {
                     await stalled.ConnectAsync(IPAddress.Loopback, port);
                     await stalled.GetStream().WriteAsync(Encoding.ASCII.GetBytes("POST " + path + " HTTP/1.1\r\nHost: x\r\n" + Type + "Content-Length: 100\r\n\r\nid_token="));
@@ -1052,11 +1162,14 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                     statuses.Add("after a stalled body " + (int)page.StatusCode + (clock.Elapsed < TimeSpan.FromSeconds(8) ? " in time" : " late"));
                     shown = await page.Content.ReadAsStringAsync();
                 }
+                }
+                catch (SocketException) { statuses.Add("listener closed early"); } // only when a return before it was taken as the return
             }
             var local = NewLocal();
-            await local.SignInLocalAsync("apple", Browser3);
-            Check(statuses.SequenceEqual(["other state 404", "other path 404", "text/plain 400", "no length HTTP/1.1 400 Bad Request", "too long HTTP/1.1 400 Bad Request", "put HTTP/1.1 404 Not Found", "get with another state 404", "after a stalled body 200 in time"]) && local.SignedInProvider == "apple",
-                "1.46 local form: a POST of another state, to another path, of another type, with no or a too long length, another method, and a body that stops short are not the return; the real one is taken (" + string.Join("; ", statuses) + ")");
+            try { await local.SignInLocalAsync("apple", Browser3); } catch (LoginBillingException be) { statuses.Add("sign-in " + be.Code); }
+            shown ??= "";
+            Check(statuses.SequenceEqual(["other state 404", "other path 404", "text/plain 400", "no length HTTP/1.1 400 Bad Request", "too long HTTP/1.1 400 Bad Request", "put HTTP/1.1 404 Not Found", "get with another state 404", "get id_token no state 404", "get id_token another state 404", "get error no state 404", "get no query 404", "post no state 404", "after a stalled body 200 in time"]) && local.SignedInProvider == "apple",
+                "1.46, 1.48 local form: a POST of another state or none, to another path, of another type, with no or a too long length, another method, a GET with another state or none, and a body that stops short are not the return; the real one is taken (" + string.Join("; ", statuses) + ")");
             Check(shown!.Contains("The sign-in ended. Return to the app.") && !shown.Contains("Apple:"), "1.46 local form: the answer page of a good POST is the same page as before");
 
             // The error code is shown on the page, escaped, and kept nowhere.
@@ -1416,6 +1529,75 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
     Check(!Keyholes.Verify("AAAA", "x", "AAAA") && !Keyholes.Verify("not base64!", "x", "y"), "keyholes: a malformed key or signature is a refusal, not an exception");
     Check(Keyholes.Origin(new Uri("HTTPS://API.Example.com:443/x?y=1")) == "https://api.example.com" && Keyholes.Origin(new Uri("http://localhost:8080/a")) == "http://localhost:8080" && Keyholes.Origin(new Uri("https://api.example.com:8443/")) == "https://api.example.com:8443", "keyholes: the origin is lower case, without a default port");
     Check((await Fails(async () => Keyholes.AddText("a\nb", "k", "child", 1, "s"))).Code == "bad_request" && (await Fails(async () => Keyholes.AddText(appId, "k", "admin", 1, "s"))).Code == "bad_request", "keyholes: an app id with a line feed and an unknown role are refused");
+
+    // 1.48: the cases every verifier refuses (a high-s twin, a spare base64url bit in a signature, a key spelled with a spare bit whose text names that spelling), for requests and for adds.
+    var refused = kc["refused"]!.AsArray();
+    Check(refused.Count >= 6, "1.48 keyholes: the vector file has its refused cases (" + refused.Count + ")");
+    foreach (var c in refused)
+    {
+        var name = c!["name"]!.GetValue<string>();
+        var key = c["key"]!.GetValue<string>();
+        var text = c["text"]!.GetValue<string>();
+        var sig = c["s"]!.GetValue<string>();
+        Check(!Keyholes.Verify(key, text, sig), "1.48 keyholes: Verify refuses " + name);
+        if (c["kind"]!.GetValue<string>() == "add")
+        {
+            var f = text.Split('\n');
+            Check(!Keyholes.VerifyAdd(appId, new Add(f[3], f[4], long.Parse(f[5]), f[6], sig)), "1.48 keyholes: VerifyAdd refuses " + name);
+        }
+    }
+    // The twin of a good signature, made by hand, and a padded spelling.
+    foreach (var c in kc["requests"]!.AsArray().Concat(kc["adds"]!.AsArray()))
+    {
+        var sig = Base64Url.DecodeFromChars(c!["s"]!.GetValue<string>());
+        var key = c["k"]?.GetValue<string>() ?? c["signer"]!.GetValue<string>();
+        var text = c["text"]!.GetValue<string>();
+        var n = System.Numerics.BigInteger.Parse("0FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551", System.Globalization.NumberStyles.AllowHexSpecifier);
+        var s = new System.Numerics.BigInteger(sig.AsSpan(32), isUnsigned: true, isBigEndian: true);
+        var twin = (n - s).ToByteArray(isUnsigned: true, isBigEndian: true);
+        var high = sig.ToArray();
+        Array.Clear(high, 32, 32);
+        twin.CopyTo(high, 64 - twin.Length);
+        using var lenient = ECDsa.Create(new ECParameters { Curve = ECCurve.NamedCurves.nistP256, Q = new ECPoint { X = Base64Url.DecodeFromChars(key)[1..33], Y = Base64Url.DecodeFromChars(key)[33..] } });
+        Check(lenient.VerifyData(Encoding.UTF8.GetBytes(text), high, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation), "1.48 keyholes: the other side's twin of a vector signature is valid for a lenient verifier (the refusal is ours)");
+        Check(!Keyholes.Verify(key, text, Base64Url.EncodeToString(high)) && !Keyholes.Verify(key, text, c["s"]!.GetValue<string>() + "=") && !Keyholes.Verify(key + "=", text, c["s"]!.GetValue<string>()), "1.48 keyholes: a high-s twin and a padded spelling are refused, the vector's own is not");
+    }
+    // K2 and K1 vectors.
+    foreach (var c in kc["helloHash"]!.AsArray())
+        Check(Keyholes.HelloHash(c!["t"]!.GetValue<string>(), c["k"]?.GetValue<string>(), c["r"]?.GetValue<string>()) == c["h"]!.GetValue<string>(), "1.48 K2 keyholes: the QR hash is the vector's (" + c["name"] + ")");
+    foreach (var c in kc["addNonce"]!.AsArray())
+        Check(Keyholes.AddNonce(c!["id"]!.GetValue<string>(), c["signer"]!.GetValue<string>()) == c["nonce"]!.GetValue<string>() && LocalProofs.Nonce("lbp2", c["id"]!.GetValue<string>()) == c["plain"]!.GetValue<string>(), "1.48 K1 keyholes: the add's nonce and the plain nonce are the vector's (" + c["name"] + ")");
+    Check((await Fails(async () => Keyholes.AddNonce("id", "AAAA"))).Code == "bad_request" && !Keyholes.IsPoint("AAAA") && Keyholes.IsPoint(kc["keys"]!["parent"]!["pub"]!.GetValue<string>()) && !Keyholes.IsPoint(kc["keys"]!["parent"]!["pub"]!.GetValue<string>() + "="), "1.48 K1 keyholes: the add's nonce needs a canonical 65-byte point");
+
+    // 1.48 low s when signing: every signature is r || s with s at most n/2, from the file's ECDsa and through the device's key; 300 signatures meet a high s about 150 times before the repair.
+    {
+        var half = System.Numerics.BigInteger.Parse("07FFFFFFF800000007FFFFFFFFFFFFFFFDE737D56D38BCF4279DCE5617E3192A8", System.Globalization.NumberStyles.AllowHexSpecifier);
+        using var k = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var pub = Keyholes.PublicKey(k);
+        var bad = 0;
+        for (var i = 0; i < 300; i++)
+        {
+            var sig = Keyholes.Sign(k, "text " + i);
+            var s = new System.Numerics.BigInteger(Base64Url.DecodeFromChars(sig).AsSpan(32), isUnsigned: true, isBigEndian: true);
+            if (s > half || sig.Length != 86 || !Keyholes.Verify(pub, "text " + i, sig)) bad++;
+        }
+        Check(bad == 0, "1.48 keyholes: 300 signatures all have s at most n/2, are 86 characters and verify (" + bad + " did not)");
+        var dks = new DeviceKeys(new MemoryDeviceKeyStore());
+        var dpub = await dks.ForAccountAsync("google", "sub-low");
+        var viaKeys = Enumerable.Range(0, 100).Select(i => dks.With((key, p) => Keyholes.Sign(key, "t" + i))!).ToList();
+        Check(viaKeys.All(sg => new System.Numerics.BigInteger(Base64Url.DecodeFromChars(sg).AsSpan(32), isUnsigned: true, isBigEndian: true) <= half) && Keyholes.Verify(dpub, "t0", viaKeys[0]), "1.48 keyholes: the device's key signs with low s too (header and add go through the same Sign)");
+        Check(Enumerable.Range(0, 100).Select(i => Keyholes.SignAdd(dks, appId, dpub, "child", 1795000000000 + i)).All(a => Keyholes.VerifyAdd(appId, a)), "1.48 keyholes: SignAdd's signatures are low-s and verify");
+    }
+
+    // Rule 7: the app id counts UTF-16 code units, 1 to 128 (an emoji is two).
+    {
+        var ok = string.Concat(Enumerable.Repeat("\U0001F600", 64));
+        var tooLong = ok + "\U0001F600";
+        Check(ok.Length == 128 && Keyholes.AddText(ok, "k", "child", 1, "s").Contains(ok) && (await Fails(async () => Keyholes.AddText(tooLong, "k", "child", 1, "s"))).Code == "bad_request" && (await Fails(async () => Keyholes.AddText("", "k", "child", 1, "s"))).Code == "bad_request", "1.48 keyholes: an app id is 1 to 128 UTF-16 code units");
+        var baseUri = new Uri("https://api.example.com/auth/v1");
+        _ = new KeyholeClient(baseUri, ok, new DeviceKeys(new MemoryDeviceKeyStore()));
+        Check((await Fails(async () => _ = new KeyholeClient(baseUri, tooLong, new DeviceKeys(new MemoryDeviceKeyStore())))).Code == "bad_request", "1.48 keyholes: the client counts the app id in UTF-16 code units too");
+    }
 }
 
 // 1.47 the device's key: one per account, the same account the same key, another account leaves first with the old key.
