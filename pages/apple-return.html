@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex">
+<title>Sign in with Apple</title></head>
+<body><script>
+// login-billing local form (contract 1.46). Apple returns here with the identity token in the fragment, which never reaches this page's host.
+// The page shows nothing and keeps nothing: it hands id_token, state and error only to the app on this device (127.0.0.1, the port and path in state).
+(function () {
+  var h = new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null, "", location.pathname); // the token leaves the address bar and the history
+  var m = /^([A-Za-z0-9_-]{16,64})\.(\d{4,5})$/.exec(h.get("state") || "");
+  var port = m ? Number(m[2]) : 0;
+  if (port < 1024 || port > 65535) return; // opened directly: nothing to hand on, the page stays blank
+  var f = document.createElement("form");
+  f.method = "POST";
+  f.action = "http://127.0.0.1:" + port + "/" + m[1];
+  ["id_token", "state", "error"].forEach(function (k) {
+    if (!h.has(k)) return;
+    var i = document.createElement("input");
+    i.type = "hidden"; i.name = k; i.value = h.get(k);
+    f.appendChild(i);
+  });
+  document.body.appendChild(f);
+  f.submit();
+})();
+</script></body></html>

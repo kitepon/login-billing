@@ -216,7 +216,6 @@ public actor LocalForm {
     }
 
     /// Checks a reply against its open request, once. nil: the phone holds no purchase.
-    /// shortcut: a request without a hello token (a device that is not Apple's) is not made by this part, so a reply's `at` is not read here; upgrade only if this part ever makes one.
     public func accept(_ reply: LocalReply) async throws -> LocalPaid? {
         guard let open = book.take(reply.id) else { throw LoginBillingError(code: "request_gone") }
         if reply.s == "none" { return nil }
@@ -286,8 +285,10 @@ public actor LocalForm {
         waiting.cancel()
         guard let hello = try? JSONDecoder().decode(LocalHello.self, from: plain), hello.v == 1 else { throw LoginBillingError(code: "sealed_invalid") }
 
-        var provider: String?
-        if let t = hello.t {
+        // 1.46: every wanting device signs in by itself, so a hello without its token (or a QR without its hash) is no request of this form.
+        guard let t = hello.t, q.hash != nil else { throw LoginBillingError(code: "request_invalid") }
+        let provider: String
+        do {
             guard Binding.b64u(Data(SHA256.hash(data: Data(t.utf8)))) == q.hash else { throw LoginBillingError(code: "request_invalid") }
             guard let p = Self.provider(of: t) else { throw LoginBillingError(code: "request_invalid") }
             let sub = try await verify(t, provider: p, nonce: localNonce(prefix: "lbl2", id: q.id)).sub
@@ -295,7 +296,7 @@ public actor LocalForm {
             guard let own = signedIn else { throw LoginBillingError(code: "signin_required") }
             guard own.provider == p, own.subject == sub else { throw LoginBillingError(code: "other_account") }
             provider = p
-        } else if q.hash != nil { throw LoginBillingError(code: "request_invalid") }
+        }
 
         guard await confirm() else { return .declined }
 
@@ -304,9 +305,8 @@ public actor LocalForm {
         var reply = LocalReply(id: q.id, s: "none")
         if let own {
             reply.s = "apple"; reply.jws = own.jws
-            // The token follows the hello: the same provider's fresh token with t, an Apple token without.
-            let nonce = localNonce(prefix: "lbp2", id: q.id)
-            if let provider { reply.pt = try await seams.identity(provider, nonce) } else { reply.at = try await seams.identity("apple", nonce) }
+            // The phone's own fresh token of the hello's provider; the wanting device checks its subject is its own (1.46).
+            reply.pt = try await seams.identity(provider, localNonce(prefix: "lbp2", id: q.id))
         }
         try await channel.send(LocalSeal.seal(JSONEncoder().encode(reply), key: q.key, id: q.id, direction: "reply"))
 
