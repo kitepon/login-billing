@@ -125,10 +125,10 @@ class AndroidLocal(
      * The wanting-device role: show [LocalRequest.qr], then [LocalRequest.awaitPaid]. "google" (or "apple", 1.46) signs in itself (a fresh token made for this request, also with
      * nothing kept: never signin_required) and a subject other than the kept one replaces it when the reply is accepted (1.38).
      */
-    suspend fun makeRequest(activity: Activity, provider: String): LocalRequest {
+    suspend fun makeRequest(activity: Activity, provider: String, handOver: Boolean = false): LocalRequest {
         this.activity = WeakReference(activity)
         permission.ensure(activity)
-        return form.makeRequest(provider)
+        return form.makeRequest(provider, handOver)
     }
 
     fun paidUntil(): LocalPaid? = form.paidUntil()

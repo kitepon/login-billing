@@ -1,4 +1,4 @@
-# State diagram (library 0.21.3, contract 1.48)
+# State diagram (library 0.22.0, contract 1.49)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -143,5 +143,6 @@ Not repaired (1.44: the operator form is retired after Approval Box's move, 1.42
 
 ## 9. Keyholes (contract 1.47 section 11)
 - Device key: NONE -> MADE (first sign-in to an account; 1.48: the local form's own sign-ins switch it) -> KEYHOLE (start, or add accepted) -> REMOVED (others, leave) -> KEYHOLE again by a new add, or DELETED (leave at another account's sign-in, account deletion). Signing out keeps the key unused.
-- Entry: STARTED -> keyholes added, removed, another entry joined into it -> EMPTIED when the last keyhole goes.
-- Signed request guards: key_invalid, time_off (exit: one retry with the server's now), key_replayed (exit: a new nonce), not_signed_in (exit: start, or a parent's QR). accept guards: add_not_yours, add_invalid, signer_not_parent, time_off, add_used (exit for each: a new QR read by a parent). others by a child: not_parent (exit: a parent). Every guard protects against a stranger or a replay moving or adding a keyhole; each leaves by a new signed call. 1.48: high-s or non-canonical signatures and keys are key_invalid / add_invalid (exit: the part signs again, always low s); the wanting device's add without the phone's same-account pt is no add (exit: a new QR read by the person's own phone).
+- Entry: STARTED (only on the person's choice of "start here", never on sign-in; 1.49) -> keyholes added, removed, another entry joined into it (its devices as children), the parent role handed over -> EMPTIED when the last keyhole goes. Always one parent (an entry kept from 0.21.x may hold more until a hand-over).
+- Device role (1.49): CHILD <-> PARENT only by a hand-over add (the new device PARENT, the signer CHILD); a parent added to another entry as a child becomes CHILD with its devices.
+- Signed request guards: key_invalid, time_off (exit: one retry with the server's now), key_replayed (exit: a new nonce), not_signed_in (exit: start, or a parent's QR). accept guards: add_not_yours, add_invalid (1.49: also a self-add), signer_not_parent (1.49: also a child's add; exit: the guidance shown again, the QR read by the parent), time_off, add_used (exit for each: a new QR read by the parent). others by a child: not_parent (exit: a parent). Every guard protects against a stranger or a replay moving or adding a keyhole; each leaves by a new signed call. 1.48: high-s or non-canonical signatures and keys are key_invalid / add_invalid (exit: the part signs again, always low s); the wanting device's add without the phone's same-account pt is no add (exit: a new QR read by the person's own phone).

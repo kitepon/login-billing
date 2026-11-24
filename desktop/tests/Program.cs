@@ -776,16 +776,16 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             using var parent = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             using var stranger = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var nowMs = now.ToUnixTimeMilliseconds();
-            var kh = new LocalKeyholes(khApp, "child", dk);
+            var kh = new LocalKeyholes(khApp, dk);
             string? SignerOf(JsonNode? n) { try { return n?["signer"]?.GetValue<string>(); } catch (Exception) { return null; } }
             // The pt of an honest phone: the add's nonce when the reply carries an add with a signer, else the plain one.
             Func<string, string> Honest(JsonNode? addNode, string sub = "subject-A") => id => Jwt(androidClient, SignerOf(addNode) is { } sg && Keyholes.IsPoint(sg) ? Keyholes.AddNonce(id, sg) : LocalProofs.Nonce("lbp2", id), sub);
             Func<string, string> Plain(string sub = "subject-A") => id => Jwt(androidClient, LocalProofs.Nonce("lbp2", id), sub);
             // pt: how the phone makes its token (null: it sends none, only for a "none" reply).
-            async Task<(LocalRequest Req, JsonNode Hello, string Outcome, string? Hash)> KhRun(LocalKeyholes? setup, bool none, JsonNode? addNode, Func<string, string>? pt = null, bool noPt = false)
+            async Task<(LocalRequest Req, JsonNode Hello, string Outcome, string? Hash)> KhRun(LocalKeyholes? setup, bool none, JsonNode? addNode, Func<string, string>? pt = null, bool noPt = false, bool handOver = false)
             {
                 var local = NewLocal(kh: setup);
-                var req = await local.MakeRequestAsync("google", OpenBrowser);
+                var req = await local.MakeRequestAsync("google", OpenBrowser, handOver: handOver);
                 var (id, _, _, hash) = QrOf(req.Qr);
                 var waiting = Wait(req);
                 var token = noPt ? null : (pt ?? Honest(addNode))(id);
@@ -800,9 +800,9 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             Check(!plainRun.Hello.AsObject().ContainsKey("k") && !plainRun.Hello.AsObject().ContainsKey("r") && plainRun.Req.Add is null && plainRun.Outcome == "monthly", "1.47 local form: a request without keyholes sends no k and no r");
             Check(plainRun.Hash == Keyholes.HelloHash(plainRun.Hello["t"]!.GetValue<string>(), null, null) && plainRun.Hash == B64(SHA256.HashData(Encoding.UTF8.GetBytes(plainRun.Hello["t"]!.GetValue<string>()))), "1.48 K2 local form: with no k the QR's h covers the token alone");
             var fresh = new DeviceKeys(new MemoryDeviceKeyStore());
-            var noKey = await KhRun(new LocalKeyholes(khApp, "child", fresh), false, good.ToJson());
+            var noKey = await KhRun(new LocalKeyholes(khApp, fresh), false, good.ToJson());
             Check(noKey.Hello["k"]?.GetValue<string>() == fresh.Pub && noKey.Hello["r"]?.GetValue<string>() == "child" && noKey.Req.Add is null && noKey.Outcome == "monthly", "1.48 (11.2) local form: keyholes with no key yet: the request makes the key of its sign-in's account and sends it (an add for another key is ignored)");
-            var broken = await KhRun(new LocalKeyholes(khApp, "child", new DeviceKeys(new BrokenKeyStore())), false, null);
+            var broken = await KhRun(new LocalKeyholes(khApp, new DeviceKeys(new BrokenKeyStore())), false, null);
             Check(!broken.Hello.AsObject().ContainsKey("k") && broken.Req.Add is null && broken.Outcome == "monthly", "1.48 (11.2) local form: a key store that fails at the switch leaves the request without k; the sign-in and the paid check go on");
             var withKh = await KhRun(kh, false, good.ToJson());
             var helloT = withKh.Hello["t"]!.GetValue<string>();
@@ -862,9 +862,13 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                     Check(r.Outcome == (none ? "not_paid" : "monthly") && r.Req.Add is null, "1.47 local form: " + what + " is ignored (" + (none ? "none" : "paid") + " result unchanged, Add null)");
                 }
             Check(new LocalReply("i", "apple", Add: good).ToString() == "LocalReply(apple)" && LocalReply.Parse(ReplyJson("i", "none", add: good.ToJson())).Add == good && LocalReply.Parse(ReplyJson("i", "none", add: JsonValue.Create("x"))).Add is null, "1.47 local form: the reply parses its add (a bad one as none) and never prints it");
-            var refusedRole = false;
-            try { NewLocal(kh: new LocalKeyholes(khApp, "boss", dk)); } catch (ArgumentException) { refusedRole = true; }
-            Check(refusedRole, "1.47 local form: a role that is not parent or child is refused when the keyholes are set");
+            // 1.49: the hello asks for child; parent only with handOver (the person's choice), and h covers it
+            var handed = await KhRun(kh, false, null, handOver: true);
+            Check(handed.Hello["r"]?.GetValue<string>() == "parent" && handed.Hash == Keyholes.HelloHash(handed.Hello["t"]!.GetValue<string>(), myPub, "parent"), "1.49 local form: a hand-over request's hello asks for parent (h covers it)");
+            var gdir = AppContext.BaseDirectory;
+            while (!File.Exists(Path.Combine(gdir, "vectors", "guidance.json"))) gdir = Path.GetDirectoryName(gdir) ?? throw new FileNotFoundException("vectors/guidance.json");
+            var gv = JsonNode.Parse(File.ReadAllText(Path.Combine(gdir, "vectors", "guidance.json")))!;
+            Check(LocalGuidance.QrJa == gv["qr"]!["ja"]!.GetValue<string>() && LocalGuidance.QrEn == gv["qr"]!["en"]!.GetValue<string>() && LocalGuidance.StartJa == gv["start"]!["ja"]!.GetValue<string>() && LocalGuidance.StartEn == gv["start"]!["en"]!.GetValue<string>(), "1.49 the guidance texts are vectors/guidance.json word for word");
 
             // 1.48 (11.2): the library binds the key to each sign-in it makes. A request after a sign-in of another account carries the new account's key, and the leave ran once, with the old key still the signer.
             {
@@ -872,7 +876,7 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                 var pubA = await dk2.ForAccountAsync("google", "subject-A");
                 var leaves = 0;
                 string? leaverKey = null;
-                var kh2 = new LocalKeyholes(khApp, "child", dk2, () => { leaves++; leaverKey = dk2.Pub; return Task.CompletedTask; });
+                var kh2 = new LocalKeyholes(khApp, dk2, () => { leaves++; leaverKey = dk2.Pub; return Task.CompletedTask; });
                 var same = await KhRun(kh2, false, null);
                 Check(same.Hello["k"]?.GetValue<string>() == pubA && leaves == 0, "1.48 (11.2) local form: the same account's request keeps its key and never leaves");
                 signSub = "subject-B";
@@ -892,7 +896,7 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                 // No leave given: the old key is deleted with no server call, and the new account has a new key.
                 var dk3 = new DeviceKeys(new MemoryDeviceKeyStore());
                 var pub3 = await dk3.ForAccountAsync("google", "someone-else");
-                var bare = await KhRun(new LocalKeyholes(khApp, "child", dk3), false, null);
+                var bare = await KhRun(new LocalKeyholes(khApp, dk3), false, null);
                 Check(bare.Outcome == "monthly" && dk3.Pub != pub3 && bare.Hello["k"]?.GetValue<string>() == dk3.Pub, "1.48 (11.2) local form: with no leave given another account's key is deleted and a new one made");
             }
         }

@@ -1,4 +1,4 @@
-# Keyholes: the parts' shared wire (contract 1.47, section 11; 1.48, section 11.9)
+# Keyholes: the parts' shared wire (contract 1.47, section 11; 1.48, section 11.9; 1.49, section 11.12)
 
 A product that has a server knows a device by the device's own key. The server keeps only keyholes { public key, role } in entries. It never checks a sign-in or a payment. Every part follows this page and checks every case of `vectors/keyholes/cases.json` (made by `vectors/keyholes/make.mjs`).
 
@@ -29,7 +29,18 @@ A product that has a server knows a device by the device's own key. The server k
 
 - **Tests:** a memory store.
 - **Never logged:** the key, a signature, a nonce.
-- **Role:** is what the device's own app states. **parent** is a device signed in with its own store's provider (Apple on iPhone, iPad, Mac; Google on Android). **child** is any other.
+- **Role (1.49, section 11.12):** an entry has exactly one **parent**: the device that started it, or the device the parent handed the role to. Every other device is a **child**, an iPhone, iPad, Mac or Android device of the same account included. Such a child still reads its own store for payment. The server keeps the role; the library sets what a device asks for (below), never the product.
+- **Start (1.49):** only on the person's own choice of "start here" (the start text below), on the first device. The library never starts an entry on sign-in. A device that is not the first signs in and shows its QR for the parent.
+
+## The guidance after sign-in (1.49, section 11.12)
+The guidance is the library's. After sign-in, a device that is in no entry shows its QR with this text, and beside it the one choice "start here" for the first device. A product shows both on its QR screen, the local form's QR of section 10 included; a product with more languages translates the same meaning. Every part gives them as constants (`vectors/guidance.json`; JS `LOCAL_GUIDANCE`, Kotlin, Swift and C# `LocalGuidance`):
+
+| | Japanese (word for word) | English |
+|---|---|---|
+| QR | 親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。 | Scan this QR code with the camera of your parent device (we recommend the smartphone you use for purchases). |
+| start | この端末を親にする（はじめて使う） | Make this device the parent (first use) |
+
+When `keys/accept` answers `signer_not_parent` (the QR was read by a device that is not the entry's parent), the product shows the QR guidance again.
 
 ## Signed request (replaces the pass)
 **Header:**
@@ -83,15 +94,15 @@ add
 **Sent as** `{ "key", "role", "issued", "signer", "s" }`, where s is the signer's signature of that text.
 
 **Section 10 additions:**
-- **Hello:** may carry `"k"` (the wanting device's pub) and `"r"` (its role), always both or neither. A part with keyholes configured always sends them (the key of the request's own account, see "Signing in").
+- **Hello:** may carry `"k"` (the wanting device's pub) and `"r"` (the role it asks for), always both or neither. A part with keyholes configured always sends them (the key of the request's own account, see "Signing in"). 1.49: `r` is `child`, and `parent` only when the product makes the request with handOver on the person's own choice to hand the parent role to this device.
 - **QR hash (1.48 K2):** the QR's `h` covers what the hello carries: `b64u(SHA-256(UTF-8 t))` for a hello with no `k`, and `b64u(SHA-256(UTF-8 (t + "|" + k + "|" + r)))` for a hello with `k` and `r`. Every phone checks `h` over the hello it got, whether it will sign or not; a mismatch, or a hello with only one of `k` and `r`, is `request_invalid` before the confirm. The QR is read from the wanting device's screen, so someone between the devices cannot have the phone sign another key or role.
 - **Reply:**
-  - A phone whose own keyholes are configured and whose role is parent adds `"add"` to its reply after the confirm. It does so whenever the hello carried `k`, a `none` reply included.
+  - A phone whose own keyholes are configured adds `"add"` to its reply after the confirm. It does so whenever the hello carried `k`, a `none` reply included. 1.49: the phone does not know whether it is the entry's parent; any phone signed in to the same account signs, and the server takes the add only from the entry's parent (a child's add: `signer_not_parent`).
   - The signer key is the kept key only when its account is the phone's own kept sign-in (1.48); any other key, or none, signs nothing. The library never makes a key while answering.
   - After the confirm the phone checks its sign-in again (1.48): signed out meanwhile is `signin_required`, another account `other_account`; only then it reads its key and signs.
   - **The add's token (1.48 K1):** a reply that carries an `add` always carries `pt`, a fresh token of the hello's provider made on the phone, with nonce `nonce("lbp2", id + "|" + b64u(SHA-256(the signer's 65 bytes)))`, a `none` reply included (an iPhone shows its Sign in with Apple sheet then too). A reply with no `add` keeps `nonce("lbp2", id)`.
   - A phone without keyholes sends no `add`.
-  - A phone that would sign checks the hello first: `k` must be a 65-byte point on P-256 and `r` parent or child, else `request_invalid` before the confirm. A phone that would not sign (no keyholes, a child, no key of its own account) ignores `k` and `r` beyond the hash.
+  - A phone that would sign checks the hello first: `k` must be a 65-byte point on P-256 and `r` parent or child, else `request_invalid` before the confirm. A phone that would not sign (no keyholes, no key of its own account) ignores `k` and `r` beyond the hash.
   - The parent keeps nothing.
 - **Wanting device:** keeps the reply's `add` only when (1.48 K1) the reply's `pt` verifies as a token of the request's own provider with the add nonce of that add's `signer`, and its subject is this device's own; and the add verifies, names the key and role its hello carried and is for its app id. Any other add is ignored and never changes the paid result:
   - A paid reply: its `pt` is checked with the add nonce when the reply's add has a `signer` that is a canonical 65-byte point, else with `nonce("lbp2", id)`. Everything else as section 10.
@@ -102,7 +113,7 @@ add
 
 | Route | Body | Rule | Answer |
 |---|---|---|---|
-| `keys/start` | `{ "role": "parent" }` | key in no entry; role must be parent | 200 `{ entry, role }`; key already in an entry: 409 `already_in_entry`; role child: 403 `not_parent` |
+| `keys/start` | `{ "role": "parent" }` | key in no entry; role must be parent; called only on the person's choice of "start here" (1.49), never on sign-in | 200 `{ entry, role }`; key already in an entry: 409 `already_in_entry`; role child: 403 `not_parent` |
 | `keys/accept` | `{ "add": {…} }` | see below | 200 `{ entry, role }` |
 | `keys/others` | `{}` | caller is a parent | 200 `{ removed: n }`; child: 403 `not_parent` |
 | `keys/leave` | `{}` | caller in an entry | 200 `{}` |
@@ -110,15 +121,17 @@ add
 **accept, in this order:**
 1. `add.key` equals the request's k. Otherwise 403 `add_not_yours`: a stranger cannot move a keyhole.
 2. The add's text verifies under `add.signer` (canonical key and signature, low s). Otherwise 403 `add_invalid`.
-3. The signer is a parent in an entry now. Otherwise 403 `signer_not_parent`.
+3. The signer is the parent of an entry now. Otherwise 403 `signer_not_parent`. (1.49: `add.key` equal to `add.signer`, a parent adding itself, is 403 `add_invalid`, whatever the role; checked with step 1.)
 4. |issued − now| ≤ 600000. Otherwise 401 `time_off` with now.
 5. The add was not taken before: the record is `a:` + b64u(SHA-256(UTF-8 of the add's signed text)), kept until issued + 600000 (1.48 K3: the signed content, not the signature bytes). Otherwise 409 `add_used`.
 
-**Then the key goes into the signer's entry:**
-- Already there: nothing changes, and the role is updated to add.role.
+**Then the key goes into the signer's entry (1.49: one parent per entry):**
+- `add.role` parent is a **hand-over**: the key becomes the entry's parent and the signer becomes a child, in the same write. A role change inside an entry has no event; a product reads the role from `verify`.
+- Already there as a child, added as a child: nothing changes.
 - In no entry: added (event `added`).
 - A child elsewhere: it moves alone (`removed` from the old entry, then `added`; `emptied` if the old one is left with nothing).
-- A parent elsewhere: its whole entry joins (`joined { from, into }`, then the old entry is gone).
+- The parent of another entry: its whole entry joins, and every device of it is a child of the signer's entry, the key itself too unless the add hands it the parent role (`joined { from, into }`, then the old entry is gone; no `emptied`). This is how entries started apart become one.
+- An entry kept from 0.21.x may hold more than one parent; a hand-over leaves it with one.
 
 **others:** removes every other keyhole of the caller's entry (`removed` for each).
 

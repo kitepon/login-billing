@@ -27,10 +27,20 @@ public sealed record LocalConfig(IReadOnlyList<string> Audiences, string GoogleC
 }
 
 /// <summary>
-/// 1.47 (docs/keyholes.md section 10): what makes a request carry this device's keyhole. <paramref name="AppId"/>: the product's app id (the add's signed text); <paramref name="Role"/>: this device's role, "parent" or "child"; <paramref name="Keys"/>: the device's key.
+/// 1.47 (docs/keyholes.md section 10): what makes a request carry this device's keyhole. <paramref name="AppId"/>: the product's app id (the add's signed text); <paramref name="Keys"/>: the device's key.
+/// 1.49: no role here: the hello asks for child, or parent with MakeRequestAsync(handOver: true); the server knows an entry's one parent.
 /// 1.48 (11.2): <paramref name="Leave"/> is the product's <see cref="KeyholeClient.LeaveAsync"/>; each sign-in this part makes runs <see cref="DeviceKeys.ForAccountAsync"/> with it, so another account leaves with the old key first (none given: the old key is deleted with no server call).
 /// </summary>
-public sealed record LocalKeyholes(string AppId, string Role, DeviceKeys Keys, Func<Task>? Leave = null);
+public sealed record LocalKeyholes(string AppId, DeviceKeys Keys, Func<Task>? Leave = null);
+
+/// <summary>1.49 (11.12): the guidance after sign-in, word for word (vectors/guidance.json). Show <see cref="QrJa"/> / <see cref="QrEn"/> beside the QR and <see cref="StartJa"/> / <see cref="StartEn"/> as the first device's one choice.</summary>
+public static class LocalGuidance
+{
+    public const string QrJa = "親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。";
+    public const string QrEn = "Scan this QR code with the camera of your parent device (we recommend the smartphone you use for purchases).";
+    public const string StartJa = "この端末を親にする（はじめて使う）";
+    public const string StartEn = "Make this device the parent (first use)";
+}
 
 /// <summary>What a reply proved: the product, when it ends (null: no end, a one-time purchase) and the store ("apple" or "google").</summary>
 public sealed record LocalPaid(string ProductId, DateTimeOffset? Until, string Store);
@@ -112,11 +122,11 @@ public sealed class DesktopLocal
 
     private LocalKeyholes? keyholeSetup;
 
-    /// <summary>1.47: with it each request's hello carries k and r (1.48: the key of that sign-in's account, made when there is none, see <see cref="LocalKeyholes"/>), and a parent phone's add in the reply is exposed as <see cref="LocalRequest.Add"/> (1.48 K1: behind the phone's pt made with the add's nonce). Role other than parent or child: ArgumentException.</summary>
+    /// <summary>1.47: with it each request's hello carries k and r (1.48: the key of that sign-in's account, made when there is none, see <see cref="LocalKeyholes"/>), and a parent phone's add in the reply is exposed as <see cref="LocalRequest.Add"/> (1.48 K1: behind the phone's pt made with the add's nonce).</summary>
     public LocalKeyholes? KeyholeSetup
     {
         get => keyholeSetup;
-        init => keyholeSetup = value is null || value.Role is "parent" or "child" ? value : throw new ArgumentException("role", nameof(value));
+        init => keyholeSetup = value;
     }
     internal Func<IReadOnlyList<IPAddress>> Addresses { get; set; } = LocalWire.PrivateAddresses;
     internal TimeSpan Lifetime { get; set; } = TimeSpan.FromMinutes(10);
@@ -184,7 +194,8 @@ public sealed class DesktopLocal
     /// when that provider or subject is not the kept one, accepting the reply replaces the kept sign-in (1.38). "apple" without <see cref="LocalConfig.AppleServicesId"/>: NotSupportedException.
     /// Listens on this device's private addresses. No private address: unreachable_same_wifi at once ("put both on the same Wi-Fi, marked as a private network").
     /// </summary>
-    public async Task<LocalRequest> MakeRequestAsync(string provider, Func<Uri, Task>? openBrowser = null, CancellationToken ct = default)
+    /// <param name="handOver">1.49: true asks the parent to hand its role to this device (the person's own choice); false (the default) asks to be a child.</param>
+    public async Task<LocalRequest> MakeRequestAsync(string provider, Func<Uri, Task>? openBrowser = null, CancellationToken ct = default, bool handOver = false)
     {
         if (provider is not ("google" or "apple")) throw new ArgumentException("provider", nameof(provider));
         if (provider == "apple") NeedApple();
@@ -196,7 +207,7 @@ public sealed class DesktopLocal
         var (token, claims) = provider == "google" ? await GoogleTokenAsync(LocalProofs.Nonce("lbl2", id), openBrowser, ct).ConfigureAwait(false) : await AppleTokenAsync(LocalProofs.Nonce("lbl2", id), openBrowser, ct).ConfigureAwait(false);
         // 1.48 (11.2): after the token verified, the key of this sign-in's account (another account leaves first); its pub is the hello's k. 1.48 K2: h covers k and r too.
         var pub = await SwitchKeyAsync(provider, claims.Sub, ct).ConfigureAwait(false);
-        var role = pub is null ? null : keyholeSetup!.Role;
+        var role = pub is null ? null : handOver ? "parent" : "child";
         var request = new LocalRequest(id, RandomNumberGenerator.GetBytes(16), provider, token, Keyholes.HelloHash(token, pub, role), claims.Sub,
             addresses, Clock() + Lifetime, Lifetime, OpenTimeout, async (r, c) => { await KeysAsync(provider, c).ConfigureAwait(false); return Accept(r); }, Release, AcceptConnection,
             pub, role);

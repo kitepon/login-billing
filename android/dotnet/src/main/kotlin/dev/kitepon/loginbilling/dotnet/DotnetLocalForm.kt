@@ -47,12 +47,12 @@ import java.util.concurrent.ConcurrentHashMap
  * (1.48: another account's key leaves through the [DotnetKeyholes] of that name, else is deleted with no server call), so the key need not be made first; a request's [addOf] then holds the parent's add.
  * shortcut: no cancellation of a started call from .NET (closeRequest ends a request); add a cancel handle if a product needs one.
  */
-class DotnetLocalForm(context: Context, serverClientId: String, configJson: String, storageName: String?, log: LocalLog?, keyholesAppId: String?, keyholesRole: String?) {
+class DotnetLocalForm(context: Context, serverClientId: String, configJson: String, storageName: String?, log: LocalLog?, keyholesAppId: String?) {
     private val local = run {
         // 1.48: the one store of this storage name (shared with DotnetKeyholes) and, when a DotnetKeyholes of that name exists, its client's leave.
         val keyName = storageName ?: DEFAULT_STORAGE
-        val keyholes = if (keyholesAppId != null && keyholesRole != null) {
-            LocalKeyholes(keyholesAppId, keyholesRole, KeyRegistry.process.keysFor(keyName) { AndroidDeviceKeys(context.applicationContext, keyName) }, KeyRegistry.process.leaveFor(keyName))
+        val keyholes = if (keyholesAppId != null) {
+            LocalKeyholes(keyholesAppId, KeyRegistry.process.keysFor(keyName) { AndroidDeviceKeys(context.applicationContext, keyName) }, KeyRegistry.process.leaveFor(keyName))
         } else null
         AndroidLocal(context, serverClientId, parseLocalConfig(configJson), storageName = storageName ?: DEFAULT_LOCAL_STORAGE, log = { log?.line(it) }, keyholes = keyholes)
     }
@@ -68,8 +68,8 @@ class DotnetLocalForm(context: Context, serverClientId: String, configJson: Stri
     fun signInLocal(activity: Activity, provider: String, cb: Callback) = bridge.run(cb) { local.signInLocal(activity, provider); null }
 
     /** { handle, qr, expiresAt } (ISO-8601): show the qr, then [awaitPaid] with the handle. */
-    fun makeRequest(activity: Activity, provider: String, cb: Callback) = bridge.run(cb) {
-        val r = local.makeRequest(activity, provider)
+    fun makeRequest(activity: Activity, provider: String, handOver: Boolean, cb: Callback) = bridge.run(cb) {
+        val r = local.makeRequest(activity, provider, handOver)
         val handle = UUID.randomUUID().toString()
         requests[handle] = r
         buildJsonObject { put("handle", handle); put("qr", r.qr); put("expiresAt", r.expiresAt.toString()) }.toString()

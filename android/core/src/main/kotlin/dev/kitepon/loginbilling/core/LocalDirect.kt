@@ -378,7 +378,7 @@ class LocalPhone(
             }
             val checked = own()?.takeIf { it.first == "google" } ?: throw LoginBillingException("signin_required")
             if (claims.sub != checked.second) throw LoginBillingException("other_account")
-            val parent = keyholes?.takeIf { it.role == "parent" }
+            val parent = keyholes // 1.49: any phone of this account signs; the server takes the add only from the entry's parent
             if (parent != null && parent.keys.keptFor(checked.first, checked.second) != null && k != null) {
                 if (!Keyholes.isPoint(k) || (role != "parent" && role != "child")) throw LoginBillingException("request_invalid")
             }

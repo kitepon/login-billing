@@ -25,17 +25,25 @@ public struct LocalRules: Sendable {
     }
 }
 
-/// 1.47: the device's keyholes for the local form. With it, a wanting device sends its own key and role in the hello, and a parent phone signs the add statement after the confirm.
+/// 1.49 (11.12): the guidance after sign-in, word for word (vectors/guidance.json). Show `qrJa` / `qrEn` beside the QR and `startJa` / `startEn` as the first device's one choice.
+public enum LocalGuidance {
+    public static let qrJa = "親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。"
+    public static let qrEn = "Scan this QR code with the camera of your parent device (we recommend the smartphone you use for purchases)."
+    public static let startJa = "この端末を親にする（はじめて使う）"
+    public static let startEn = "Make this device the parent (first use)"
+}
+
+/// 1.47: the device's keyholes for the local form. With it, a wanting device sends its own key in the hello, and a phone of the same account signs the add statement after the confirm.
+/// 1.49: no role here: the hello asks for child, or parent with makeRequest(handOver: true); the server takes an add only from the entry's one parent.
 public struct LocalKeyholes: Sendable {
     public let appId: String
-    public let role: KeyholeRole
     public let keys: DeviceKeys
     /// 1.48: the product's KeyholeClient leave, run when a sign-in of another account replaces the key; nil: the key is deleted with no server call.
     public let leave: (@Sendable () async throws -> Void)?
     /// bad_request when appId is not 1 to 128 UTF-16 code units without a newline, as KeyholeClient.
-    public init(appId: String, role: KeyholeRole, keys: DeviceKeys, leave: (@Sendable () async throws -> Void)? = nil) throws {
+    public init(appId: String, keys: DeviceKeys, leave: (@Sendable () async throws -> Void)? = nil) throws {
         try Keyholes.validate(appId: appId)
-        self.appId = appId; self.role = role; self.keys = keys; self.leave = leave
+        self.appId = appId; self.keys = keys; self.leave = leave
     }
 
     /// 1.48: this device's key for the account just signed in to (made, kept or replaced). A key store that fails leaves no key: nothing signs under another account's key, and the hello carries none.
@@ -232,7 +240,7 @@ public actor LocalForm {
     // MARK: wanting device
 
     /// A new request: signs in (the sheet), listens on this device's private addresses, and returns the QR to show. No private address: unreachable_same_wifi at once.
-    public func makeRequest(provider: String) async throws -> LocalRequest {
+    public func makeRequest(provider: String, handOver: Bool = false) async throws -> LocalRequest {
         guard provider == "apple" || provider == "google" else { throw LoginBillingError(code: "bad_request") }
         let addresses = seams.addresses()
         guard !addresses.isEmpty else { throw LoginBillingError(code: "unreachable_same_wifi") }
@@ -243,7 +251,7 @@ public actor LocalForm {
         let own = try await identify(provider, nonce: localNonce(prefix: "lbl2", id: id))
         // 1.48: this request's account decides the key (the switch, leave included); the hello carries the key it answers, and a device with no key sends none.
         let ownKey = await switchKey(provider, own.subject)
-        let ownRole = ownKey == nil ? nil : keyholes?.role
+        let ownRole: KeyholeRole? = ownKey == nil ? nil : (handOver ? .parent : .child) // 1.49: child, or parent on the person's choice to hand the role over
         let server = LocalServer(id: id, key: key, hello: LocalHello(t: own.token, k: ownKey, r: ownRole?.rawValue), openWait: seams.openWait)
         server.onClose = { [book] in book.remove(id) }
         let (port, bound) = try await server.start(addresses: addresses, lifetime: seams.lifetime)
@@ -369,7 +377,7 @@ public actor LocalForm {
         // 1.47/1.48: a parent phone whose kept key belongs to its own sign-in's account signs the wanting device's key after the confirm; a hello whose k is no point (or has no known role) is no request.
         // Any other phone (no keyholes, a child, no key of this account) ignores k and r beyond the hash.
         var signer: (keyholes: LocalKeyholes, key: String, role: KeyholeRole)?
-        if let kh = keyholes, kh.role == .parent, (try? kh.keys.privateKey(provider: provider, subject: sub)) != nil, let k = hello.k {
+        if let kh = keyholes, (try? kh.keys.privateKey(provider: provider, subject: sub)) != nil, let k = hello.k { // 1.49: any phone of this account signs; the server takes it only from the parent
             guard let point = Binding.fromCanonicalB64u(k), point.count == 65, (try? P256.Signing.PublicKey(x963Representation: point)) != nil,
                   let role = hello.r.flatMap(KeyholeRole.init(rawValue:)) else { throw LoginBillingError(code: "request_invalid") }
             signer = (kh, k, role)
