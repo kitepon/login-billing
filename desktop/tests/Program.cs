@@ -1008,53 +1008,16 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                     Check(local.PaidUntil() == expect && JsonNode.Parse(kept.Read()!.Pass)!["reply"] is null, "1.43 local form: a kept " + (expect is null ? "unlisted" : "listed") + " Google sign-in is " + (expect is null ? "paid by nothing (null)" : "free with no reply"));
                 }
 
-                // 2: none with the device's own listed Google token as pt: free, kept; unlisted: not_paid, nothing kept. The phone is answered with taken either way.
-                foreach (var (sub, ok) in new[] { ("free-g", true), ("subject-A", false) })
+                // 2: a listed account whose sign-in token fails verification (another nonce) keeps nothing and pays nothing; a reply is never used for the list (1.43).
                 {
-                    signSub = sub;
+                    signSub = "free-g";
+                    nonceOverride = "another-nonce";
                     var kept = new MemoryPassStore();
                     var local = FreeLocal(kept);
-                    using var req = await local.MakeRequestAsync("google", OpenBrowser);
-                    var id = QrOf(req.Qr).Id;
-                    var waiting = Soon(req);
-                    var back = await Said(Phone(req.Qr, ReplyJson(id, "none", pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", id), sub))));
-                    if (ok) Check(await Got(waiting) == "ok" && waiting.Result == freePaid && back == Taken && local.PaidUntil() == freePaid && local.SignedInProvider == "google" && KeptSub(kept) == "free-g" && JsonNode.Parse(kept.Read()!.Pass)!["reply"] is null,
-                        "1.43 local form: a none reply with the listed pt is free, kept without a reply, taken, PaidUntil free");
-                    else Check(await Got(waiting) == "not_paid" && back == Taken && local.PaidUntil() is null && kept.Read() is null, "1.43 local form: a none reply with an unlisted pt is not_paid, nothing kept");
-                }
-
-                // 3: none with a listed Apple at to a request without a token: free, kept as this device's sign-in.
-                {
-                    signSub = "subject-A";
-                    var kept = new MemoryPassStore();
-                    var local = FreeLocal(kept);
-                    using var req = await local.MakeRequestAsync("apple");
-                    var id = QrOf(req.Qr).Id;
-                    var waiting = Soon(req);
-                    var back = await Said(Phone(req.Qr, ReplyJson(id, "none", at: Jwt("dev.example.app", LocalProofs.Nonce("lbp2", id), "iphone-free", apple: true))));
-                    Check(await Got(waiting) == "ok" && waiting.Result == freePaid && back == Taken && local.SignedInProvider == "apple" && KeptSub(kept) == "iphone-free" && local.PaidUntil() == freePaid, "1.43 local form: a none reply with the listed Apple at is free and kept as this device's sign-in");
-                }
-
-                // 4: a listed identity whose token fails: its code, nothing kept, nothing paid, no taken. (Google: another nonce; another subject than the own one, which is listed itself. Apple: another nonce.)
-                {
-                    signSub = "subject-A";
-                    var bad = new (string Provider, Func<string, LocalReply> Reply, string Code)[]
-                    {
-                        ("google", id => new LocalReply(id, "none", Pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", "another"), "subject-A")), "other_request"),
-                        ("google", id => new LocalReply(id, "none", Pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", id), "free-g")), "other_account"),
-                        ("apple", id => new LocalReply(id, "none", At: Jwt("dev.example.app", LocalProofs.Nonce("lbp2", "another"), "iphone-free", apple: true)), "other_request"),
-                    };
-                    foreach (var (provider, makeReply, code) in bad)
-                    {
-                        var kept = new MemoryPassStore();
-                        var local = FreeLocal(kept);
-                        using var req = await local.MakeRequestAsync(provider, OpenBrowser);
-                        var id = QrOf(req.Qr).Id;
-                        var waiting = Soon(req);
-                        var r = makeReply(id);
-                        var back = await Said(Phone(req.Qr, ReplyJson(id, "none", pt: r.Pt, at: r.At)));
-                        Check(await Got(waiting) == code && back is null && local.PaidUntil() is null && kept.Read() is null, "1.43 local form: a none reply of a listed identity whose token fails (" + provider + ", " + code + ") pays nothing, keeps nothing, no taken");
-                    }
+                    string? code = null;
+                    try { await local.SignInLocalAsync("google", OpenBrowser); } catch (LoginBillingException e) { code = e.Code; }
+                    nonceOverride = null;
+                    Check(code is not null && kept.Read() is null && local.PaidUntil() is null, "1.43 local form: a listed account whose sign-in token fails (" + code + ") keeps nothing and pays nothing");
                 }
                 signSub = "subject-A";
             }

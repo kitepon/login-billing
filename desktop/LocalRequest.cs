@@ -149,18 +149,11 @@ public sealed class LocalRequest : IDisposable
             }
             catch (Exception) { return; } // no open or no reply under this key in time (or the phone left): drop it and wait on
             if (Interlocked.Exchange(ref claimed, 1) == 1) return; // one reply only
-            // 1.38: "none" (no purchase) is taken too. Without the token the request asked for it is answered first, then the wait reports not_paid.
-            // 1.43: a "none" with that token may be a free account, so it is checked first; the phone gets taken after success or not_paid, and nothing after another failure.
-            var early = reply.Store == "none" && (token is not null ? reply.Pt : reply.At) is null;
-            if (early) await Taken(stream).ConfigureAwait(false);
+            var none = reply.Store == "none";
+            if (none) await Taken(stream).ConfigureAwait(false); // 1.38: "none" (no purchase) is taken too: the phone is answered first, then the wait reports not_paid
             try { await take(reply, stop).ConfigureAwait(false); }
-            catch (Exception e)
-            {
-                Settle(null, e);
-                if (!early && reply.Store == "none" && e is LoginBillingException { Code: "not_paid" }) await Taken(stream).ConfigureAwait(false);
-                return;
-            }
-            if (!early) await Taken(stream).ConfigureAwait(false);
+            catch (Exception e) { Settle(null, e); return; }
+            if (!none) await Taken(stream).ConfigureAwait(false);
         }
         finally { Interlocked.Decrement(ref active); }
     }

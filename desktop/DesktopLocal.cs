@@ -166,7 +166,7 @@ public sealed class DesktopLocal
     /// Checks a reply against its open request and keeps it. request_gone: no open request has the reply's id (also a second reply: the first ends the request, whatever it proved; and a request that ended while the reply was checked: nothing is written).
     /// The store proof (Apple jws; Play data and sig) is checked, then the token that follows the hello: with the device's own Google token, pt (Google, nonce lbp2) must be the same
     /// account (other_account); without one, at (Apple) is checked and kept as this device's sign-in. A Play proof ends at pt's iat plus GoogleDays, an Apple proof at its own end.
-    /// "none" is not_paid, unless it carries the token the request asked for (pt or at, checked as above) of an account listed in <see cref="LocalConfig.FreeAccounts"/> (1.43): then that sign-in is kept with no reply and the answer is store "free". A Google period that is not after now is ended. A reply that lacks what the hello asked for (pt or at) is proof_invalid. The provider's public keys must be fetched already (<see cref="MakeRequestAsync"/> fetches Google's,
+    /// "none" is not_paid (a listed account in <see cref="LocalConfig.FreeAccounts"/> is paid by its own sign-in, 1.43, never by a reply). A Google period that is not after now is ended. A reply that lacks what the hello asked for (pt or at) is proof_invalid. The provider's public keys must be fetched already (<see cref="MakeRequestAsync"/> fetches Google's,
     /// <see cref="LocalRequest.AwaitPaidAsync"/> fetches Apple's when the reply carries at); with none it is unreachable. Public for tests; <see cref="LocalRequest.AwaitPaidAsync"/> calls it.
     /// </summary>
     public LocalPaid Accept(LocalReply reply)
@@ -183,30 +183,9 @@ public sealed class DesktopLocal
         {
             var now = Clock();
             LocalPaid paid;
-            var nonce = LocalProofs.Nonce("lbp2", reply.Id);
-            // The token the request asked for, checked up to the provider: pt (Google, the same account as the device's own) or at (Apple).
-            (string Provider, IdentityClaims Who) Identify(string? own, string? ptoken, string? atoken)
-            {
-                if (own is not null)
-                {
-                    var g = LocalProofs.VerifyIdentityToken(ptoken ?? throw new LoginBillingException("proof_invalid"), "google", CachedKeys("google"), config.Audiences, nonce, now);
-                    if (g.Sub != own) throw new LoginBillingException("other_account");
-                    return ("google", g);
-                }
-                return ("apple", LocalProofs.VerifyIdentityToken(atoken ?? throw new LoginBillingException("proof_invalid"), "apple", CachedKeys("apple"), config.Audiences, nonce, now));
-            }
             switch (reply.Store)
             {
-                case "none":
-                    // 1.43: no purchase is paid only for a listed account whose own token (checked as for a paid reply) comes with it; otherwise not_paid as before.
-                    if (free.Count == 0 || (request.OwnSub is not null ? reply.Pt : reply.At) is null) throw new LoginBillingException("not_paid");
-                    var (freeProvider, freeWho) = Identify(request.OwnSub, reply.Pt, reply.At);
-                    if (!IsFree(freeProvider, freeWho.Sub)) throw new LoginBillingException("not_paid");
-                    if (!request.TryClaim()) throw new LoginBillingException("request_gone");
-                    claimed = true;
-                    Keep(freeProvider, freeWho.Sub, null, null);
-                    request.Complete(FreePaid);
-                    return FreePaid;
+                case "none": throw new LoginBillingException("not_paid");
                 case "apple":
                     var t = LocalProofs.VerifyAppleTransaction(reply.Jws ?? throw new LoginBillingException("proof_invalid"), config.Apple ?? throw new LoginBillingException("not_this_app"), now);
                     paid = new LocalPaid(t.ProductId, t.Until, "apple");
@@ -217,7 +196,20 @@ public sealed class DesktopLocal
                     break;
                 default: throw new LoginBillingException("request_invalid");
             }
-            var (provider, who) = Identify(request.OwnSub, reply.Pt, reply.At);
+            var nonce = LocalProofs.Nonce("lbp2", reply.Id);
+            string provider;
+            IdentityClaims who;
+            if (request.OwnSub is { } own)
+            {
+                who = LocalProofs.VerifyIdentityToken(reply.Pt ?? throw new LoginBillingException("proof_invalid"), "google", CachedKeys("google"), config.Audiences, nonce, now);
+                if (who.Sub != own) throw new LoginBillingException("other_account");
+                provider = "google";
+            }
+            else
+            {
+                who = LocalProofs.VerifyIdentityToken(reply.At ?? throw new LoginBillingException("proof_invalid"), "apple", CachedKeys("apple"), config.Audiences, nonce, now);
+                provider = "apple";
+            }
             // A Play proof states no end: it counts from the time Google signed the phone's token, so it needs pt (a request without one is answered by an iPhone only).
             long? iat = null;
             if (reply.Store == "google")
