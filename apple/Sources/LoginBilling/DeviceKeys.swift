@@ -61,6 +61,12 @@ public final class DeviceKeys: @unchecked Sendable {
         return kept.key
     }
 
+    /// 1.48: the kept key only when it belongs to this account (hash of provider:subject), else nil. Never makes a key: a phone answering signs only with this.
+    func privateKey(provider: String, subject: String) throws -> P256.Signing.PrivateKey? {
+        guard let kept = try lock.withLock({ try load() }), kept.hash == Self.accountHash(provider: provider, subject: subject) else { return nil }
+        return kept.key
+    }
+
     /// The product's account deletion calls this after leave. Nothing to delete is no error.
     public func deleteKey() throws { try lock.withLock { try drop() } }
 }
