@@ -829,6 +829,18 @@ class LocalDirectTest {
         assertEquals(childKey.pub(), add.key); assertEquals("child", add.role); assertEquals(parentKey.pub(), add.signer); assertEquals(now0.toEpochMilli(), add.issued)
     }
 
+    // 1.56: the add is taken once pt has verified, before the proof is judged; a refused proof ends with its own code and leaves the add.
+    @Test fun aParentPhonesAddIsTakenAlsoWhenTheDevicesRulesRefuseTheProof() = blocking {
+        val childKey = jca(); val parentKey = jca()
+        val f = form(keyholes = kh("child", childKey))
+        val req = f.makeRequest("google")
+        val paid = async { runCatching { req.awaitPaid() } }
+        runCatching { phone(keyholes = kh("parent", parentKey)).answer(readQr(req), own("subject-A"), { true }) { n, _ -> playReply(n, data = playOther) } }
+        assertEquals("not_this_app", (paid.await().exceptionOrNull() as LoginBillingException).code)
+        val add = req.add!!
+        assertTrue(Keyholes.verifyAdd(appId, add)); assertEquals(childKey.pub(), add.key); assertEquals(parentKey.pub(), add.signer)
+    }
+
     @Test fun aNoneReplyCarriesTheAddAndItIsReadableWhenTheRequestEndsNotPaid() = blocking {
         val childKey = jca(); val parentKey = jca()
         val req = form(keyholes = kh("child", childKey)).makeRequest("google")

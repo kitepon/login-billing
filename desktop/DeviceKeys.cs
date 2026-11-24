@@ -86,51 +86,113 @@ public sealed class FileDeviceKeyStore(string path) : IDeviceKeyStore
     }
 }
 
-/// <summary>
-/// Windows: a persisted CNG key in the Microsoft Software Key Storage Provider, export policy none, named per app. The account sits in a persisted
-/// property of the key itself, so there is no second record to drift from it.
-/// </summary>
-[SupportedOSPlatform("windows")]
-public sealed class CngDeviceKeyStore(string app) : IDeviceKeyStore
+/// <summary>Where a Windows key is kept: one persisted CNG key per app, which holds only the key (1.56: the software KSP refuses a custom property for a user who is not elevated).</summary>
+internal interface ICngKeys
 {
-    private const string AccountProperty = "Kitepon.LoginBilling.Account";
-    private string Name => "Kitepon.LoginBilling/" + app;
+    ECDsa? Open();
+    /// <summary>Makes the key, replacing any kept.</summary>
+    ECDsa Create();
+    void Delete();
+}
+
+[SupportedOSPlatform("windows")]
+internal sealed class CngKeys(string name) : ICngKeys
+{
     private static CngProvider Provider => CngProvider.MicrosoftSoftwareKeyStorageProvider;
+
+    public ECDsa? Open()
+    {
+        if (!CngKey.Exists(name, Provider)) return null;
+        using var cng = CngKey.Open(name, Provider);
+        return new ECDsaCng(cng);
+    }
+
+    public ECDsa Create()
+    {
+        Delete();
+        using var cng = CngKey.Create(CngAlgorithm.ECDsaP256, name, new CngKeyCreationParameters { Provider = Provider, ExportPolicy = CngExportPolicies.None, KeyUsage = CngKeyUsages.Signing });
+        return new ECDsaCng(cng);
+    }
+
+    public void Delete()
+    {
+        if (!CngKey.Exists(name, Provider)) return;
+        using var cng = CngKey.Open(name, Provider);
+        cng.Delete();
+    }
+}
+
+/// <summary>
+/// Windows: a persisted CNG key in the Microsoft Software Key Storage Provider, export policy none, named per app, and beside it one small file of the
+/// library's app folder (the user's only) with the account hash. The file is written after the key is made; a key without its file, or a file without
+/// its key, is no key: Read answers null and deletes the orphan, and the next sign-in makes both again. A failure is key_store_unavailable with the OS
+/// error number (HResult, "0x80090029") in Detail and one line (that code and number only) to <c>log</c>.
+/// </summary>
+public sealed class CngDeviceKeyStore : IDeviceKeyStore
+{
+    private readonly ICngKeys keys;
+    private readonly string accountPath;
+    private readonly Action<string>? log;
+
+    /// <summary>The usual place: the key "Kitepon.LoginBilling/app", the file %LOCALAPPDATA%\app\login-billing\account.</summary>
+    [SupportedOSPlatform("windows")]
+    public CngDeviceKeyStore(string app, Action<string>? log = null)
+        : this(new CngKeys("Kitepon.LoginBilling/" + app), Path.Combine(Path.GetDirectoryName(FilePassStore.ForApp(app).FullPath)!, "account"), log) { }
+
+    internal CngDeviceKeyStore(ICngKeys keys, string accountPath, Action<string>? log = null) { this.keys = keys; this.accountPath = accountPath; this.log = log; }
 
     public StoredKey? Read()
     {
         try
         {
-            if (!CngKey.Exists(Name, Provider)) return null;
-            using var cng = CngKey.Open(Name, Provider);
-            var account = Encoding.UTF8.GetString(cng.GetProperty(AccountProperty, CngPropertyOptions.None).GetValue()!);
-            return new StoredKey(account, new ECDsaCng(cng));
+            var key = keys.Open();
+            var account = File.Exists(accountPath) ? File.ReadAllText(accountPath).Trim() : "";
+            if (key is not null && account.Length > 0) return new StoredKey(account, key);
+            key?.Dispose();
+            if (key is not null || File.Exists(accountPath)) Remove();
+            return null;
         }
-        catch (Exception) { throw new LoginBillingException("key_store_unavailable"); }
+        catch (Exception e) { throw Failed(e); }
     }
 
     public StoredKey Create(string account)
     {
+        ECDsa? key = null;
         try
         {
-            Delete();
-            var parameters = new CngKeyCreationParameters { Provider = Provider, ExportPolicy = CngExportPolicies.None, KeyUsage = CngKeyUsages.Signing };
-            parameters.Parameters.Add(new CngProperty(AccountProperty, Encoding.UTF8.GetBytes(account), CngPropertyOptions.Persist));
-            using var cng = CngKey.Create(CngAlgorithm.ECDsaP256, Name, parameters);
-            return new StoredKey(account, new ECDsaCng(cng));
+            Remove();
+            key = keys.Create();
+            Directory.CreateDirectory(Path.GetDirectoryName(accountPath)!);
+            var tmp = accountPath + ".tmp";
+            File.WriteAllText(tmp, account);
+            File.Move(tmp, accountPath, overwrite: true);
+            return new StoredKey(account, key);
         }
-        catch (Exception) { throw new LoginBillingException("key_store_unavailable"); }
+        catch (Exception e)
+        {
+            key?.Dispose();
+            try { Remove(); } catch (Exception) { }
+            throw Failed(e);
+        }
     }
 
     public void Delete()
     {
-        try
-        {
-            if (!CngKey.Exists(Name, Provider)) return;
-            using var cng = CngKey.Open(Name, Provider);
-            cng.Delete();
-        }
-        catch (Exception) { throw new LoginBillingException("key_store_unavailable"); }
+        try { Remove(); }
+        catch (Exception e) { throw Failed(e); }
+    }
+
+    private void Remove()
+    {
+        keys.Delete();
+        if (File.Exists(accountPath)) File.Delete(accountPath);
+    }
+
+    private LoginBillingException Failed(Exception e)
+    {
+        var number = "0x" + e.HResult.ToString("X8");
+        try { log?.Invoke("login-billing key store: key_store_unavailable " + number); } catch (Exception) { }
+        return new LoginBillingException("key_store_unavailable", 0, number);
     }
 }
 
@@ -147,8 +209,8 @@ public sealed class DeviceKeys(IDeviceKeyStore store)
     private bool loaded;
 
     /// <summary>The usual store of the OS: a CNG key on Windows, a 0600 file elsewhere.</summary>
-    public static DeviceKeys ForApp(string app) =>
-        new(OperatingSystem.IsWindows() ? new CngDeviceKeyStore(app) : FileDeviceKeyStore.ForApp(app));
+    public static DeviceKeys ForApp(string app, Action<string>? log = null) =>
+        new(OperatingSystem.IsWindows() ? new CngDeviceKeyStore(app, log) : FileDeviceKeyStore.ForApp(app));
 
     public static string AccountHash(string provider, string subject) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(provider + ":" + subject)));

@@ -267,40 +267,36 @@ public sealed class DesktopLocal
         try
         {
             var now = Clock();
-            LocalPaid paid;
-            switch (reply.Store)
-            {
-                case "none": KeepAdd(request, reply, now, ptChecked: false); throw new LoginBillingException("not_paid");
-                case "apple":
-                    var t = LocalProofs.VerifyAppleTransaction(reply.Jws ?? throw new LoginBillingException("proof_invalid"), config.Apple ?? throw new LoginBillingException("not_this_app"), now);
-                    paid = new LocalPaid(t.ProductId, t.Until, "apple");
-                    break;
-                case "google":
-                    var p = LocalProofs.VerifyPlayPurchase(reply.Data ?? throw new LoginBillingException("proof_invalid"), reply.Sig ?? throw new LoginBillingException("proof_invalid"), config.Play ?? throw new LoginBillingException("not_this_app"));
-                    paid = new LocalPaid(p.ProductId, null, "google");
-                    break;
-                default: throw new LoginBillingException("request_invalid");
-            }
+            if (reply.Store == "none") { KeepAdd(request, reply, now, ptChecked: false); throw new LoginBillingException("not_paid"); }
+            if (reply.Store is not ("apple" or "google")) throw new LoginBillingException("request_invalid");
             var provider = request.Provider;
             // 1.46: the phone's token is of the request's own provider and its subject is this device's own, for Google and for Apple.
             // 1.48 K1: a reply that carries an add made its pt with the add's nonce (the signer a canonical point); any other reply with the plain one.
             var ptNonce = reply.Add is { } carried && Keyholes.IsPoint(carried.Signer) ? Keyholes.AddNonce(reply.Id, carried.Signer) : LocalProofs.Nonce("lbp2", reply.Id);
             var who = LocalProofs.VerifyIdentityToken(reply.Pt ?? throw new LoginBillingException("proof_invalid"), provider, CachedKeys(provider), config.Audiences, ptNonce, now);
             if (who.Sub != request.OwnSub) throw new LoginBillingException("other_account");
-            // A Play proof states no end: it counts from the time Google signed the phone's token, so it needs a Google request.
+            // 1.56: the add is taken as soon as the pt has verified, before the store proof is judged; a refused proof still ends the paid result with its own code.
+            KeepAdd(request, reply, now, ptChecked: true);
+            LocalPaid paid;
             long? iat = null;
-            if (reply.Store == "google")
+            if (reply.Store == "apple")
             {
+                var t = LocalProofs.VerifyAppleTransaction(reply.Jws ?? throw new LoginBillingException("proof_invalid"), config.Apple ?? throw new LoginBillingException("not_this_app"), now);
+                paid = new LocalPaid(t.ProductId, t.Until, "apple");
+            }
+            else
+            {
+                var p = LocalProofs.VerifyPlayPurchase(reply.Data ?? throw new LoginBillingException("proof_invalid"), reply.Sig ?? throw new LoginBillingException("proof_invalid"), config.Play ?? throw new LoginBillingException("not_this_app"));
+                // A Play proof states no end: it counts from the time Google signed the phone's token, so it needs a Google request.
                 if (provider != "google") throw new LoginBillingException("request_invalid");
                 iat = who.Iat;
-                paid = paid with { Until = DateTimeOffset.FromUnixTimeSeconds(who.Iat).AddDays(config.GoogleDays) };
+                paid = new LocalPaid(p.ProductId, DateTimeOffset.FromUnixTimeSeconds(who.Iat).AddDays(config.GoogleDays), "google");
                 if (paid.Until <= now) throw new LoginBillingException("ended"); // 1.38: refused here, not only by PaidUntil
             }
             // F2 (1.38 L3): the check and the claim are one step; a request that ended meanwhile (its 10 minutes, a sign-out ...) writes nothing, and the expiry that comes after the claim finds it taken.
             if (!request.TryClaim()) throw new LoginBillingException("request_gone");
             claimed = true;
             Keep(provider, who.Sub, JsonNode.Parse(StoredReply(reply))!, iat);
-            KeepAdd(request, reply, now, ptChecked: true);
             request.Complete(paid);
             return paid;
         }
