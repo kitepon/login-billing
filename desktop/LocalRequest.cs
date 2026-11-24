@@ -14,7 +14,7 @@ public sealed class LocalRequest : IDisposable
     private const int MaxConnections = 8;
     private readonly string id;
     private readonly byte[] key;
-    private readonly string? token;
+    private readonly string token;
     private readonly List<TcpListener> listeners = [];
     private readonly CancellationTokenSource life = new();
     private readonly CancellationToken stop; // taken once: the source is disposed with the request
@@ -25,25 +25,28 @@ public sealed class LocalRequest : IDisposable
     private readonly TaskCompletionSource<LocalPaid> result = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int active, claimed, settled;
 
-    /// <summary>The text to show as a QR code ("lbq4:..."): the request id, the one-time key, this device's private addresses, the port, and for Google the hash of the device's own token.</summary>
+    /// <summary>The text to show as a QR code ("lbq4:..."): the request id, the one-time key, this device's private addresses, the port, and the hash of the device's own token (Google's, or from 1.46 Apple's).</summary>
     public string Qr { get; }
 
     /// <summary>When this request closes by itself (10 minutes after it was made).</summary>
     public DateTimeOffset ExpiresAt { get; }
 
-    /// <summary>The Google subject of this device's own token (null for Apple); what a reply's pt must equal.</summary>
-    internal string? OwnSub { get; }
+    /// <summary>The subject of this device's own token (1.46: every request carries one, Google's or Apple's); what a reply's pt must equal.</summary>
+    internal string OwnSub { get; }
+
+    /// <summary>The provider of this device's own token ("google" or "apple"); the provider a reply's pt must be of.</summary>
+    internal string Provider { get; }
 
     internal string Id => id;
 
     /// <summary>True once the request ended (taken, refused, closed or expired).</summary>
     internal bool IsSettled => Volatile.Read(ref settled) == 1;
 
-    internal LocalRequest(string id, byte[] key, string? token, string? hash, string? ownSub, IReadOnlyList<IPAddress> addresses, DateTimeOffset expiresAt, TimeSpan lifetime, TimeSpan openTimeout,
+    internal LocalRequest(string id, byte[] key, string provider, string token, string hash, string ownSub, IReadOnlyList<IPAddress> addresses, DateTimeOffset expiresAt, TimeSpan lifetime, TimeSpan openTimeout,
         Func<LocalReply, CancellationToken, Task<LocalPaid>> take, Action<string> release, Func<TcpListener, CancellationToken, ValueTask<TcpClient>> accept)
     {
         stop = life.Token;
-        this.id = id; this.key = key; this.token = token; this.lifetime = lifetime; this.openTimeout = openTimeout; this.take = take; this.release = release; this.accept = accept;
+        this.id = id; this.key = key; Provider = provider; this.token = token; this.lifetime = lifetime; this.openTimeout = openTimeout; this.take = take; this.release = release; this.accept = accept;
         OwnSub = ownSub;
         ExpiresAt = expiresAt;
         // One port for every address: the first address that binds picks it. An address that cannot bind is left out of the QR.
@@ -141,8 +144,7 @@ public sealed class LocalRequest : IDisposable
                     due.CancelAfter(openTimeout);
                     if (JsonNode.Parse(await LocalWire.ReadFrameAsync(stream, key, id, "open", due.Token).ConfigureAwait(false))!["v"]!.GetValue<int>() != 1) return;
                 }
-                var hello = new JsonObject { ["v"] = 1 };
-                if (token is not null) hello["t"] = token;
+                var hello = new JsonObject { ["v"] = 1, ["t"] = token };
                 await stream.WriteAsync(LocalWire.Seal(key, id, "hello", hello.ToJsonString()), stop).ConfigureAwait(false);
                 reply = LocalReply.Parse(await LocalWire.ReadFrameAsync(stream, key, id, "reply", stop).ConfigureAwait(false));
                 if (reply.Id != id) return;
