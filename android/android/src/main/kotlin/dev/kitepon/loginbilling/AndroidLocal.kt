@@ -36,6 +36,7 @@ import dev.kitepon.loginbilling.core.LoginBillingException
 import dev.kitepon.loginbilling.core.PassStore
 import dev.kitepon.loginbilling.core.PhoneReply
 import dev.kitepon.loginbilling.core.appleWebTokens
+import dev.kitepon.loginbilling.core.isBrowserQR
 import dev.kitepon.loginbilling.core.parseQr
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.CancellationException
@@ -147,6 +148,7 @@ class AndroidLocal(
 
     /** 1.54: [answer] whose confirm receives the hello's role, "parent" (a hand-over of the parent role) or "child"; null when the hello carried none. */
     suspend fun answerWithRole(activity: Activity, qr: String, confirm: suspend (role: String?) -> Boolean): LocalAnswered {
+        if (isBrowserQR(qr)) return answerBrowser(qr) { confirm(it) }
         this.activity = WeakReference(activity)
         val parsed = parseQr(qr)
         permission.ensure(activity)
@@ -158,6 +160,13 @@ class AndroidLocal(
             else PhoneReply("google", data = own.originalJson, sig = own.signature, pt = GoogleSignIn.idToken(activity, serverClientId, nonce, silent = true))
         }
     }
+
+    /**
+     * 1.57: the phone's role for a browser's QR (a join link with lbw1; [answer] and [answerWithRole] route it here): checks the browser's token and that it is this phone's own account,
+     * asks [confirm] for role "child", and sends the signed add of the browser's key to the product's server through [LocalKeyholes.admit]. No local-network permission, no purchase, no Play Billing.
+     * Taken once admitted; Declined when [confirm] said no. Errors carry codes only (qr_invalid, request_invalid, request_expired, other_request, signin_required, other_account, no_key, admit_missing).
+     */
+    suspend fun answerBrowser(qr: String, confirm: suspend (role: String) -> Boolean): LocalAnswered = form.answerBrowser(qr, confirm)
 
     @Volatile private var pending: CompletableDeferred<List<OwnPurchase>?>? = null
     private val connecting = Mutex()

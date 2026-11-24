@@ -1,5 +1,6 @@
 package dev.kitepon.loginbilling
 
+import dev.kitepon.loginbilling.core.Keyholes
 import dev.kitepon.loginbilling.core.makeQr
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -13,6 +14,13 @@ class QrScannerTest {
     @Test fun passesTheBareLocalFormQr() = assertTrue(QrScanner.accepts(local("192.168.1.20")))
 
     @Test fun passesTheJoinLink() = assertTrue(QrScanner.accepts("https://login-billing.kitepon.dev/join/app.example#" + local("192.168.1.20")))
+
+    private fun browser(prefix: String = "https://login-billing.kitepon.dev/join/app.example#") =
+        prefix + "lbw1:" + b64u(16) + "." + Keyholes.newSoftwareKey().second + ".google.aaa.bbb.ccc"
+
+    @Test fun passesABrowsersJoinLink() = assertTrue(QrScanner.accepts(browser()))
+
+    @Test fun refusesABrowsersBareText() = assertFalse(QrScanner.accepts(browser(prefix = "")))
 
     @Test fun stillIgnoresOtherCodes() {
         assertFalse(QrScanner.accepts("https://example.com/lbq4:"))
