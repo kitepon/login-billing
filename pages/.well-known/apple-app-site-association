@@ -8,6 +8,10 @@
       {
         "appIDs": ["TPWX489GV4.dev.kitepon.bellbot"],
         "components": [{ "/": "/join/dev.kitepon.bellbot" }, { "/": "/join/dev.kitepon.bellbot/*" }]
+      },
+      {
+        "appIDs": ["TPWX489GV4.dev.kitepon.olremotewindow"],
+        "components": [{ "/": "/join/olremotewindow" }, { "/": "/join/olremotewindow/*" }]
       }
     ]
   }
