@@ -138,3 +138,8 @@ Not repaired (1.44: the operator form is retired after Approval Box's move, 1.42
 | F3 | Swift, web | a dead pass is not dropped on library calls; Swift raises no counter; Swift's sign-out throws `keychain`, not `pass_store_unavailable` |
 | — | server | handoffStart answers `bad_request` for a store pass; a second entitled approver can take over a SEEN slot |
 | — | JVM, Swift | a failed check on a signed slot signs out the re-issued pass, which is the starter's own: the starter signs in again |
+
+## 9. Keyholes (contract 1.47 section 11)
+- Device key: NONE -> MADE (first sign-in to an account) -> KEYHOLE (start, or add accepted) -> REMOVED (others, leave) -> KEYHOLE again by a new add, or DELETED (leave at another account's sign-in, account deletion). Signing out keeps the key unused.
+- Entry: STARTED -> keyholes added, removed, another entry joined into it -> EMPTIED when the last keyhole goes.
+- Signed request guards: key_invalid, time_off (exit: one retry with the server's now), key_replayed (exit: a new nonce), not_signed_in (exit: start, or a parent's QR). accept guards: add_not_yours, add_invalid, signer_not_parent, time_off, add_used (exit for each: a new QR read by a parent). others by a child: not_parent (exit: a parent). Every guard protects against a stranger or a replay moving or adding a keyhole; each leaves by a new signed call.

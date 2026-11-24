@@ -243,3 +243,13 @@ Every part (1.38): Apple Root CA - G3 is the default of the Apple rules (roots a
 Routing (1.44 F8, product duty): a scanned `lbq4:` goes to answer, `lbq1:`/`lbq2:` to approve. .NET Android has no scanner of its own: the product brings one. The Mac never answers a local-form QR.
 
 Product duties: NSLocalNetworkUsageDescription (and on a sandboxed Mac the network server and client entitlements); ACCESS_LOCAL_NETWORK asked at run time on Android (target 37+); Windows and Linux: a Wi-Fi marked Public or a host firewall blocks the listener (stated limit, the message names it).
+
+## Keyholes (contract 1.47 section 11; the wire in docs/keyholes.md)
+For a product that has a server: the server knows a device by the device's own key and keeps only keyholes { public key, role } in entries; it never checks a sign-in or a payment.
+| Part | Files | Public API |
+|---|---|---|
+| server (JS) | `js/src/server/keyholes.ts` | `createKeyholes({ appId, origin, store, now?, onEvent? })` -> `verify(request)` (entry, key, role for the product's own routes) and `handle(request)` (keys/start, keys/accept, keys/others, keys/leave); `KeyholeStore` (keyhole, keys, write atomic, useOnce), `MemoryKeyholeStore`; events added, removed, joined, emptied |
+| JVM core, android, .NET Android | core `Keyholes.kt`, `DeviceKeys.kt`, `KeyholeClient.kt`; android `AndroidDeviceKeys.kt` (AndroidKeyStore); dotnet `DotnetKeyholes.kt` + C# `Keyholes.cs` | `DeviceKeys` (memory, file 0600, AndroidKeyStore): `switchTo(provider, subject, leave)`, `deleteKey`; `KeyholeClient(origin, appId, keys, wire)`: `header(method, url, body)`, `start`, `sendAdd`, `signOutOthers`, `leave`; `signAdd`, `verifyAdd` |
+| apple | `Keyholes.swift`, `DeviceKeys.swift`, `KeyholeClient.swift` | `DeviceKeys` (Keychain, this-device-only): `use(provider:subject:leave:)`, `deleteKey`; `KeyholeClient(origin:appId:keys:session:)`: `header`, `start`, `sendAdd`, `signOutOthers`, `leave`; `signAdd`, `verifyAdd` |
+| desktop .NET | `Keyholes.cs`, `DeviceKeys.cs` (memory, file 0600 on Linux, CNG software key on Windows), `KeyholeClient.cs` | `DeviceKeys.ForAccountAsync(provider, subject, leave)`, `DeleteKey`; `KeyholeClient(origin, appId, keys)`: `Header`, `StartAsync`, `SendAddAsync`, `SignOutOthersAsync`, `LeaveAsync`; `Keyholes.SignAdd`, `VerifyAdd` |
+In the QR exchange (section 10): a wanting device with keyholes puts its public key `k` and role `r` in the hello; a parent phone with keyholes signs `add` after the confirm and puts it in the reply (a `none` reply too); the wanting device hands it to the product and `sendAdd` sends it. The parent keeps nothing.
