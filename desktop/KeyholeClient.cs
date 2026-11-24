@@ -47,7 +47,7 @@ public sealed class KeyholeClient
     /// <summary>1.48 11.10: when the product's own call (signed with <see cref="Header"/>) is refused with 401 time_off, give the answer's "now" (the server's ms, from the JSON body { "error": "time_off", "now": ... }); every later header is signed with that clock. Then sign the call again with a new header, once.</summary>
     public void UseServerTime(long nowMs) => Interlocked.Exchange(ref offsetMs, nowMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
 
-    /// <summary>keys/start: this device, a parent, becomes the first keyhole of a new entry. already_in_entry (409) when its key is in one; not_parent (403).</summary>
+    /// <summary>keys/start: this device becomes the first keyhole of a new entry, its one parent. 1.49: call it only when the person chooses "start here" (<see cref="LocalGuidance.StartJa"/>) on the first device; the library never calls it. already_in_entry (409) when its key is in one; not_parent (403).</summary>
     public async Task<KeyholeEntry> StartAsync(CancellationToken ct = default) =>
         Entry(await Call("start", new JsonObject { ["role"] = "parent" }, ct).ConfigureAwait(false));
 
