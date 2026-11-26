@@ -16,7 +16,7 @@ class QrScannerTest {
     @Test fun passesTheJoinLink() = assertTrue(QrScanner.accepts("https://login-billing.kitepon.dev/join/app.example#" + local("192.168.1.20")))
 
     private fun browser(prefix: String = "https://login-billing.kitepon.dev/join/app.example#") =
-        prefix + "lbw1:" + b64u(16) + "." + Keyholes.newSoftwareKey().second + ".google.aaa.bbb.ccc"
+        prefix + "lbw1:" + b64u(16) + "." + Keyholes.newSoftwareKey().second + ".google.1795000600000." + b64u(64) + ".aaa.bbb.ccc" // 1.59: exp and the browser's consent signature before the token
 
     @Test fun passesABrowsersJoinLink() = assertTrue(QrScanner.accepts(browser()))
 

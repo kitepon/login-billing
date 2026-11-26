@@ -10,6 +10,8 @@ export type Role = "parent" | "child";
 export const KEY_HEADER = "Login-Billing-Key";
 const JOIN = "https://login-billing.kitepon.dev/join/";
 const APP_ID = /^[A-Za-z0-9._-]{1,128}$/;
+// 1.59: how long the browser's own consent for a phone's admit lasts.
+const CONSENT_MS = 600_000;
 const EC = { name: "ECDSA", namedCurve: "P-256" } as const;
 // Half the order of P-256: the library takes only the signature with the low s (docs/keyholes.md 11.8).
 const N = BigInt("0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551");
@@ -85,6 +87,13 @@ export class BrowserDevice {
     return this.sign(kept, method, url, typeof body === "string" ? utf8(body) : (body ?? new Uint8Array()));
   }
 
+  /** 1.59: the browser's consent to be admitted into whatever entry the phone holds: its own key signs "lbk1/admit-consent/<appId>/<key>/<id>/<exp>" (low s). */
+  private async consent(pair: CryptoKeyPair, key: string, id: string): Promise<{ exp: string; s: string }> {
+    const exp = String(Date.now() + CONSENT_MS);
+    const text = ["lbk1/admit-consent", this.appId, key, id, exp].join("/");
+    return { exp, s: b64u(lowS(new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, buf(utf8(text)))))) };
+  }
+
   private async sign(kept: StoredKey, method: string, url: string, body: Uint8Array): Promise<string> {
     const u = new URL(url);
     const k = await this.rawPub(kept.pair.publicKey), t = String(Date.now()), n = b64u(randomBytes(16));
@@ -95,7 +104,7 @@ export class BrowserDevice {
 
   private async post(route: "me" | "leave"): Promise<Response> {
     const url = this.options.keysUrl + route;
-    return this.doFetch(url, { method: "POST", headers: { "content-type": "application/json", [KEY_HEADER]: await this.header("POST", url, "{}") }, body: "{}" });
+    return this.doFetch(url, { redirect: "error", method: "POST", headers: { "content-type": "application/json", [KEY_HEADER]: await this.header("POST", url, "{}") }, body: "{}" });
   }
 
   /** keys/me: the entry and role of the kept key, or undefined while it is not admitted (not_signed_in). Any other refusal is thrown with the server's code. */
@@ -140,7 +149,8 @@ export class BrowserDevice {
       a = await attempt(pair);
     }
     await this.store.put({ pair, account: a.account });
-    const qr = JOIN + this.appId + "#lbw1:" + a.id + "." + a.key + "." + o.provider + "." + a.token;
+    const c = await this.consent(pair, a.key, a.id);
+    const qr = JOIN + this.appId + "#lbw1:" + a.id + "." + a.key + "." + o.provider + "." + c.exp + "." + c.s + "." + a.token;
     return { id: a.id, qr, svg: qrSvg(qr) };
   }
 }

@@ -90,7 +90,8 @@ class LocalPaid(val productId: String, val until: Instant?, val store: String)
 
 /** 1.57: what a phone sends the add of a browser's key through (keys/admit); [KeyholeClient] is one. A plain interface, so no lambda can be taken for it. */
 interface BrowserAdmit {
-    suspend fun admit(add: Add)
+    /** 1.59: [consent] is the browser's own, from its QR, sent unchanged. */
+    suspend fun admit(add: Add, consent: AdmitConsent)
 }
 
 /**

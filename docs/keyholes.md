@@ -110,7 +110,7 @@ add
 | `keys/accept` | `{ "add": {…} }` | see below | 200 `{ entry, role }` |
 | `keys/others` | `{}` | caller is a parent | 200 `{ removed: n }`; child: 403 `not_parent` |
 | `keys/leave` | `{}` | caller in an entry | 200 `{}` |
-| `keys/admit` (1.57) | `{ "add": {…} }` | the caller is a parent and signs an add for a browser's key as a child; see "admit" below | 200 `{ entry, role: "child" }` |
+| `keys/admit` (1.57) | `{ "add": {…}, "consent": { "id", "exp", "s" } }` | the caller is a parent and signs an add for a browser's key as a child, and carries that browser's own consent (1.59); see "admit" below | 200 `{ entry, role: "child" }` |
 | `keys/me` (1.57) | `{}` | the caller is a keyhole | 200 `{ entry, role }`; a key in no entry: 401 `not_signed_in` |
 
 **accept, in this order:**
@@ -137,17 +137,21 @@ add
 2. `add.role` is `child` and `add.key` is not the request's k. Otherwise 403 `add_invalid` (a browser is never a parent, and a phone does not admit itself).
 3. `add.signer` equals the request's k (the phone signs the add and sends it with its own key). Otherwise 403 `add_not_yours`. (In accept the add's key is the caller; here the add's signer is.)
 4. The caller is the parent of an entry now. Otherwise 403 `signer_not_parent` (a child's key is refused: only the parent admits).
-5. The add's text verifies under `add.signer` (canonical key and signature, low s). Otherwise 403 `add_invalid`.
-6. |issued − now| ≤ 600000. Otherwise 401 `time_off` with now.
-7. The add was not taken before: the record is `a:` + b64u(SHA-256(UTF-8 of the add's signed text)), kept until issued + 600000. Otherwise 409 `add_used`.
+5. (1.59) The browser's consent. `body.consent` is `{ id, exp, s }`: `id` the canonical b64u of 16 bytes, `exp` a safe integer (ms), `s` a signature. It is valid when `exp` is not past (`now ≤ exp`) and not more than 20 minutes ahead (the 10 minutes the browser gives itself and 10 minutes for its clock), and `s` verifies, under `add.key` (the browser's own key, canonical, low s), over the text `lbk1/admit-consent/<appId>/<add.key>/<id>/<exp>` (UTF-8, `/` between the parts; the app id has no `/`, the key and the id are base64url). Missing, malformed, past, too far ahead or wrongly signed: 403 `consent_invalid`, nothing changed and nothing spent. This is accept's `add_not_yours` for a key that cannot send the request: only the key's own holder can say that it wants in, so a stranger who saw the QR once (its public key is reused) cannot admit, move or pre-empt that key after the consent has run out.
+6. The add's text verifies under `add.signer` (canonical key and signature, low s). Otherwise 403 `add_invalid`.
+7. |issued − now| ≤ 600000. Otherwise 401 `time_off` with now.
+8. The add was not taken before: the record is `a:` + b64u(SHA-256(UTF-8 of the add's signed text)), kept until issued + 600000. Otherwise 409 `add_used`.
+9. The consent is spent: the record is `c:` + b64u(SHA-256(UTF-8 of `appId`, `add.key` and `id` joined by a newline)), kept until `exp`. Spent before: 403 `consent_invalid`. It is spent after every other check and just before the write, so a refusal above leaves the consent usable until it runs out (the phone retries with the same QR within its time), and a spent one changes nothing.
 
 Then the key goes into the caller's entry by the same last step as accept (one shared tail in the code), with role child: already there as a child, nothing changes; a child elsewhere moves alone (`removed`, `added`, `emptied` for an emptied old entry); the parent of another entry joins as accept says (`joined`). The new key is an `added` child of the caller's entry. The answer is `{ entry, role: "child" }`. Nothing else is written; the server never sees a token, a subject or a provider.
+
+A valid consent keeps 1.57's move and join as documented below. A QR made by 0.24.0 has no consent and is refused with `consent_invalid` (make a new QR). The server learns nothing new about a person: the consent holds the browser's key, a request id and a time.
 
 **me (1.57):** `verify(request)` and the answer `{ entry, role }`; a key that is in no entry is 401 `not_signed_in` (the signed-request check 5). It is how a browser learns it is admitted.
 
 **Errors** are `{ "error": code }` with the status above. Bad JSON, a role other than parent or child, or an add with fields of the wrong type is 400 `bad_request`; a malformed signer key or add signature is 403 `add_invalid`. A failing store is 500 `internal`. The handler never echoes input.
 
-## A browser as a child (contract 1.57, library 0.24.0)
+## A browser as a child (contract 1.57, library 0.24.0; 1.59, library 0.24.1)
 A browser is a device with a key and a keyhole like any other, but it cannot listen on the local network, so a phone admits it through the product's server. The server still checks no sign-in and no payment and keeps only keyholes. The browser's part is the web part (`@kitepon/login-billing/web`, `js/src/web`, one dependency: qrcode-generator 2.0.4). Paid state is the product's, not the library's.
 
 ### The browser device
@@ -162,16 +166,17 @@ A browser is a device with a key and a keyhole like any other, but it cannot lis
 1. A candidate key: the kept one, or a fresh one. `id` = 16 random bytes, b64u.
 2. `nonce` = `b64u(SHA-256("lbw1|" + id + "|" + key))` (UTF-8; `key` is the 87-character text as sent). The product's `signIn(nonce)` returns the identity token with that nonce (the glue below).
 3. The account comes from the token's `sub` (read only; the phone checks the token). Another account than the kept key's: leave, delete, a new key, and sign in again (the nonce is bound to the key). The key and the account are kept once the account is known.
-4. `qr` is the text, `svg` the same text as an SVG (qrcode-generator, error correction level L, quiet zone 4).
+4. (1.59) The consent: `exp` = now + 600000 (ms, decimal) and `s` = the browser's own key's signature (raw r ‖ s, low s, b64u, 86 characters) over `lbk1/admit-consent/<appId>/<key>/<id>/<exp>`. It is made with the same non-extractable key, so only this browser can make it.
+5. `qr` is the text, `svg` the same text as an SVG (qrcode-generator, error correction level L, quiet zone 4).
 
 **Text (join link only; there is no bare form):**
 
 ```
-https://login-billing.kitepon.dev/join/<appId>#lbw1:<id>.<key>.<provider>.<token>
+https://login-billing.kitepon.dev/join/<appId>#lbw1:<id>.<key>.<provider>.<exp>.<s>.<token>
 ```
 
 - The link's rules are the lbq4 link's: https, that host, path `/join/<appId>` with the app id `[A-Za-z0-9._-]{1,128}`, no query, no deeper path, a fragment. Anything else is `qr_invalid`.
-- The fragment is `lbw1:` and four parts split on `.` **with limit 4**, because the token holds two dots: `id` = canonical b64u of 16 bytes (22 characters); `key` = canonical b64u of a 65-byte uncompressed P-256 point on the curve (87 characters); `provider` = `google` or `apple` (lower case); `token` = the identity JWT, three non-empty parts. A part that fails is `qr_invalid`.
+- The fragment is `lbw1:` and six parts split on `.` **with limit 6**, because the token holds two dots: `id` = canonical b64u of 16 bytes (22 characters); `key` = canonical b64u of a 65-byte uncompressed P-256 point on the curve (87 characters); `provider` = `google` or `apple` (lower case); `exp` (1.59) = the consent's time, 1 to 15 decimal digits with no leading zero; `s` (1.59) = the consent's signature, canonical b64u of 64 bytes (86 characters); `token` = the identity JWT, three non-empty parts. A part that fails is `qr_invalid`. A QR of 0.24.0 (four parts) reads its token's header as `exp` and fails there: `qr_invalid`.
 - The role is always child; it is not in the text.
 - The token's nonce claim equals the nonce above exactly, for Google and for Apple (as `lbl2` and `lbp2` do).
 - Every part's `isLibraryQR` or scanner accepts exactly the cases of `vectors/browser/cases.json` with `ok: true` and refuses the others, and so does its parser. The bare `lbw1:` text is refused; the `lbq4:` cases are unchanged.
@@ -185,13 +190,13 @@ The browser signs in itself with the provider, on the product's page, and the to
 
 ### What the phone checks and does (`answerBrowser`; `answer` routes an lbw1 link to it)
 In this order; each failure ends it with its code and sends nothing:
-1. No admit configured (the phone's `LocalKeyholes` has none): `admit_missing`, before anything is asked of the person.
+1. No admit configured (the phone's `LocalKeyholes` has none): `admit_missing`, before anything is asked of the person. (1.59) A link whose app id is not the `LocalKeyholes` app id: `wrong_app`, before anything is asked and before the token is looked at.
 2. Parse the link as above: `qr_invalid`.
 3. The token (same checks as every identity token: format, signature by the provider's keys, issuer, audience among the phone's audiences, not expired, subject not empty, nonce = the lbw1 nonce of this id and key): `request_invalid`, `request_expired`, `other_request`.
 4. The phone's kept sign-in is the same provider and subject: not signed in `signin_required`, another subject `other_account` (the phone checks the person is the same; no sheet).
 5. The product's confirm, told the role `child`. Declined: nothing is sent.
 6. The kept sign-in again (signed out meanwhile `signin_required`, another account `other_account`), then its own key for that account (none: `no_key`; a key is never made while answering).
-7. It signs an add (`appId`, the browser's key, `child`, now, the phone's own key as signer) and sends `POST keys/admit { add }` through the product's `KeyholeClient` (that client's origin and signed header, signed with the phone's own key). The product's answers keep their codes (`signer_not_parent` when the phone is a child, `add_used`, `time_off` and the others above).
+7. It signs an add (`appId`, the browser's key, `child`, now, the phone's own key as signer) and sends `POST keys/admit { add, consent: { id, exp, s } }` (1.59: the consent exactly as the QR carried it; the phone does not check it, the server does) through the product's `KeyholeClient` (that client's origin and signed header, signed with the phone's own key). The product's answers keep their codes (`signer_not_parent` when the phone is a child, `add_used`, `time_off` and the others above).
 The result is Taken (admitted) or Declined (step 5). The phone keeps nothing. The phone gets the product's client through the keyholes setting: Kotlin `LocalKeyholes(appId, keys, admit, leave)` (`admit` is a `BrowserAdmit`, which `KeyholeClient` implements; a plain interface, so a trailing lambda still binds to `leave`), Swift `LocalKeyholes(appId:keys:leave:admit:)` (`admit` is the client's `admit`).
 
 ### Stated limits

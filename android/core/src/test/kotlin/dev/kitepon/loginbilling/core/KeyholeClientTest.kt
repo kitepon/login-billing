@@ -67,7 +67,8 @@ class KeyholeClientTest : ServerTest() {
         val browser = Keyholes.newSoftwareKey().second
         val add = Keyholes.signAdd(appId, keys.current()!!, browser, "child", now)
         server.enqueue(reply(200, """{"entry":"E","role":"child"}"""))
-        client.admit(add)
+        val consent = AdmitConsent(Binding.b64u(randomBytes(16)), now + 600_000, Binding.b64u(randomBytes(64)))
+        client.admit(add, consent)
         val req = server.takeRequest()
         assertEquals("POST", req.method)
         assertEquals("/auth/v1/keys/admit", req.url.encodedPath)
@@ -75,6 +76,10 @@ class KeyholeClientTest : ServerTest() {
         assertEquals(listOf("key", "role", "issued", "signer", "s"), sent.keys.toList())
         assertEquals(browser, sent["key"]!!.jsonPrimitive.content)
         assertEquals("child", sent["role"]!!.jsonPrimitive.content)
+        // 1.59: the browser's consent, as its QR carried it
+        val c = req.json()["consent"]!!.jsonObject
+        assertEquals(listOf("id", "exp", "s"), c.keys.toList())
+        assertEquals(consent.id, c["id"]!!.jsonPrimitive.content); assertEquals(consent.exp, c["exp"]!!.jsonPrimitive.long); assertEquals(consent.s, c["s"]!!.jsonPrimitive.content)
         signed(req)
         Unit
     }

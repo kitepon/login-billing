@@ -71,7 +71,7 @@ export async function signInApple(o: AppleOptions, nonce: string): Promise<strin
     const code = (e as { error?: unknown } | null)?.error;
     throw new BrowserError(code === "popup_closed_by_user" ? "popup_closed" : "sign_in_failed");
   }
-  if (r.authorization.state !== undefined && r.authorization.state !== state) throw new BrowserError("state_mismatch");
+  if (r.authorization.state !== state) throw new BrowserError("state_mismatch"); // 1.59: a result with no state is no result of ours
   if (!r.authorization.id_token) throw new BrowserError("sign_in_failed");
   return r.authorization.id_token;
 }

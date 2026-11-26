@@ -8,7 +8,7 @@ struct BrowserCase: Sendable, CustomTestStringConvertible {
     let name: String
     let qr: String
     let ok: Bool
-    let id: String?, key: String?, provider: String?, token: String?
+    let id: String?, key: String?, provider: String?, exp: String?, s: String?, token: String?
     var testDescription: String { name }
 }
 
@@ -22,7 +22,7 @@ enum BrowserVectors {
     static var cases: [BrowserCase] {
         (root["cases"] as! [[String: Any]]).map {
             BrowserCase(name: $0["name"] as! String, qr: $0["qr"] as! String, ok: $0["ok"] as! Bool,
-                        id: $0["id"] as? String, key: $0["key"] as? String, provider: $0["provider"] as? String, token: $0["token"] as? String)
+                        id: $0["id"] as? String, key: $0["key"] as? String, provider: $0["provider"] as? String, exp: $0["exp"] as? String, s: $0["s"] as? String, token: $0["token"] as? String)
         }
     }
 }
@@ -32,12 +32,14 @@ enum BW {
     static let clock: Int64 = 1_795_000_000_000
 
     /// The browser: a fresh key and request id, and the link its page would show, with a token of `sub` (nonce: the browser's own unless told otherwise).
-    static func link(provider: String = "google", sub: String = "acct-1", nonce: String? = nil, expiresIn: Double = 3000, key: String? = nil) -> (qr: String, key: String) {
+    static func link(provider: String = "google", sub: String = "acct-1", nonce: String? = nil, expiresIn: Double = 3000, key: String? = nil, app: String = LF.appId, consent: Bool = true) -> (qr: String, key: String, id: String, exp: Int64, s: String) {
         let id = Binding.b64u(randomBytes(16))
         let key = key ?? Binding.b64u(P256.Signing.PrivateKey().publicKey.x963Representation)
         let own = localNonce(prefix: "lbw1", id: id + "|" + key)
         let token = LF.idp.token(provider, sub: sub, nonce: nonce ?? own, now: LF.now, expiresIn: expiresIn)
-        return ("https://login-billing.kitepon.dev/join/\(LF.appId)#lbw1:\(id).\(key).\(provider).\(token)", key)
+        // 1.59: the browser's consent; the phone does not check its signature (the server does), it carries it unchanged
+        let exp = clock + 600_000, s = Binding.b64u(randomBytes(64))
+        return ("https://login-billing.kitepon.dev/join/\(app)#lbw1:\(id).\(key).\(provider)." + (consent ? "\(exp).\(s)." : "") + token, key, id, exp, s)
     }
 
     /// A phone signed in to `provider` as acct-1 whose admit goes through a KeyholeClient to `stub`. The phone's own public key comes back too.
@@ -45,8 +47,8 @@ enum BW {
         let keys = DeviceKeys(store: InMemoryPassStore())
         let session = URLSession(configuration: stub.configuration, delegate: NoRedirect(), delegateQueue: nil)
         let client = try KeyholeClient(origin: stub.baseURL, appId: LF.appId, keys: keys, session: session, clock: { clock })
-        var admitter: (@Sendable (Add) async throws -> Void)?
-        if admit { admitter = { @Sendable (add: Add) async throws in try await client.admit(add) } }
+        var admitter: (@Sendable (Add, AdmitConsent) async throws -> Void)?
+        if admit { admitter = { @Sendable (add: Add, consent: AdmitConsent) async throws in try await client.admit(add, consent) } }
         let kh = try LocalKeyholes(appId: LF.appId, keys: keys, admit: admitter)
         let form = LF.device(keyholes: kh, audiences: audiences ?? ["ios-client.apps.googleusercontent.com", "dev.example.app"])
         try await form.signInLocal(provider)
@@ -66,7 +68,8 @@ enum BW {
         #expect(isLibraryQR(c.qr) == c.ok)
         if c.ok {
             let b = try BrowserQR.parse(c.qr)
-            #expect(b == BrowserQR(id: c.id!, key: c.key!, provider: c.provider!, token: c.token!))
+            #expect(b.id == c.id! && b.key == c.key! && b.provider == c.provider! && b.token == c.token!)
+            #expect(b.consent == AdmitConsent(id: c.id!, exp: Int64(c.exp!)!, s: c.s!)) // 1.59
             #expect(b.nonce == Binding.b64u(Data(SHA256.hash(data: Data("lbw1|\(c.id!)|\(c.key!)".utf8)))))
         } else {
             #expect(throws: LoginBillingError(code: "qr_invalid")) { try BrowserQR.parse(c.qr) }
@@ -80,14 +83,17 @@ enum BW {
     @Test(arguments: ["google", "apple"]) func theParentPhoneSignsTheAddAndPostsItSignedWithItsOwnKey(_ provider: String) async throws {
         let stub = BW.admitted()
         let phone = try await BW.phone(provider, stub: stub)
-        let (qr, browserKey) = BW.link(provider: provider)
+        let (qr, browserKey, id, exp, s) = BW.link(provider: provider)
         let seen = Locked(false)
         #expect(try await phone.form.answerBrowser(qr: qr, confirm: { seen.value = true; return true }) == .sent)
         #expect(seen.value)
         let call = try #require(stub.seen.first)
         #expect(stub.seen.count == 1 && call.path == "keys/admit")
-        struct Body: Decodable { let add: Add }
-        let add = try JSONDecoder().decode(Body.self, from: Data(call.rawBody.utf8)).add
+        struct Body: Decodable { let add: Add; let consent: AdmitConsent }
+        let body = try JSONDecoder().decode(Body.self, from: Data(call.rawBody.utf8))
+        let add = body.add
+        // 1.59: the consent of the QR, unchanged, beside the add
+        #expect(body.consent == AdmitConsent(id: id, exp: exp, s: s))
         #expect(Keyholes.verifyAdd(appId: LF.appId, add))
         #expect(add.key == browserKey && add.role == .child && add.signer == phone.pub)
         #expect(add.issued == Int64(LF.now.timeIntervalSince1970 * 1000))
@@ -120,7 +126,7 @@ enum BW {
 
     @Test(arguments: [
         "another account", "expired", "wrong nonce", "token of another provider", "another audience", "not a browser qr",
-        "signed out", "signed out while confirming", "no key", "no admit",
+        "signed out", "signed out while confirming", "no key", "no admit", "another app", "no consent",
     ]) func theseAreRefusedWithTheirCodeAndNothingIsSent(_ kind: String) async throws {
         let stub = BW.admitted()
         // the audience case: a phone whose audiences hold only Apple's bundle id reads a Google browser's token
@@ -131,9 +137,11 @@ enum BW {
         case "wrong nonce": (BW.link(nonce: localNonce(prefix: "lbw1", id: "x|y")).qr, "other_request")
         case "token of another provider": (BW.link(provider: "apple").qr.replacingOccurrences(of: ".apple.", with: ".google."), "request_invalid")
         case "another audience": (BW.link().qr, "request_invalid")
-        case "not a browser qr": ("https://login-billing.kitepon.dev/join/app-1#lbw1:x.y.google.a.b.c", "qr_invalid")
+        case "not a browser qr": ("https://login-billing.kitepon.dev/join/app-1#lbw1:x.y.google.1.s.a.b.c", "qr_invalid")
         case "signed out", "signed out while confirming": (BW.link().qr, "signin_required")
         case "no key": (BW.link().qr, "no_key")
+        case "another app": (BW.link(app: "dev.other.app").qr, "wrong_app")
+        case "no consent": (BW.link(consent: false).qr, "qr_invalid") // the QR of 0.24.0
         default: (BW.link().qr, "admit_missing")
         }
         if kind == "signed out" { try await phone.form.signOutLocal() }

@@ -30,6 +30,9 @@ class BrowserQrTest {
                 assertEquals(name, c["key"]!!.jsonPrimitive.content, p.key)
                 assertEquals(name, c["provider"]!!.jsonPrimitive.content, p.provider)
                 assertEquals(name, c["token"]!!.jsonPrimitive.content, p.token)
+                assertEquals(name, c["exp"]!!.jsonPrimitive.content.toLong(), p.consent.exp) // 1.59
+                assertEquals(name, c["s"]!!.jsonPrimitive.content, p.consent.s)
+                assertEquals(name, p.id, p.consent.id)
                 assertTrue(name, isBrowserQR(qr)); assertTrue(name, isLibraryQR(qr))
             } else {
                 assertEquals(name, "qr_invalid", try { parseBrowserQr(qr); "none" } catch (e: LoginBillingException) { e.code })

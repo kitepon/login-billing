@@ -67,7 +67,11 @@ public final class KeyholeClient: @unchecked Sendable {
     public func sendAdd(_ add: Add) async throws -> KeyholeEntry { try await post("keys/accept", ["add": add]) }
 
     /// 1.57: a parent phone admits a browser: sends the add it signed for the browser's key (role child) to keys/admit; the browser's key becomes a child of this phone's entry.
-    public func admit(_ add: Add) async throws { _ = try await post("keys/admit", ["add": add]) as Empty }
+    /// 1.59: with the browser's own consent from its QR, unchanged; the server refuses an admit the browser did not consent to (consent_invalid).
+    public func admit(_ add: Add, _ consent: AdmitConsent) async throws {
+        struct Body: Encodable { let add: Add; let consent: AdmitConsent }
+        _ = try await post("keys/admit", Body(add: add, consent: consent)) as Empty
+    }
 
     /// A parent removes every other keyhole of its entry; answers how many.
     public func signOutOthers() async throws -> Int { (try await post("keys/others", Empty()) as Removed).removed }

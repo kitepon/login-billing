@@ -36,10 +36,13 @@ try {
   const issued = Date.now();
   const add = { key: browser.pub, role: "child", issued, signer: parent.pub };
   add.s = sig(parent, ["lbk1", "add", APP, add.key, add.role, issued, add.signer].join("\n"));
-  const admit = request(parent, "admit", { add });
+  const id = randomBytes(16).toString("base64url"), exp = issued + 600000;
+  const consent = { id, exp, s: sig(browser, ["lbk1/admit-consent", APP, browser.pub, id, exp].join("/")) }; // 1.59: the browser's own word
+  assert.deepEqual(await post(parent, "admit", { add }), [403, { error: "consent_invalid" }]);
+  const admit = request(parent, "admit", { add, consent });
   assert.deepEqual(await call(admit, "admit"), [200, { entry: started.entry, role: "child" }]);
   assert.deepEqual(await call(admit, "admit"), [401, { error: "key_replayed" }]);
-  assert.deepEqual(await post(parent, "admit", { add }), [409, { error: "add_used" }]);
+  assert.deepEqual(await post(parent, "admit", { add, consent }), [409, { error: "add_used" }]);
   assert.deepEqual(await post(browser, "me"), [200, { entry: started.entry, role: "child" }]);
   assert.deepEqual(await post(parent, "others"), [200, { removed: 1 }]);
   assert.deepEqual(await post(browser, "me"), [401, { error: "not_signed_in" }]);

@@ -8,7 +8,7 @@ import { BrowserDevice, BrowserError, MemoryKeyStore, type KeyStore, type Provid
 const APP = "dev.example.app";
 const ORIGIN = "https://api.example.com";
 const KEYS = ORIGIN + "/p/keys/";
-const V = JSON.parse(readFileSync(new URL("../../../vectors/browser/cases.json", import.meta.url), "utf8")) as { cases: { name: string; qr: string; ok: boolean; id?: string; key?: string; provider?: string; token?: string }[] };
+const V = JSON.parse(readFileSync(new URL("../../../vectors/browser/cases.json", import.meta.url), "utf8")) as { cases: { name: string; qr: string; ok: boolean; id?: string; key?: string; provider?: string; exp?: string; s?: string; token?: string }[] };
 
 const b64u = (b: Uint8Array) => Buffer.from(b).toString("base64url");
 const part = (o: unknown) => Buffer.from(typeof o === "string" ? o : JSON.stringify(o)).toString("base64url");
@@ -39,26 +39,26 @@ function parseLink(text: string) {
   const m = /^https:\/\/login-billing\.kitepon\.dev\/join\/([A-Za-z0-9._-]{1,128})#lbw1:(.*)$/.exec(text);
   if (!m) return undefined;
   const f = m[2]!.split(".");
-  if (f.length < 4) return undefined;
-  const [id, key, provider] = f as [string, string, string];
-  const token = f.slice(3).join(".");
+  if (f.length < 6) return undefined;
+  const [id, key, provider, exp, s] = f as [string, string, string, string, string];
+  const token = f.slice(5).join(".");
   const canon = (s: string, n: number) => { const b = Buffer.from(s, "base64url"); return b.length === n && b.toString("base64url") === s; };
-  if (!canon(id, 16) || !canon(key, 65) || (provider !== "google" && provider !== "apple")) return undefined;
+  if (!canon(id, 16) || !canon(key, 65) || (provider !== "google" && provider !== "apple") || !/^[1-9][0-9]{0,14}$/.test(exp) || !canon(s, 64)) return undefined;
   const raw = Buffer.from(key, "base64url");
   try { createPublicKey({ key: { kty: "EC", crv: "P-256", x: raw.subarray(1, 33).toString("base64url"), y: raw.subarray(33).toString("base64url") }, format: "jwk" }); } catch { return undefined; }
   if (raw[0] !== 4 || token.split(".").length !== 3 || token.split(".").some((p) => p === "")) return undefined;
-  return { appId: m[1]!, id, key, provider, token };
+  return { appId: m[1]!, id, key, provider, exp, s, token };
 }
 
 test("the shared vectors: the parser takes exactly the ok cases", () => {
   for (const c of V.cases) {
     const p = parseLink(c.qr);
     assert.equal(p !== undefined, c.ok, c.name);
-    if (c.ok) assert.deepEqual([p!.id, p!.key, p!.provider, p!.token], [c.id, c.key, c.provider, c.token], c.name);
+    if (c.ok) assert.deepEqual([p!.id, p!.key, p!.provider, p!.exp, p!.s, p!.token], [c.id, c.key, c.provider, c.exp, c.s, c.token], c.name);
   }
 });
 
-test("makeRequest builds the join link of the app id with the four fields; the nonce is the SHA-256 of lbw1|id|key; the token is the one signIn gave", async () => {
+test("makeRequest builds the join link of the app id with the six fields; the nonce is the SHA-256 of lbw1|id|key; the token is the one signIn gave", async () => {
   for (const provider of ["google", "apple"] as Provider[]) {
     const asked: string[] = [];
     const tokens: string[] = [];
@@ -70,6 +70,12 @@ test("makeRequest builds the join link of the app id with the four fields; the n
     assert.equal(asked.length, 1);
     assert.equal(asked[0], nonceOf(r.id, p.key));
     assert.equal(Buffer.from(r.id, "base64url").length, 16);
+    // 1.59: the consent is the browser's own signature over its text, with an exp 10 minutes ahead
+    assert.ok(Math.abs(Number(p.exp) - (Date.now() + 600_000)) < 5_000);
+    const raw = Buffer.from(p.key, "base64url");
+    const pub = createPublicKey({ key: { kty: "EC", crv: "P-256", x: raw.subarray(1, 33).toString("base64url"), y: raw.subarray(33).toString("base64url") }, format: "jwk" });
+    assert.ok(verify("sha256", Buffer.from(["lbk1/admit-consent", APP, p.key, r.id, p.exp].join("/")), { key: pub, dsaEncoding: "ieee-p1363" }, Buffer.from(p.s, "base64url")));
+    assert.ok(BigInt("0x" + Buffer.from(p.s, "base64url").subarray(32).toString("hex")) <= BigInt("0x7FFFFFFF800000007FFFFFFFFFFFFFFFDE737D56D38BCF4279DCE5617E3192A8"), "low s");
     assert.ok(r.svg.startsWith("<svg "));
   }
 });
@@ -239,13 +245,23 @@ test("me: not admitted is undefined; after a parent's admit it is the entry and 
 
   const r = await dev.makeRequest({ provider: "google", signIn: signInAs("s1") });
   assert.equal(await dev.me(), undefined);
-  const { key } = parseLink(r.qr)!;
+  const { key, id, exp, s } = parseLink(r.qr)!;
   const add = await signAdd(pair, pk, key, Date.now());
-  const res = await call(parent, "admit", { add });
+  // 1.59: the phone carries the QR's consent unchanged
+  const res = await call(parent, "admit", { add, consent: { id, exp: Number(exp), s } });
   assert.deepEqual([res.status, await res.json()], [200, { entry: started.entry, role: "child" }]);
   assert.deepEqual(await dev.me(), { entry: started.entry, role: "child" });
   await dev.leave();
   assert.equal(await dev.me(), undefined);
+});
+
+test("1.59: me and leave never follow a redirect (redirect \"error\"); a fetch that refuses one is request_failed's cause, not a followed answer", async () => {
+  const seen: (RequestRedirect | undefined)[] = [];
+  const dev = new BrowserDevice(APP, new MemoryKeyStore(), { keysUrl: KEYS, fetch: (async (_u: string, init: RequestInit) => { seen.push(init.redirect); return new Response(JSON.stringify({}), { status: 200 }); }) as unknown as typeof fetch });
+  await dev.makeRequest({ provider: "google", signIn: signInAs("s1") });
+  await dev.leave();
+  await dev.me().catch(() => undefined);
+  assert.deepEqual(seen, ["error", "error"]);
 });
 
 test("me and leave with no key kept are no_key; a server refusal is thrown with its code", async () => {
