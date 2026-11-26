@@ -47,6 +47,7 @@ test("signInApple: init with usePopup, the nonce and no scope, then the token of
   let next: () => Promise<unknown> = async () => ({ authorization: { id_token: "h.p.s" } });
   g.AppleID = { auth: { init: (o: Record<string, unknown>) => { init = o; }, signIn: () => next() } };
   try {
+    next = async () => ({ authorization: { id_token: "h.p.s", state: (init!.state as string) } });
     assert.equal(await signInApple({ clientId: "svc", redirectUri: "https://app.example.com/login" }, "N"), "h.p.s");
     assert.equal(init!.clientId, "svc");
     assert.equal(init!.redirectURI, "https://app.example.com/login");
@@ -57,6 +58,8 @@ test("signInApple: init with usePopup, the nonce and no scope, then the token of
     next = async () => { throw { error: "popup_closed_by_user" }; };
     await assert.rejects(signInApple({ clientId: "svc", redirectUri: "r" }, "N"), code("popup_closed"));
     next = async () => ({ authorization: { id_token: "h.p.s", state: "other" } });
+    await assert.rejects(signInApple({ clientId: "svc", redirectUri: "r" }, "N"), code("state_mismatch"));
+    next = async () => ({ authorization: { id_token: "h.p.s" } }); // 1.59: no state is no result of ours
     await assert.rejects(signInApple({ clientId: "svc", redirectUri: "r" }, "N"), code("state_mismatch"));
     delete g.AppleID;
     await assert.rejects(signInApple({ clientId: "svc", redirectUri: "r" }, "N"), code("apple_js_missing"));

@@ -166,23 +166,32 @@ fun isLibraryQR(text: String): Boolean =
 /** 1.57: true for a browser's join link that [parseBrowserQr] takes (the bare lbw1 text is not one). */
 fun isBrowserQR(text: String): Boolean = text.startsWith(JOIN_PREFIX) && runCatching { parseBrowserQr(text) }.isSuccess
 
-/** What a browser's QR says (1.57): the request id, the browser's public key (b64u of the 65-byte point), "google" or "apple", and the identity token the browser made for them. The role is always child. */
-class BrowserQr(val id: String, val key: String, val provider: String, val token: String) {
+/** 1.59: the browser's own consent to be admitted: its signature [s] (b64u of 64 bytes) with its key over lbk1/admit-consent/<appId>/<key>/<id>/<exp>. The phone carries it unchanged; the server checks it. */
+class AdmitConsent(val id: String, val exp: Long, val s: String) {
+    override fun toString() = "AdmitConsent"
+}
+
+/** What a browser's QR says (1.57): the app id of the join link, the request id, the browser's public key (b64u of the 65-byte point), "google" or "apple", the browser's [consent] (1.59), and the identity token the browser made for them. The role is always child. */
+class BrowserQr(val appId: String, val id: String, val key: String, val provider: String, val consent: AdmitConsent, val token: String) {
     override fun toString() = "BrowserQr"
 }
 
-/** The phone's reading of a browser's QR: the join link whose fragment is lbw1:<id>.<key>.<provider>.<token>; anything else is qr_invalid. */
+private val CONSENT_EXP = Regex("[1-9][0-9]{0,14}")
+
+/** The phone's reading of a browser's QR: the join link whose fragment is lbw1:<id>.<key>.<provider>.<exp>.<s>.<token> (1.59); anything else is qr_invalid. */
 fun parseBrowserQr(text: String): BrowserQr {
     fun bad(): Nothing = throw LoginBillingException("qr_invalid")
     if (!text.startsWith(JOIN_PREFIX)) bad()
     val (path, fragment) = text.removePrefix(JOIN_PREFIX).split('#', limit = 2).takeIf { it.size == 2 } ?: bad()
     if (!JOIN_APP_ID.matches(path) || !fragment.startsWith("lbw1:")) bad()
-    val parts = fragment.removePrefix("lbw1:").split('.', limit = 4)
-    if (parts.size != 4) bad()
-    val (id, key, provider, token) = parts
+    val parts = fragment.removePrefix("lbw1:").split('.', limit = 6)
+    if (parts.size != 6) bad()
+    val (id, key, provider, exp, s) = parts
+    val token = parts[5]
     if (Keyholes.unb64u(id)?.size != 16 || !Keyholes.isPoint(key) || (provider != "google" && provider != "apple")) bad()
+    if (!CONSENT_EXP.matches(exp) || Keyholes.unb64u(s)?.size != 64) bad()
     if (token.split('.').let { it.size != 3 || it.any(String::isEmpty) }) bad()
-    return BrowserQr(id, key, provider, token)
+    return BrowserQr(path, id, key, provider, AdmitConsent(id, exp.toLong(), s), token)
 }
 
 /** The phone's reading of a QR; anything that is not a 1.36 QR is qr_invalid. */
@@ -481,6 +490,7 @@ class LocalPhone(
     suspend fun answerBrowser(text: String, own: () -> Pair<String, String>?, confirm: suspend (role: String) -> Boolean): LocalAnswered {
         val qr = parseBrowserQr(text)
         val admit = keyholes?.admit ?: throw LoginBillingException("admit_missing")
+        if (qr.appId != keyholes.appId) throw LoginBillingException("wrong_app") // 1.59: another app's link is never answered
         val claims = withContext(Dispatchers.IO) { verifyIdentityToken(qr.token, qr.provider, jwks.keys(qr.provider), audiences, localNonce("lbw1", "${qr.id}|${qr.key}"), clock.instant()) }
         val checked = own() ?: throw LoginBillingException("signin_required")
         if (checked.first != qr.provider || claims.sub != checked.second) throw LoginBillingException("other_account")
@@ -489,7 +499,7 @@ class LocalPhone(
         val now = own() ?: throw LoginBillingException("signin_required")
         if (now != checked) throw LoginBillingException("other_account")
         val signer = keyholes.keys.keptFor(checked.first, checked.second) ?: throw LoginBillingException("no_key")
-        admit.admit(Keyholes.signAdd(keyholes.appId, signer, qr.key, "child", clock.millis()))
+        admit.admit(Keyholes.signAdd(keyholes.appId, signer, qr.key, "child", clock.millis()), qr.consent)
         return LocalAnswered.Taken
     }
 

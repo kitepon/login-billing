@@ -10,17 +10,19 @@ const ORIGIN = "https://api.example.com";
 const T0 = 1_795_000_000_000;
 
 interface Dev { priv: KeyObject; pub: string }
+const devs = new Map<string, Dev>(); // every device made here, so that a browser's consent can be signed for an add's key
 const b64u = (b: Buffer | Uint8Array) => Buffer.from(b).toString("base64url");
 function fromD(d: string): Dev {
   const pkcs8 = Buffer.concat([Buffer.from("3041020100301306072a8648ce3d020106082a8648ce3d030107042730250201010420", "hex"), Buffer.from(d, "base64url")]);
   const priv = createPrivateKey({ key: pkcs8, format: "der", type: "pkcs8" });
-  return { priv, pub: pubOf(priv) };
+  return known({ priv, pub: pubOf(priv) });
 }
 function pubOf(priv: KeyObject): string {
   const jwk = createPublicKey(priv).export({ format: "jwk" });
   return b64u(Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x!, "base64url"), Buffer.from(jwk.y!, "base64url")]));
 }
-const fresh = (): Dev => { const priv = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey; return { priv, pub: pubOf(priv) }; };
+const known = (d: Dev): Dev => (devs.set(d.pub, d), d);
+const fresh = (): Dev => { const priv = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey; return known({ priv, pub: pubOf(priv) }); };
 // 1.48 K3: every part signs with low s; twin(s) is the high-s form of the same signature.
 const N = BigInt("0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551");
 const withS = (b: Buffer, s: bigint) => Buffer.concat([b.subarray(0, 32), Buffer.from(s.toString(16).padStart(64, "0"), "hex")]);
@@ -46,6 +48,10 @@ function makeAdd(signer: Dev, key: string, role: "parent" | "child", issued: num
   return { ...a, s: sig(signer, addText(a)) };
 }
 
+// 1.59: the browser's own consent for the add's key: signed by that key over lbk1/admit-consent/<appId>/<key>/<id>/<exp>.
+const consentFor = (d: Dev, id: string, exp: number, app = APP) => ({ id, exp, s: sig(d, ["lbk1/admit-consent", app, d.pub, id, String(exp)].join("/")) });
+const rid = () => b64u(randomBytes(16));
+
 function setup() {
   const clock = { t: T0 };
   const now = () => clock.t;
@@ -54,6 +60,9 @@ function setup() {
   let ids = 0;
   const kh = createKeyholes({ appId: APP, origin: ORIGIN, store, now, onEvent: (e) => { events.push(e); }, random: (n) => new Uint8Array(n).fill(++ids) });
   const call = async (d: Dev, route: string, body: unknown = {}, o: SignOpts = {}) => {
+    // an admit that names no consent gets the add key's own valid one (when that key was made here); pass `consent` (even null) to send exactly that
+    const b = body as { add?: { key?: string }; consent?: unknown };
+    if (route === "admit" && b.add && !("consent" in b) && devs.has(b.add.key!)) body = { ...b, consent: consentFor(devs.get(b.add.key!)!, rid(), clock.t + 600_000) };
     const r = await kh.handle(signedReq(d, "POST", "/p/keys/" + route, body, clock.t, o));
     return { status: r.status, body: (await r.json()) as Record<string, unknown> };
   };
@@ -492,7 +501,7 @@ test("me: a request nonce is used once (key_replayed); a bad signature is key_in
 test("admit: the same request nonce twice is key_replayed", async () => {
   const { kh, clock } = setup();
   await kh.handle(signedReq(parent, "POST", "/keys/start", { role: "parent" }, clock.t));
-  const rq = signedReq(parent, "POST", "/keys/admit", { add: makeAdd(parent, child.pub, "child", clock.t) }, clock.t);
+  const rq = signedReq(parent, "POST", "/keys/admit", { add: makeAdd(parent, child.pub, "child", clock.t), consent: consentFor(child, rid(), clock.t + 600_000) }, clock.t);
   assert.equal((await kh.handle(rq)).status, 200);
   const again = await kh.handle(rq);
   assert.deepEqual([again.status, await again.json()], [401, { error: "key_replayed" }]);
@@ -576,4 +585,81 @@ test("routes: only POST on the six routes; anything else is not_found without a 
   assert.equal(r2.status, 404);
   const r3 = await kh.handle({ method: "POST", path: "/p/keys/start", headers: {}, body: new Uint8Array() });
   assert.deepEqual([r3.status, await r3.json()], [401, { error: "key_invalid" }]);
+});
+
+
+// ---- the browser's consent (1.59, Airi's B1 on 0.24.0)
+
+const refused = { status: 403, body: { error: "consent_invalid" } };
+
+test("admit 1.59: a stranger who saw a browser's QR cannot admit, move or pre-empt its key (fails on 0.24.0, where any parent's add was taken)", async () => {
+  const { call, store, events, clock } = await twoEntries();
+  const E = store.keyhole(parent.pub)!.entry;
+  await call(stranger, "start", { role: "parent" });
+  const E2 = store.keyhole(stranger.pub)!.entry;
+  events.length = 0;
+  // pre-empt: the key is in no entry yet
+  assert.deepEqual(await call(stranger, "admit", { add: makeAdd(stranger, child.pub, "child", clock.t), consent: null }), refused);
+  assert.deepEqual(await call(stranger, "admit", { add: makeAdd(stranger, child.pub, "child", clock.t) , consent: consentFor(stranger, rid(), clock.t + 600_000) }), refused, "a consent signed by another key");
+  assert.equal(store.keyhole(child.pub), undefined);
+  // the browser is admitted into the parent's entry, with its own consent
+  assert.equal((await call(parent, "admit", { add: makeAdd(parent, child.pub, "child", clock.t) })).status, 200);
+  events.length = 0;
+  // move: a key already admitted stays where its browser put it
+  assert.deepEqual(await call(stranger, "admit", { add: makeAdd(stranger, child.pub, "child", clock.t + 1), consent: null }), refused);
+  assert.deepEqual(store.keyhole(child.pub), { entry: E, role: "child" });
+  // absorb: a parent's key with its devices
+  const other = fresh();
+  await call(other, "start", { role: "parent" });
+  events.length = 0;
+  assert.deepEqual(await call(stranger, "admit", { add: makeAdd(stranger, other.pub, "child", clock.t + 2), consent: consentFor(stranger, rid(), clock.t + 600_000) }), refused);
+  assert.notEqual(store.keyhole(other.pub)!.entry, E2);
+  assert.deepEqual(events, []);
+});
+
+test("admit 1.59: no consent, a replayed, an expired, another key's, another app's and a tampered consent change nothing; a valid one is taken once", async () => {
+  const { call, store, events, clock } = await twoEntries();
+  const E = store.keyhole(parent.pub)!.entry;
+  const add = (n = 0) => makeAdd(parent, child.pub, "child", clock.t + n);
+  const id = rid(), exp = clock.t + 600_000;
+  const good = consentFor(child, id, exp);
+  for (const [name, consent] of [
+    ["missing", null],
+    ["not an object", "yes"],
+    ["another key's", consentFor(stranger, id, exp)],
+    ["another app's", consentFor(child, id, exp, "other.app")],
+    ["another exp", { ...good, exp: exp + 1 }],
+    ["another id", { ...good, id: rid() }],
+    ["expired", consentFor(child, id, clock.t - 1)],
+    ["too far ahead", consentFor(child, id, clock.t + 1_200_001)],
+    ["id not 16 bytes", consentFor(child, "AAAA", exp)],
+    ["exp not a number", { ...good, exp: String(exp) }],
+    ["high-s twin", { ...good, s: twin(good.s) }],
+  ] as const) assert.deepEqual(await call(parent, "admit", { add: add(), consent }), refused, name);
+  assert.equal(store.keyhole(child.pub), undefined);
+  assert.deepEqual(events, []);
+  // a refusal after the consent was checked (the add is out of time) does not spend it
+  assert.deepEqual(await call(parent, "admit", { add: makeAdd(parent, child.pub, "child", clock.t - 600_001), consent: good }), { status: 401, body: { error: "time_off", now: clock.t } });
+  assert.deepEqual(await call(parent, "admit", { add: add(1), consent: good }), { status: 200, body: { entry: E, role: "child" } });
+  // spent: the same consent with a new add is refused, also for another entry's parent, and nothing moves
+  await call(stranger, "start", { role: "parent" });
+  assert.deepEqual(await call(parent, "admit", { add: add(2), consent: good }), refused);
+  assert.deepEqual(await call(stranger, "admit", { add: makeAdd(stranger, child.pub, "child", clock.t + 3), consent: good }), refused);
+  assert.deepEqual(store.keyhole(child.pub), { entry: E, role: "child" });
+  // the last instant of exp still counts; one more ms does not
+  clock.t = exp;
+  assert.deepEqual(await call(parent, "admit", { add: makeAdd(parent, child.pub, "child", clock.t), consent: consentFor(child, rid(), exp) }), { status: 200, body: { entry: E, role: "child" } });
+  clock.t = exp + 1;
+  assert.deepEqual(await call(parent, "admit", { add: makeAdd(parent, child.pub, "child", clock.t), consent: consentFor(child, rid(), exp) }), refused);
+});
+
+test("admit 1.59: a spent consent stays spent until its exp is past, so it cannot come back with the same id", async () => {
+  const { call, store, clock } = await twoEntries();
+  const id = rid(), exp = clock.t + 600_000;
+  const c = consentFor(child, id, exp);
+  assert.equal((await call(parent, "admit", { add: makeAdd(parent, child.pub, "child", clock.t), consent: c })).status, 200);
+  await call(child, "leave");
+  assert.equal(store.keyhole(child.pub), undefined);
+  assert.deepEqual(await call(parent, "admit", { add: makeAdd(parent, child.pub, "child", clock.t + 1), consent: c }), refused, "a browser that left needs a new consent");
+  assert.equal((await call(parent, "admit", { add: makeAdd(parent, child.pub, "child", clock.t + 2), consent: consentFor(child, rid(), exp) })).status, 200);
 });

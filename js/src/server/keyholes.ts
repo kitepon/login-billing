@@ -80,6 +80,7 @@ const STATUS = {
   not_parent: 403,
   add_not_yours: 403,
   add_invalid: 403,
+  consent_invalid: 403,
   signer_not_parent: 403,
   not_found: 404,
   already_in_entry: 409,
@@ -106,6 +107,8 @@ const fail = (code: KeyholeErrorCode, now?: number): never => { throw new Keyhol
 
 const SKEW_MS = 120_000;
 const ADD_WINDOW_MS = 600_000;
+// 1.59: the browser gives its consent 10 minutes; the server allows 10 more for the browser's clock.
+const CONSENT_AHEAD_MS = 1_200_000;
 const HEADER = /^v1 k=([A-Za-z0-9_-]{87}) t=(0|[1-9][0-9]{0,14}) n=([A-Za-z0-9_-]{22}) s=([A-Za-z0-9_-]{86})$/;
 const PUB = /^[A-Za-z0-9_-]{87}$/;
 const SIG = /^[A-Za-z0-9_-]{86}$/;
@@ -257,7 +260,18 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
     return join(key, add.role, add.signer, into.entry);
   }
 
-  /** 1.57: a browser's key is admitted as a child by a parent through the product's server; the caller is the parent, the add names the browser's key. */
+  /** 1.59: the browser's own consent (body.consent), verified under the key being admitted; undefined on any fault. It is not spent here. */
+  async function consentOf(body: Record<string, unknown>, key: string): Promise<{ id: string; exp: number } | undefined> {
+    const c = body.consent as Record<string, unknown> | null | undefined;
+    if (typeof c !== "object" || c === null || Array.isArray(c)) return undefined;
+    const { id, exp, s } = c;
+    if (typeof id !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(id) || !canonical(id) || typeof exp !== "number" || !Number.isSafeInteger(exp) || typeof s !== "string") return undefined;
+    const at = now();
+    if (exp < at || exp > at + CONSENT_AHEAD_MS) return undefined;
+    return (await verifies(key, ["lbk1/admit-consent", appId, key, id, String(exp)].join("/"), s)) ? { id, exp } : undefined;
+  }
+
+  /** 1.57: a browser's key is admitted as a child by a parent through the product's server; the caller is the parent, the add names the browser's key. 1.59: and the browser's own consent. */
   async function admit(key: string, body: Record<string, unknown>) {
     const add = readAdd(body);
     if (!(await importPub(add.key))) return fail("bad_request");
@@ -265,7 +279,11 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
     if (add.signer !== key) return fail("add_not_yours");
     const caller = await store.keyhole(key);
     if (caller?.role !== "parent") return fail("signer_not_parent");
+    const consent = await consentOf(body, add.key);
+    if (!consent) return fail("consent_invalid");
     const into = await takeAdd(add);
+    // Spent last: a refusal above leaves it usable until exp; the record is per (appId, key, id), whatever the exp.
+    if (!(await store.useOnce(`c:${b64u(await sha256(utf8([appId, add.key, consent.id].join("\n"))))}`, consent.exp))) return fail("consent_invalid");
     return join(add.key, "child", key, into.entry);
   }
 

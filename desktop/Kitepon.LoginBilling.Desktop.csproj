@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Kitepon.LoginBilling.Desktop</RootNamespace>
     <PackageId>Kitepon.LoginBilling.Desktop</PackageId>
-    <Version>0.24.0</Version>
+    <Version>0.24.1</Version>
     <Authors>kitepon</Authors>
     <Description>login-billing for .NET desktop apps (Windows, Linux): the local form (QR, the phone's sealed reply, Google and Apple sign-in with a loopback return) and keyholes.</Description>
     <IsTrimmable>true</IsTrimmable>

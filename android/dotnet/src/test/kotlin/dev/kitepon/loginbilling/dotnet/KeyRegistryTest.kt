@@ -1,6 +1,7 @@
 package dev.kitepon.loginbilling.dotnet
 
 import dev.kitepon.loginbilling.core.Add
+import dev.kitepon.loginbilling.core.AdmitConsent
 import dev.kitepon.loginbilling.core.BrowserAdmit
 import dev.kitepon.loginbilling.core.Keyholes
 import dev.kitepon.loginbilling.core.LoginBillingException
@@ -39,11 +40,12 @@ class KeyRegistryTest {
         val key = MemoryDeviceKeys().keyFor("google", "s")
         val add = Keyholes.signAdd("dev.example.app", key, Keyholes.newSoftwareKey().second, "child", 1L)
         val admit = r.admitFor("shop") // asked for before any client exists
-        assertEquals("admit_missing", try { admit.admit(add); "none" } catch (e: LoginBillingException) { e.code })
+        val consent = AdmitConsent("id", 1L, "s")
+        assertEquals("admit_missing", try { admit.admit(add, consent); "none" } catch (e: LoginBillingException) { e.code })
         val sent = mutableListOf<String>()
-        r.registerAdmit("shop", object : BrowserAdmit { override suspend fun admit(add: Add) { sent += add.key } })
-        admit.admit(add)
-        assertEquals("admit_missing", try { r.admitFor("other").admit(add); "none" } catch (e: LoginBillingException) { e.code })
+        r.registerAdmit("shop", object : BrowserAdmit { override suspend fun admit(add: Add, consent: AdmitConsent) { sent += add.key } })
+        admit.admit(add, consent)
+        assertEquals("admit_missing", try { r.admitFor("other").admit(add, consent); "none" } catch (e: LoginBillingException) { e.code })
         assertEquals(listOf(add.key), sent)
     }
 

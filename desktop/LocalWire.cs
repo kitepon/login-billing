@@ -80,6 +80,7 @@ internal static class LocalWire
     /// <summary>The QR text: "lbq4:" and base64url of the JSON {v, id, k, a, p, h?}.</summary>
     /// <summary>1.49 (11.12): the QR is the library's link, so the phone's own camera opens the product's app; the lbq4 text is in the fragment and never reaches a server.</summary>
     internal const string JoinPrefix = "https://login-billing.kitepon.dev/join/";
+    private static readonly System.Text.RegularExpressions.Regex ConsentExp = new("^[1-9][0-9]{0,14}\\z");
     private static readonly System.Text.RegularExpressions.Regex JoinAppId = new("^[A-Za-z0-9._-]{1,128}\\z");
 
     /// <summary>The join link when the app id fits a path segment, else the bare lbq4 text.</summary>
@@ -120,12 +121,12 @@ internal static class LocalWire
         catch (Exception e) when (LocalProofs.IsBadInput(e) || e is NullReferenceException) { throw new LoginBillingException("qr_invalid"); }
     }
 
-    /// <summary>1.57: what a browser's QR carries: its request id, its key (the 65-byte P-256 point, b64u), the identity provider and the identity token.</summary>
-    internal sealed record BrowserQr(string Id, string Key, string Provider, string Token);
+    /// <summary>1.57: what a browser's QR carries: its request id, its key (the 65-byte P-256 point, b64u), the identity provider, its consent (1.59: exp in ms and the 64-byte signature, b64u) and the identity token.</summary>
+    internal sealed record BrowserQr(string Id, string Key, string Provider, string Exp, string S, string Token);
 
     /// <summary>
-    /// 1.57: the browser's join link https://login-billing.kitepon.dev/join/&lt;appId&gt;#lbw1:&lt;id&gt;.&lt;key&gt;.&lt;provider&gt;.&lt;token&gt; (no bare form): id 16 bytes and key an on-curve 65-byte point, both canonical base64url;
-    /// provider google or apple; token three non-empty parts. Anything else is qr_invalid. A desktop has no phone role and never answers it; this only tells the library's QR from a foreign one.
+    /// 1.57: the browser's join link https://login-billing.kitepon.dev/join/&lt;appId&gt;#lbw1:&lt;id&gt;.&lt;key&gt;.&lt;provider&gt;.&lt;exp&gt;.&lt;s&gt;.&lt;token&gt; (no bare form): id 16 bytes and key an on-curve 65-byte point, both canonical base64url;
+    /// provider google or apple; exp 1 to 15 digits with no leading zero; s canonical base64url of 64 bytes; token three non-empty parts. Anything else is qr_invalid. A desktop has no phone role and never answers it; this only tells the library's QR from a foreign one.
     /// </summary>
     internal static BrowserQr ParseBrowserQr(string qr)
     {
@@ -135,12 +136,13 @@ internal static class LocalWire
             var rest = qr[JoinPrefix.Length..];
             var cut = rest.IndexOf('#');
             if (cut < 0 || !JoinAppId.IsMatch(rest[..cut]) || !rest[(cut + 1)..].StartsWith("lbw1:", StringComparison.Ordinal)) throw new FormatException();
-            var parts = rest[(cut + 6)..].Split('.', 4);
-            if (parts.Length != 4 || Keyholes.Canonical(parts[0]) is not { Length: 16 } || !Keyholes.IsPoint(parts[1]) || parts[2] is not ("google" or "apple")
-                || parts[3].Split('.') is not { Length: 3 } jwt || jwt.Any(p => p.Length == 0)) throw new FormatException();
+            var parts = rest[(cut + 6)..].Split('.', 6);
+            if (parts.Length != 6 || Keyholes.Canonical(parts[0]) is not { Length: 16 } || !Keyholes.IsPoint(parts[1]) || parts[2] is not ("google" or "apple")
+                || !ConsentExp.IsMatch(parts[3]) || Keyholes.Canonical(parts[4]) is not { Length: 64 }
+                || parts[5].Split('.') is not { Length: 3 } jwt || jwt.Any(p => p.Length == 0)) throw new FormatException();
             var p = Keyholes.Canonical(parts[1])!;
             using var onCurve = ECDsa.Create(new ECParameters { Curve = ECCurve.NamedCurves.nistP256, Q = new ECPoint { X = p[1..33], Y = p[33..] } }); // throws when the point is not on the curve
-            return new BrowserQr(parts[0], parts[1], parts[2], parts[3]);
+            return new BrowserQr(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]);
         }
         catch (Exception e) when (LocalProofs.IsBadInput(e) || e is NullReferenceException) { throw new LoginBillingException("qr_invalid"); }
     }

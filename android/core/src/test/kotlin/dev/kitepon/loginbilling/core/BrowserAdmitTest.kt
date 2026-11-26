@@ -43,8 +43,12 @@ class BrowserAdmitTest : ServerTest() {
     private fun nonce(id: String = this.id, key: String = browserKey) = localNonce("lbw1", "$id|$key")
     private fun issuer(provider: String) = if (provider == "apple") "https://appleid.apple.com" else "https://accounts.google.com"
 
-    private fun qr(provider: String = "google", sub: String = "subject-A", nonce: String = nonce(), at: Instant = clock.instant(), audience: String = aud, id: String = this.id, token: String? = null) =
-        "${JOIN_PREFIX}$appId#lbw1:$id.$browserKey.$provider.${token ?: jwt(issuer(provider), sub, nonce, at, audience)}"
+    // 1.59: the browser's consent travels in the QR; the phone does not check it (the server does), it carries it unchanged
+    private val consentExp = now + 600_000
+    private val consentS = Binding.b64u(randomBytes(64))
+
+    private fun qr(provider: String = "google", sub: String = "subject-A", nonce: String = nonce(), at: Instant = clock.instant(), audience: String = aud, id: String = this.id, token: String? = null, app: String = appId) =
+        "${JOIN_PREFIX}$app#lbw1:$id.$browserKey.$provider.$consentExp.$consentS.${token ?: jwt(issuer(provider), sub, nonce, at, audience)}"
 
     private val phoneKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
     private val client = KeyholeClient(origin, appId, phoneKeys, wire, clock)
@@ -66,6 +70,10 @@ class BrowserAdmitTest : ServerTest() {
         val add = Add(sent["key"]!!.jsonPrimitive.content, sent["role"]!!.jsonPrimitive.content, sent["issued"]!!.jsonPrimitive.long, sent["signer"]!!.jsonPrimitive.content, sent["s"]!!.jsonPrimitive.content)
         assertTrue(Keyholes.verifyAdd(appId, add))
         assertEquals(browserKey, add.key); assertEquals("child", add.role); assertEquals(phoneKey, add.signer); assertEquals(now, add.issued)
+        // 1.59: the consent of the QR, unchanged, beside the add
+        val consent = req.json()["consent"]!!.jsonObject
+        assertEquals(listOf("id", "exp", "s"), consent.keys.toList())
+        assertEquals(id, consent["id"]!!.jsonPrimitive.content); assertEquals(consentExp, consent["exp"]!!.jsonPrimitive.long); assertEquals(consentS, consent["s"]!!.jsonPrimitive.content)
     }
 
     @Test fun aGoogleBrowserIsAdmittedAsAChild() = runBlocking {
@@ -104,6 +112,18 @@ class BrowserAdmitTest : ServerTest() {
             assertEquals(name, code, failure { phone().answerBrowser(text, own()) { error("not asked") } }.code)
         }
         assertEquals("signin_required", failure { phone().answerBrowser(qr(), own(null)) { error("not asked") } }.code)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun aLinkOfAnotherAppIsWrongAppBeforeTheTokenIsLookedAtOrAnythingIsAsked() = runBlocking {
+        assertEquals("wrong_app", failure { phone().answerBrowser(qr(app = "dev.other.app", token = "a.b.c"), own()) { error("not asked") } }.code)
+        assertEquals("wrong_app", failure { phone().answerBrowser(qr(app = "dev.other.app"), own()) { error("not asked") } }.code)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun aQrWithNoConsentIsQrInvalid() = runBlocking {
+        val old = "${JOIN_PREFIX}$appId#lbw1:$id.$browserKey.google.${jwt(issuer("google"), "subject-A", nonce(), clock.instant(), aud)}" // the form of 0.24.0
+        assertEquals("qr_invalid", failure { phone().answerBrowser(old, own()) { error("not asked") } }.code)
         assertEquals(0, server.requestCount)
     }
 

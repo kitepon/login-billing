@@ -55,7 +55,12 @@ class KeyholeClient(origin: String, private val appId: String, private val keys:
     suspend fun sendAdd(add: Add): KeyholeEntry = entry(post("accept", buildJsonObject { put("add", wireJson.encodeToJsonElement(Add.serializer(), add)) }))
 
     /** 1.57 keys/admit: the [add] of a browser's key as a child of this device's entry (this device is a parent); the server's refusal is the error. */
-    override suspend fun admit(add: Add) { post("admit", buildJsonObject { put("add", wireJson.encodeToJsonElement(Add.serializer(), add)) }) }
+    override suspend fun admit(add: Add, consent: AdmitConsent) {
+        post("admit", buildJsonObject {
+            put("add", wireJson.encodeToJsonElement(Add.serializer(), add))
+            put("consent", buildJsonObject { put("id", consent.id); put("exp", consent.exp); put("s", consent.s) }) // 1.59: the browser's own, as its QR carried it
+        })
+    }
 
     /** keys/others: removes every other keyhole of this device's entry (a parent only); how many were removed. */
     suspend fun signOutOthers(): Int =

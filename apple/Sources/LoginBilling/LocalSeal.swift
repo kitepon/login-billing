@@ -163,13 +163,25 @@ struct LocalQR: Equatable, Sendable {
     }
 }
 
-/// 1.57: what a browser's QR carries: lbw1:<id>.<key>.<provider>.<token> in the join link's fragment, never bare. The browser's role is always child.
+/// 1.59: the browser's own consent to be admitted: its signature `s` (base64url of 64 bytes) with its key over lbk1/admit-consent/<appId>/<key>/<id>/<exp>. The phone carries it unchanged; the server checks it.
+public struct AdmitConsent: Codable, Equatable, Sendable {
+    public let id: String
+    public let exp: Int64
+    public let s: String
+    public init(id: String, exp: Int64, s: String) { self.id = id; self.exp = exp; self.s = s }
+}
+
+/// 1.57: what a browser's QR carries: lbw1:<id>.<key>.<provider>.<exp>.<s>.<token> in the join link's fragment (1.59: with the browser's consent exp and s), never bare. The browser's role is always child.
 struct BrowserQR: Equatable, Sendable {
+    /// The app id of the join link.
+    let appId: String
     /// base64url of 16 bytes.
     let id: String
     /// The browser's public key: base64url of its 65-byte P-256 point.
     let key: String
     let provider: String
+    /// 1.59: the browser's own consent, carried unchanged to keys/admit.
+    let consent: AdmitConsent
     /// The identity token; it holds two dots.
     let token: String
 
@@ -181,13 +193,17 @@ struct BrowserQR: Equatable, Sendable {
     static func parse(_ text: String) throws -> BrowserQR {
         let bad = LoginBillingError(code: "qr_invalid")
         guard let fragment = LocalQR.fragment(of: text), fragment.hasPrefix(prefix) else { throw bad }
-        let f = fragment.dropFirst(prefix.count).split(separator: ".", maxSplits: 3, omittingEmptySubsequences: false).map(String.init)
-        guard f.count == 4, Binding.fromCanonicalB64u(f[0])?.count == 16,
+        let f = fragment.dropFirst(prefix.count).split(separator: ".", maxSplits: 5, omittingEmptySubsequences: false).map(String.init)
+        guard f.count == 6, Binding.fromCanonicalB64u(f[0])?.count == 16,
               let point = Binding.fromCanonicalB64u(f[1]), point.count == 65, (try? P256.Signing.PublicKey(x963Representation: point)) != nil,
-              f[2] == "google" || f[2] == "apple" else { throw bad }
-        let parts = f[3].split(separator: ".", omittingEmptySubsequences: false)
+              f[2] == "google" || f[2] == "apple",
+              f[3].range(of: "^[1-9][0-9]{0,14}$", options: .regularExpression) != nil, let exp = Int64(f[3]),
+              Binding.fromCanonicalB64u(f[4])?.count == 64 else { throw bad }
+        let parts = f[5].split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 3, parts.allSatisfy({ !$0.isEmpty && Binding.fromB64u(String($0)) != nil }) else { throw bad }
-        return BrowserQR(id: f[0], key: f[1], provider: f[2], token: f[3])
+        let rest = text.dropFirst(LocalQR.joinPrefix.count)
+        let appId = String(rest[..<rest.firstIndex(of: "#")!])
+        return BrowserQR(appId: appId, id: f[0], key: f[1], provider: f[2], consent: AdmitConsent(id: f[0], exp: exp, s: f[4]), token: f[5])
     }
 
     static func accepts(_ text: String) -> Bool { (try? parse(text)) != nil }

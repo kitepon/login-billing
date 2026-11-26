@@ -1,6 +1,7 @@
 package dev.kitepon.loginbilling.dotnet
 
 import dev.kitepon.loginbilling.core.Add
+import dev.kitepon.loginbilling.core.AdmitConsent
 import dev.kitepon.loginbilling.core.BrowserAdmit
 import dev.kitepon.loginbilling.core.DeviceKey
 import dev.kitepon.loginbilling.core.DeviceKeys
@@ -27,7 +28,7 @@ internal class KeyRegistry {
     fun registerAdmit(storageName: String, admit: BrowserAdmit) { admits[storageName] = admit }
 
     fun admitFor(storageName: String): BrowserAdmit = object : BrowserAdmit {
-        override suspend fun admit(add: Add) { (admits[storageName] ?: throw LoginBillingException("admit_missing")).admit(add) }
+        override suspend fun admit(add: Add, consent: AdmitConsent) { (admits[storageName] ?: throw LoginBillingException("admit_missing")).admit(add, consent) }
     }
 
     companion object { val process = KeyRegistry() }

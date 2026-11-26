@@ -199,9 +199,9 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
     // 1.57: every case of vectors/browser/cases.json: ParseBrowserQr takes exactly the ok ones (with their fields), IsLibraryQR agrees.
     {
         var browser = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "vectors", "browser", "cases.json")))!["cases"]!.AsArray();
-        string BrowserGot(string qr) { try { var b = LocalWire.ParseBrowserQr(qr); return b.Id + "|" + b.Key + "|" + b.Provider + "|" + b.Token; } catch (LoginBillingException e) { return "error:" + e.Code; } }
+        string BrowserGot(string qr) { try { var b = LocalWire.ParseBrowserQr(qr); return b.Id + "|" + b.Key + "|" + b.Provider + "|" + b.Exp + "|" + b.S + "|" + b.Token; } catch (LoginBillingException e) { return "error:" + e.Code; } }
         Group("browser", browser.Select(c => (c!["name"]!.GetValue<string>(), BrowserGot(c["qr"]!.GetValue<string>()),
-            c["ok"]!.GetValue<bool>() ? string.Join("|", c["id"], c["key"], c["provider"], c["token"]).Replace("\"", "") : "error:qr_invalid")));
+            c["ok"]!.GetValue<bool>() ? string.Join("|", c["id"], c["key"], c["provider"], c["exp"], c["s"], c["token"]).Replace("\"", "") : "error:qr_invalid")));
         Check(browser.All(c => DesktopLocal.IsLibraryQR(c!["qr"]!.GetValue<string>()) == c["ok"]!.GetValue<bool>()), "1.57 IsLibraryQR: the join link of a browser is the library's, exactly the cases with ok true; the bare lbw1 text is not");
     }
     {

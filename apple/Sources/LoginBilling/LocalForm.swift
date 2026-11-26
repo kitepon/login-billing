@@ -39,9 +39,10 @@ public struct LocalKeyholes: Sendable {
     /// 1.48: the product's KeyholeClient leave, run when a sign-in of another account replaces the key; nil: the key is deleted with no server call.
     public let leave: (@Sendable () async throws -> Void)?
     /// 1.57: the product's KeyholeClient admit, run by a phone that admits a browser (answerBrowser); nil: admit_missing.
-    public let admit: (@Sendable (Add) async throws -> Void)?
+    /// 1.59: it is given the add and the browser's own consent from its QR.
+    public let admit: (@Sendable (Add, AdmitConsent) async throws -> Void)?
     /// bad_request when appId is not 1 to 128 UTF-16 code units without a newline, as KeyholeClient.
-    public init(appId: String, keys: DeviceKeys, leave: (@Sendable () async throws -> Void)? = nil, admit: (@Sendable (Add) async throws -> Void)? = nil) throws {
+    public init(appId: String, keys: DeviceKeys, leave: (@Sendable () async throws -> Void)? = nil, admit: (@Sendable (Add, AdmitConsent) async throws -> Void)? = nil) throws {
         try Keyholes.validate(appId: appId)
         self.appId = appId; self.keys = keys; self.leave = leave; self.admit = admit
     }
@@ -456,6 +457,7 @@ public actor LocalForm {
     public func answerBrowser(qr: String, confirm: @Sendable () async -> Bool) async throws -> LocalAnswer {
         let b = try BrowserQR.parse(qr)
         guard let kh = keyholes, let admit = kh.admit else { throw LoginBillingError(code: "admit_missing") }
+        guard b.appId == kh.appId else { throw LoginBillingError(code: "wrong_app") } // 1.59: another app's link is never answered
         let sub = try await verify(b.token, provider: b.provider, nonce: b.nonce).sub
         // 1.44 F7: no sheet opens here; no sign-in is signin_required, another provider's or subject's is other_account.
         guard let me = signedIn else { throw LoginBillingError(code: "signin_required") }
@@ -468,7 +470,7 @@ public actor LocalForm {
         guard let still = signedIn else { throw LoginBillingError(code: "signin_required") }
         guard still.provider == b.provider, still.subject == sub else { throw LoginBillingError(code: "other_account") }
         guard let key = try? kh.keys.privateKey(provider: b.provider, subject: sub) else { throw LoginBillingError(code: "no_key") }
-        try await admit(try Keyholes.signAdd(appId: kh.appId, key: b.key, role: .child, issued: Int64(seams.now().timeIntervalSince1970 * 1000), signer: key))
+        try await admit(try Keyholes.signAdd(appId: kh.appId, key: b.key, role: .child, issued: Int64(seams.now().timeIntervalSince1970 * 1000), signer: key), b.consent)
         return .sent
     }
 
