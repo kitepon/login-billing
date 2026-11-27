@@ -474,14 +474,69 @@ class LocalListener private constructor(
     }
 }
 
+/**
+ * 1.61: the networks the phone itself is on, each as one interface address and its prefix length; a QR address inside one of them is on the phone's own network. Loopback and down interfaces are not networks.
+ * Tests give their own.
+ */
+fun interface PhoneNetworks {
+    fun networks(): List<Pair<InetAddress, Int>>
+
+    companion object {
+        val system = PhoneNetworks {
+            try {
+                NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().filter { it.isUp && !it.isLoopback }
+                    .flatMap { n -> n.interfaceAddresses.map { it.address to it.networkPrefixLength.toInt() } }
+            } catch (_: SocketException) { emptyList() }
+        }
+    }
+}
+
+/** Whether [a] is inside [net] (the same family and the same leading [Pair.second] bits). */
+internal fun insideNetwork(a: InetAddress, net: Pair<InetAddress, Int>): Boolean {
+    val x = a.address; val y = net.first.address
+    if (x.size != y.size) return false
+    var bits = net.second.coerceIn(0, x.size * 8)
+    for (i in x.indices) {
+        if (bits <= 0) break
+        val mask = if (bits >= 8) 0xFF else (0xFF shl (8 - bits)) and 0xFF
+        if ((x[i].toInt() and mask) != (y[i].toInt() and mask)) return false
+        bits -= 8
+    }
+    return true
+}
+
+/** 1.61: the code a phone gives when no address of [qr] answered: denied, else not_answering when an address is in a network the phone is on, else unreachable_same_wifi. */
+internal fun noConnectionCode(qr: LocalQr, networks: PhoneNetworks, denied: Boolean): String = when {
+    denied -> "local_network_denied"
+    networks.networks().let { nets -> qr.addresses.any { a -> addressLiteral(a)?.let { ad -> nets.any { insideNetwork(ad, it) } } == true } } -> "not_answering"
+    else -> "unreachable_same_wifi"
+}
+
+/** 1.61: a connect the platform refuses for this app's local network access: a SecurityException, or an EPERM / permission refusal. */
+internal fun isDeniedConnect(e: Exception): Boolean =
+    e is SecurityException || (e is IOException && (e.message ?: "").let { it.contains("EPERM") || it.contains("Operation not permitted") || it.contains("Permission denied") })
+
+/** 1.61: the texts of the three codes a phone gives when it cannot reach the wanting device (vectors/words.json); a product shows them as they are. */
+object LocalWords {
+    private val ja = mapOf(
+        "local_network_denied" to "このアプリに、ローカルネットワークを使う許可がありません。設定で、このアプリの「ローカルネットワーク」をオンにしてから、QRを出している端末で新しいQRを出して、もう一度読んでください。",
+        "not_answering" to "同じネットワークにはつながっていますが、QRを出している端末が応答しません。その端末のセキュリティソフトやファイアウォールが、接続を止めているかもしれません。その端末で、QRを出しているアプリの通信を許可してください（Windowsでは、つないでいるネットワークを「プライベート」にしてください）。そのあと、新しいQRを出して、もう一度読んでください。",
+        "unreachable_same_wifi" to "QRを出している端末と、同じネットワークにつながっていません。両方を同じWi-Fiにつないでから、新しいQRを出して、もう一度読んでください。",
+    )
+
+    /** The Japanese text of [code] (local_network_denied, not_answering, unreachable_same_wifi); null for any other code. */
+    fun ja(code: String): String? = ja[code]
+}
+
 /** The phone's side: connects to a QR's addresses in turn, reads the hello. Plain blocking calls: run them off the main thread. */
-class LocalConnector(private val connectTimeoutMs: Int = 3_000, private val readTimeoutMs: Int = 60_000, private val quickMs: Int = 5_000) {
+class LocalConnector(private val connectTimeoutMs: Int = 3_000, private val readTimeoutMs: Int = 60_000, private val quickMs: Int = 5_000, private val networks: PhoneNetworks = PhoneNetworks.system) {
     fun connect(qr: LocalQr): LocalSession {
+        var denied = false
         for (a in qr.addresses) {
             val address = addressLiteral(a) ?: continue
             val s = Socket()
             try {
-                try { s.connect(InetSocketAddress(address, qr.port), connectTimeoutMs) } catch (_: IOException) { s.close(); continue } // a failed connect tries the next address
+                try { s.connect(InetSocketAddress(address, qr.port), connectTimeoutMs) } catch (e: IOException) { s.close(); if (isDeniedConnect(e)) denied = true; continue } // a failed connect tries the next address
                 // 1.44 F7: once connected, a peer that goes away is connection_closed, not another address.
                 val input = EofSeen(s.getInputStream())
                 try {
@@ -499,28 +554,30 @@ class LocalConnector(private val connectTimeoutMs: Int = 3_000, private val read
                 s.close(); throw e
             }
         }
-        throw LoginBillingException("unreachable_same_wifi")
+        throw LoginBillingException(noConnectionCode(qr, networks, denied)) // 1.61
     }
 
     /**
-     * 1.60: the phone's try of the LAN when it holds the code already: the first address that connects, a sealed open and the hello read within [readMs]; null on any failure (nothing
-     * listens, the wanting app is suspended and never answers, the platform refuses local network access): the answer then ends with a return link, never an error.
+     * 1.60: the phone's try of the LAN when it holds the code already: the first address that connects, a sealed open and the hello read within [readMs]. Any failure is the cause as a code
+     * (1.61: local_network_denied, not_answering, unreachable_same_wifi), thrown for the caller to carry beside the return link: nothing listens, the wanting app is suspended and never answers,
+     * the platform refuses local network access.
      */
-    fun connectQuick(qr: LocalQr, readMs: Int = quickMs): LocalSession? {
+    fun connectQuick(qr: LocalQr, readMs: Int = quickMs): LocalSession {
+        var denied = false
         for (a in qr.addresses) {
             val address = addressLiteral(a) ?: continue
             val s = Socket()
             try {
-                try { s.connect(InetSocketAddress(address, qr.port), connectTimeoutMs) } catch (_: IOException) { s.close(); continue }
+                try { s.connect(InetSocketAddress(address, qr.port), connectTimeoutMs) } catch (e: IOException) { s.close(); if (isDeniedConnect(e)) denied = true; continue }
                 s.soTimeout = readMs
                 s.getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "open", "{\"v\":1}")); flush() }
                 return LocalSession(s, qr, LocalFrames.read(s.getInputStream(), qr.key, qr.id, "hello"))
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 try { s.close() } catch (_: IOException) {}
-                return null
+                throw LoginBillingException(if (e is SecurityException) "local_network_denied" else "not_answering") // connected, then silent or closed: it is on the phone's own network and does not answer
             }
         }
-        return null
+        throw LoginBillingException(noConnectionCode(qr, networks, denied))
     }
 }
 
@@ -560,7 +617,8 @@ sealed class LocalAnswered {
     object Taken : LocalAnswered() { override fun toString() = "Taken" }
     object NoPurchase : LocalAnswered() { override fun toString() = "NoPurchase" }
     object Declined : LocalAnswered() { override fun toString() = "Declined" }
-    class ReturnLink(val link: String) : LocalAnswered() { override fun toString() = "ReturnLink" }
+    /** [cause] (1.61): why the LAN did not end in taken, as a code of [LocalWords] (local_network_denied, not_answering, unreachable_same_wifi); show its text beside the button. */
+    class ReturnLink(val link: String, val cause: String? = null) : LocalAnswered() { override fun toString() = "ReturnLink" }
 }
 
 /**
@@ -653,13 +711,17 @@ class LocalPhone(
     /** [answerCode] for a code that was read already. */
     suspend fun answerCode(code: LocalCode, own: () -> Pair<String, String>?, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered {
         val prepared = prepare(code.qr.id, code.token, code.deviceKey, code.role, own, confirm, reply) ?: return LocalAnswered.Declined
+        var cause: String? = null
         val taken = withContext(Dispatchers.IO) {
-            try { connector.connectQuick(code.qr)?.use { s -> s.send(prepared.json); s.readTakenWithin(5_000) } } catch (_: LoginBillingException) { null } catch (_: SecurityException) { null }
+            try {
+                connector.connectQuick(code.qr).use { s -> try { s.send(prepared.json); s.readTakenWithin(5_000) } catch (_: LoginBillingException) { null } }
+                    .also { if (it == null) cause = "not_answering" } // sent, and no taken in time: it answers the network, not this
+            } catch (e: LoginBillingException) { cause = e.code; null } catch (_: SecurityException) { cause = "local_network_denied"; null }
         }
         if (taken == true) return if (prepared.none) LocalAnswered.NoPurchase else LocalAnswered.Taken
         if (taken == false) throw LoginBillingException("device_refused")
-        val w = code.wantingAppId ?: throw LoginBillingException("unreachable_same_wifi")
-        return LocalAnswered.ReturnLink(makeReturnLink(w, code.qr.id, code.qr.key, prepared.json))
+        val w = code.wantingAppId ?: throw LoginBillingException(cause ?: "not_answering")
+        return LocalAnswered.ReturnLink(makeReturnLink(w, code.qr.id, code.qr.key, prepared.json), cause)
     }
 
     /**
