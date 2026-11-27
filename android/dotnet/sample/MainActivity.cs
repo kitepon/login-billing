@@ -15,7 +15,7 @@ public class MainActivity : Activity
             var local = new LocalForm(this, "web-client-id.apps.googleusercontent.com", new LocalConfig(["web-client-id.apps.googleusercontent.com"], new LocalAppleRules(["dev.example.app"], ["monthly"]), new LocalPlayRules("dev.example.app", ["monthly"], "MIIB")));
             local.RegisterLocalNetwork(this);
             await local.SignInLocalAsync(this);
-            using (var request = await local.MakeRequestAsync(this)) { Android.Util.Log.Info("sample", request.Qr + request.ExpiresAt); _ = (await request.AwaitPaidAsync()).Until; }
+            using (var request = await local.MakeRequestAsync(this)) { Android.Util.Log.Info("sample", request.Qr + request.ExpiresAt); _ = (await request.AwaitOutcomeAsync()).Joined; _ = (await request.AwaitPaidAsync()).Until; } // 1.63: a product reads Joined, never an error code
             _ = local.PaidUntil()?.Store;
             _ = local.KeptSignIn()?.Account; // 1.48 11.10
             _ = LocalForm.IsLibraryQR("https://login-billing.kitepon.dev/join/dev.example.app#lbq4:x"); // 1.53: a reader asks the library first

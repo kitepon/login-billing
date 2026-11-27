@@ -132,7 +132,7 @@ final class Peer: @unchecked Sendable {
         let dead = try moved(c, to: try await Peer.deadPort())
         guard case .returnLink(let link, _) = try await phone.answer(qr: dead, confirm: { true }) else { Issue.record("no return link"); return }
         #expect(link.hasPrefix("https://login-billing.kitepon.dev/join/\(hosted)#lbr1:"))
-        #expect(try await wanting.take(link)?.productId == "monthly")
+        #expect(try await wanting.take(link).paid?.productId == "monthly")
         // absent: as 0.25.2; given with no product app id: the code names it
         #expect(try read(try await LF.device(appId: Self.wanting).makeRequest(provider: "google", parentAppId: Self.parent)).wantingAppId == Self.wanting)
         #expect(try read(try await LF.device().makeRequest(provider: "google", parentAppId: Self.parent)).wantingAppId == nil)
@@ -190,7 +190,7 @@ final class Peer: @unchecked Sendable {
         #expect(cause == "not_answering") // 1.61: the address is in the phone's own network and nothing answered
         #expect(link.hasPrefix("https://login-billing.kitepon.dev/join/\(Self.wanting)#lbr1:") && LocalReturn.accepts(link) && isLibraryQR(link))
         let paid = LocalPaid(productId: "monthly", until: LF.goodUntil, store: "apple")
-        #expect(try await wanting.take(link) == paid)
+        #expect(try await wanting.take(link).paid == paid)
         #expect(try await waiting.value == paid) // awaitPaid answers the same
         #expect(await wanting.paidUntil() == paid)
         #expect(await LF.code { _ = try await wanting.take(link) } == "request_gone") // a second take
@@ -203,7 +203,7 @@ final class Peer: @unchecked Sendable {
         let request = try await wanting.makeRequest(provider: "google")
         let dead = try moved(try read(request), to: try await Peer.deadPort())
         guard case .returnLink(let link, _) = try await phone.answer(qr: dead, confirm: { true }) else { Issue.record("no return link"); return }
-        let paid = try await wanting.take(link)
+        let paid = try await wanting.take(link).paid
         #expect(paid?.productId == "monthly")
         #expect(try await request.awaitPaid() == paid)
     }
@@ -218,7 +218,7 @@ final class Peer: @unchecked Sendable {
         guard case .returnLink(let link, let cause) = try await phone.answer(qr: try moved(try read(request), to: silent.port), confirm: { true }) else { Issue.record("no return link"); return }
         #expect(cause == "not_answering")
         #expect(Date().timeIntervalSince(started) < 3, "waited about codeWait, not the 10 s of a QR")
-        #expect(try await wanting.take(link)?.productId == "monthly")
+        #expect(try await wanting.take(link).paid?.productId == "monthly")
     }
 
     @Test func aWantingDeviceThatClosesAfterTheReplyIsDeviceRefusedNotALink() async throws {
@@ -261,7 +261,7 @@ final class Peer: @unchecked Sendable {
         #expect(await LF.code { _ = try await wanting.take(try returnLink(c, Data(#"{"v":2,"id":"\#(c.qr.id)","s":"none"}"#.utf8))) } == "request_invalid")
         #expect(await LF.code { _ = try await wanting.take(try returnLink(c, Data(#"{"v":1,"id":"\#(o.qr.id)","s":"none"}"#.utf8))) } == "request_gone") // names another request
         // none of those used the request up: a good reply is still taken
-        #expect(try await wanting.take(try returnLink(c, good)) == nil)
+        #expect(try await wanting.take(try returnLink(c, good)).paid == nil)
         other.close()
     }
 

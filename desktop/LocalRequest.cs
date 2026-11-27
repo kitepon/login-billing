@@ -56,6 +56,10 @@ public sealed class LocalRequest : IDisposable
     /// </summary>
     public Add? Add { get; internal set; }
 
+    /// <summary>1.63: set before the wait ends: the reply was "none" (its not_paid is no refusal) / the code the store proof was refused with.</summary>
+    internal volatile bool NoneReply;
+    internal volatile string? RefusedCode;
+
     /// <summary>True once the request ended (taken, refused, closed or expired).</summary>
     internal bool IsSettled => Volatile.Read(ref settled) == 1;
 
@@ -95,6 +99,19 @@ public sealed class LocalRequest : IDisposable
 
     /// <summary>Waits for the phone's reply and answers what it proves. Fails with the accept code of the reply (other_account, product_unknown, ended ..., not_paid for a "none" reply, sent after its taken), request_gone when a sign-out or a sign-in of another subject ended it, request_expired after the 10 minutes, or an ObjectDisposedException when the request was disposed.</summary>
     public Task<LocalPaid> AwaitPaidAsync(CancellationToken ct = default) => result.Task.WaitAsync(ct);
+
+    /// <summary>
+    /// 1.63: once a reply was taken, answers what it came to (<see cref="LocalOutcome"/>): the add, the purchase, the code the store proof was refused with. Fails only when no reply was taken
+    /// (request_gone, request_expired, an ObjectDisposedException) or the reply failed before its add was taken (request_invalid, proof_invalid, other_account ...), as <see cref="AwaitPaidAsync"/> does.
+    /// </summary>
+    public Task<LocalOutcome> AwaitOutcomeAsync(CancellationToken ct = default) => OutcomeOf(result.Task.WaitAsync(ct));
+
+    private async Task<LocalOutcome> OutcomeOf(Task<LocalPaid> ended)
+    {
+        try { var paid = await ended.ConfigureAwait(false); return new(Add, paid, null); } // Add is read after the end: it is set before
+        catch (LoginBillingException e) when (NoneReply && e.Code == "not_paid") { return new(Add, null, null); }
+        catch (LoginBillingException e) when (RefusedCode is not null && e.Code == RefusedCode) { return new(Add, null, RefusedCode); }
+    }
 
     /// <summary>Closes the listeners and the wait (nothing is left listening).</summary>
     /// <summary>The part's keep path for <see cref="KeepSignIn"/>, set by <see cref="DesktopLocal"/>.</summary>
@@ -204,15 +221,15 @@ public sealed class LocalRequest : IDisposable
 
     /// <summary>
     /// 1.60: a reply that came in a return link (nonce, ciphertext, tag), opened under this request's key (sealed_invalid) and claimed like one from a connection: not a version 1 reply with an s: request_invalid;
-    /// another request's id, a second reply or past the lifetime: request_gone. Answers what <see cref="AwaitPaidAsync"/> answers, with the same refusals.
+    /// another request's id, a second reply or past the lifetime: request_gone. Answers what <see cref="AwaitOutcomeAsync"/> answers, with the same refusals.
     /// </summary>
-    internal async Task<LocalPaid> TakeSealedAsync(byte[] sealedBody)
+    internal async Task<LocalOutcome> TakeSealedAsync(byte[] sealedBody)
     {
         LocalReply reply;
         try { reply = LocalReply.Parse(LocalWire.Open(key, id, "reply", sealedBody)); }
         catch (Exception e) when (LocalProofs.IsBadInput(e)) { throw new LoginBillingException("request_invalid"); }
         if (reply.Id != id || stop.IsCancellationRequested || !await Claim(reply, null).ConfigureAwait(false)) throw new LoginBillingException("request_gone");
-        return await result.Task.ConfigureAwait(false);
+        return await OutcomeOf(result.Task).ConfigureAwait(false);
     }
 
     private async Task Taken(NetworkStream stream)

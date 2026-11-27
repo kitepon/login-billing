@@ -88,6 +88,15 @@ class LocalSignIn(val provider: String, val account: String) {
 /** Paid until [until] (null for a one-time purchase), in [store] ("apple" or "google"; "free" for an account of [LocalConfig.freeAccounts], with no product). */
 class LocalPaid(val productId: String, val until: Instant?, val store: String)
 
+/**
+ * 1.63: how a taken reply ended, for [LocalRequest.awaitOutcome] and [LocalForm.take]. [add] is the parent's add taken for this device's key (null: no keyholes, no add, or one that did not check);
+ * [joined] is true exactly then, so a product reads [joined] and never an error code to know the device joined. [paid] is the counted purchase (null for a "none" reply or a refused proof).
+ * [refused] is the store proof's own code when this device's rules refused it (not_this_app, product_unknown, sandbox_refused ...), else null: a refused proof is an answer here, never a throw.
+ */
+class LocalOutcome(val add: Add?, val paid: LocalPaid?, val refused: String?) {
+    val joined: Boolean get() = add != null
+}
+
 /** 1.57: what a phone sends the add of a browser's key through (keys/admit); [KeyholeClient] is one. A plain interface, so no lambda can be taken for it. */
 interface BrowserAdmit {
     /** 1.59: [consent] is the browser's own, from its QR, sent unchanged. */
@@ -113,9 +122,19 @@ class LocalKeyholes(val appId: String, val keys: DeviceKeys, val admit: BrowserA
 class LocalRequest internal constructor(val qr: String, val expiresAt: Instant, private val wait: suspend () -> LocalPaid, private val stop: () -> Unit, private val addOf: () -> Add? = { null }, private val keep: () -> Unit = {},
     /** 1.60: the join code (docs/local-form.md): the join link to the parent app that carries the QR's fields and the hello; show it beside the QR with a copy button. Null when there is no app id to address it to. */
     val code: String? = null,
+    private val outcomeOf: () -> LocalOutcome? = { null },
 ) {
     val add: Add? get() = addOf()
     suspend fun awaitPaid(): LocalPaid = wait()
+
+    /**
+     * 1.63: the outcome of the reply once one was taken (over the LAN or by [LocalForm.take]): a refused store proof, a none reply and a paid reply all answer here. Throws only when no reply was taken
+     * (request_gone, request_expired, the checks before the add is taken, other_account, device_refused ...), as [awaitPaid] does. [awaitPaid] is unchanged: it still ends with the proof's own code.
+     */
+    suspend fun awaitOutcome(): LocalOutcome {
+        try { wait() } catch (e: LoginBillingException) { return outcomeOf() ?: throw e }
+        return outcomeOf() ?: throw LoginBillingException("request_gone")
+    }
     fun close() = stop()
 
     /**
@@ -149,6 +168,7 @@ class LocalForm(
     private class Open(val id: String, val provider: String, val sub: String, val listener: LocalListener, val k: String?, val role: String?) {
         @Volatile var paid: LocalPaid? = null
         @Volatile var add: Add? = null
+        @Volatile var outcome: LocalOutcome? = null // 1.63: set once the reply is past the point of no return (a none reply, a refused proof, or the written payment), never by a failure of the claim or the settle
     }
 
     @Volatile private var current: Open? = null
@@ -251,7 +271,7 @@ class LocalForm(
             val qr = joinLink(ownAppId, makeQr(id, key, listener.addresses, listener.port, Keyholes.helloHash(token, open.k, open.role)))
             // 1.60: the code goes to [parentAppId] (the app that will answer; else this app's own id) and names [wantingAppId] (else this app) for the return; the QR stays this app's
             val code = makeCode(parentAppId ?: ownAppId, id, key, listener.addresses, listener.port, token, open.k, open.role, wantingAppId ?: ownAppId)
-            return LocalRequest(qr, listener.expiresAt, { listener.await(); open.paid ?: throw LoginBillingException("request_gone") }, listener::close, { open.add }, { keepRequestSignIn(open) }, code)
+            return LocalRequest(qr, listener.expiresAt, { listener.await(); open.paid ?: throw LoginBillingException("request_gone") }, listener::close, { open.add }, { keepRequestSignIn(open) }, code, { open.outcome })
         } catch (e: Throwable) {
             listener.close(); throw e
         }
@@ -271,7 +291,7 @@ class LocalForm(
         }
         val now = clock.instant()
         val s = r.str("s")
-        if (s == "none") { open.add = noneAdd(open, r, now); throw LoginBillingException("not_paid") } // 1.47: the add is readable on the request before it ends not_paid
+        if (s == "none") { open.add = noneAdd(open, r, now); open.outcome = LocalOutcome(open.add, null, null); throw LoginBillingException("not_paid") } // 1.47: the add is readable on the request before it ends not_paid
         if (s != "apple" && s != "google") throw LoginBillingException("request_invalid")
         // 1.46: pt is required, of this request's own provider and subject; the kept sign-in is replaced by it below (1.37 as ruled).
         val provider = open.provider
@@ -281,7 +301,7 @@ class LocalForm(
         if (claims.sub != open.sub) throw LoginBillingException("other_account")
         open.add = replyAdd(open, r) // 1.56: taken as soon as the pt has verified, before the store proof is judged
         val paid: LocalPaid
-        val record = buildJsonObject {
+        val record = try { buildJsonObject {
             put("p", provider); put("sub", claims.sub); put("s", s)
             if (s == "apple") {
                 val jws = r.str("jws") ?: throw LoginBillingException("proof_invalid")
@@ -295,12 +315,13 @@ class LocalForm(
                 paid = googlePaid(data, sig, claims.iat, now)
                 put("data", data); put("sig", sig); put("iat", claims.iat.epochSecond)
             }
-        }
+        } } catch (e: LoginBillingException) { open.outcome = LocalOutcome(open.add, null, e.code); throw e } // 1.63: the store proof's own refusal, after the add was taken: an answer of awaitOutcome
         synchronized(lock) {
             if (epoch != seen) throw LoginBillingException("request_gone")
             open.listener.settle { store.set(record.toString()) } // 1.44 F2: written only while the request is open; a reply that ends after the 10 minutes writes nothing
         }
         open.paid = paid
+        open.outcome = LocalOutcome(open.add, paid, null)
         return paid
     }
 
@@ -357,13 +378,13 @@ class LocalForm(
 
     /**
      * 1.60: the wanting device takes the phone's reply from a return link ([text]: the join link with lbr1:, opened in this app or pasted): qr_invalid, request_gone (no open request of that id, or it ended: it lives in memory),
-     * sealed_invalid, then every check of [accept] and the same single claim as a reply over the LAN; the request then ends as if taken. Answers what [LocalRequest.awaitPaid] answers, and throws the same refusals.
+     * sealed_invalid, then every check of [accept] and the same single claim as a reply over the LAN; the request then ends as if taken. Answers what [LocalRequest.awaitOutcome] answers (1.63; a refused store proof is an answer, not a throw) and throws the checks before the reply was taken.
      */
-    suspend fun take(text: String): LocalPaid {
+    suspend fun take(text: String): LocalOutcome {
         val ret = parseReturn(text)
         val open = synchronized(lock) { current?.takeIf { it.id == ret.id } } ?: throw LoginBillingException("request_gone")
-        open.listener.takeSealed(ret.sealed)
-        return open.paid ?: throw LoginBillingException("request_gone")
+        try { open.listener.takeSealed(ret.sealed) } catch (e: LoginBillingException) { return open.outcome ?: throw e }
+        return open.outcome ?: throw LoginBillingException("request_gone")
     }
 
     /** The phone's role (see [LocalPhone]): this device's own Google subject is the one signInLocal kept. */

@@ -29,6 +29,7 @@ import dev.kitepon.loginbilling.core.LocalAnswered
 import dev.kitepon.loginbilling.core.LocalKeyholes
 import dev.kitepon.loginbilling.core.LocalConfig
 import dev.kitepon.loginbilling.core.LocalForm
+import dev.kitepon.loginbilling.core.LocalOutcome
 import dev.kitepon.loginbilling.core.LocalPaid
 import dev.kitepon.loginbilling.core.LocalSignIn
 import dev.kitepon.loginbilling.core.LocalRequest
@@ -134,7 +135,7 @@ class AndroidLocal(
     }
 
     /** 1.60: the wanting device takes the phone's reply from a return link (opened in this app, or pasted); the request ends as if taken over the LAN. See [LocalForm.take]. */
-    suspend fun take(text: String): LocalPaid = form.take(text)
+    suspend fun take(text: String): LocalOutcome = form.take(text)
 
     fun paidUntil(): LocalPaid? = form.paidUntil()
 

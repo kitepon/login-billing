@@ -15,6 +15,7 @@ import dev.kitepon.loginbilling.core.LocalAnswered
 import dev.kitepon.loginbilling.core.Add
 import dev.kitepon.loginbilling.core.LocalConfig
 import dev.kitepon.loginbilling.core.LocalKeyholes
+import dev.kitepon.loginbilling.core.LocalOutcome
 import dev.kitepon.loginbilling.core.LocalPaid
 import dev.kitepon.loginbilling.core.LocalRequest
 import dev.kitepon.loginbilling.core.LoginBillingException
@@ -76,8 +77,14 @@ class DotnetLocalForm(context: Context, serverClientId: String, configJson: Stri
         buildJsonObject { put("handle", handle); put("qr", r.qr); put("code", r.code); put("expiresAt", r.expiresAt.toString()) }.toString() // 1.60: code is null with no app id
     }
 
-    /** 1.60: { productId, until?, store } once the return link's reply was taken (the request ends as if taken over the LAN); the refusals are awaitPaid's. */
+    /** 1.60, 1.63: { joined, add?, paid?, refused? } once the return link's reply was taken (the request ends as if taken over the LAN); a refused store proof is `refused`, not an error; the checks before the reply are awaitOutcome's. */
     fun take(text: String, cb: Callback) = bridge.run(cb) { local.take(text).json().toString() }
+
+    /** 1.63: { joined, add?, paid?, refused? } once a reply was taken; the request is used up either way. A refused store proof is `refused`; it throws only when no reply was taken. */
+    fun awaitOutcome(handle: String, cb: Callback) = bridge.run(cb) {
+        val r = requests[handle] ?: throw LoginBillingException("request_gone")
+        try { r.awaitOutcome().json().toString() } finally { requests.remove(handle) }
+    }
 
     /** { productId, until?, store } once the phone's reply was accepted; the request is used up either way. */
     fun awaitPaid(handle: String, cb: Callback) = bridge.run(cb) {
@@ -158,6 +165,12 @@ internal fun parseLocalConfig(text: String): LocalConfig {
     )
 }
 
+internal fun LocalOutcome.json() = buildJsonObject {
+    put("joined", joined)
+    add?.let { put("add", Json.encodeToJsonElement(Add.serializer(), it)) }
+    paid?.let { put("paid", it.json()) }
+    refused?.let { put("refused", it) }
+}
 private fun LocalPaid.json() = buildJsonObject { put("productId", productId); until?.let { put("until", it.toString()) }; put("store", store) }
 private fun OwnPurchase.json() = buildJsonObject { put("products", buildJsonArray { products.forEach { add(JsonPrimitive(it)) } }) }
 
