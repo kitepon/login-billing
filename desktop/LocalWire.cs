@@ -12,6 +12,12 @@ namespace Kitepon.LoginBilling.Desktop;
 /// <summary>What a phone reads from a QR (docs/local-form.md "The exchange" step 2).</summary>
 internal sealed record QrData(string Id, byte[] Key, IReadOnlyList<IPAddress> Addresses, int Port, string? Hash);
 
+/// <summary>1.60: what a join code carries: the QR's fields (no hash), the hello's token, device key and role, and the wanting app's own app id (null: no return link).</summary>
+internal sealed record CodeData(QrData Qr, string Token, string? DeviceKey, string? Role, string? WantingAppId);
+
+/// <summary>1.60: what a return link carries: the request id and the sealed reply (nonce, ciphertext, tag).</summary>
+internal sealed record ReturnData(string Id, byte[] Sealed);
+
 /// <summary>
 /// The local form's byte rules (contract 1.36, docs/local-form.md): sealed frames, the QR and the private-address rule. Pure; no secret goes into an error.
 /// </summary>
@@ -19,7 +25,7 @@ internal static class LocalWire
 {
     internal const int MaxFrame = 16 * 1024;
     private const int NonceLen = 12, TagLen = 16;
-    private const string QrPrefix = "lbq4:";
+    private const string QrPrefix = "lbq4:", CodePrefix = "lbc1:", ReturnPrefix = "lbr1:";
 
     /// <summary>A frame: 4-byte big-endian length, then 12-byte nonce, ciphertext, 16-byte tag (AES-128-GCM, AAD "lbl2|id|dir").</summary>
     internal static byte[] Seal(byte[] key, string id, string dir, string plain)
@@ -61,7 +67,7 @@ internal static class LocalWire
         return Open(key, id, dir, body);
     }
 
-    private static string Open(byte[] key, string id, string dir, ReadOnlySpan<byte> body)
+    internal static string Open(byte[] key, string id, string dir, ReadOnlySpan<byte> body)
     {
         if (body.Length < NonceLen + TagLen) throw new LoginBillingException("sealed_invalid");
         var text = new byte[body.Length - NonceLen - TagLen];
@@ -106,19 +112,81 @@ internal static class LocalWire
                 qr = rest[(cut + 1)..];
             }
             if (!qr.StartsWith(QrPrefix, StringComparison.Ordinal)) throw new FormatException();
-            var o = JsonNode.Parse(Base64Url.DecodeFromChars(qr.AsSpan(QrPrefix.Length)))!.AsObject();
-            var id = o["id"]!.GetValue<string>();
-            var key = Base64Url.DecodeFromChars(o["k"]!.GetValue<string>());
-            var port = o["p"]!.GetValue<int>();
-            var list = o["a"]!.AsArray().Select(a => a!.GetValue<string>()).ToList();
-            var hash = o["h"]?.GetValue<string>();
-            // The canonical text rules out short forms and zone ids; a host name never parses as an address.
-            var addresses = list.Select(a => IPAddress.TryParse(a, out var ip) && ip.ToString().Equals(a, StringComparison.OrdinalIgnoreCase) && IsPrivate(ip) ? ip : throw new FormatException()).ToList();
-            if (o["v"]!.GetValue<int>() != 1 || Base64Url.DecodeFromChars(id).Length != 16 || key.Length != 16 || port is < 1 or > 65535 || addresses.Count is < 1 or > 4
-                || (hash is not null && Base64Url.DecodeFromChars(hash).Length != 32)) throw new FormatException();
-            return new QrData(id, key, addresses, port, hash);
+            return FromJson(JsonNode.Parse(Base64Url.DecodeFromChars(qr.AsSpan(QrPrefix.Length)))!.AsObject(), true);
         }
         catch (Exception e) when (LocalProofs.IsBadInput(e) || e is NullReferenceException) { throw new LoginBillingException("qr_invalid"); }
+    }
+
+    /// <summary>The fields the lbq4 text and the 1.60 code share (v, id, k, a, p), and the QR's hash when <paramref name="withHash"/>; anything else throws a FormatException (or another bad-input exception).</summary>
+    private static QrData FromJson(JsonObject o, bool withHash)
+    {
+        var id = o["id"]!.GetValue<string>();
+        var key = Base64Url.DecodeFromChars(o["k"]!.GetValue<string>());
+        var port = o["p"]!.GetValue<int>();
+        var list = o["a"]!.AsArray().Select(a => a!.GetValue<string>()).ToList();
+        var hash = withHash ? o["h"]?.GetValue<string>() : null;
+        // The canonical text rules out short forms and zone ids; a host name never parses as an address.
+        var addresses = list.Select(a => IPAddress.TryParse(a, out var ip) && ip.ToString().Equals(a, StringComparison.OrdinalIgnoreCase) && IsPrivate(ip) ? ip : throw new FormatException()).ToList();
+        if (o["v"]!.GetValue<int>() != 1 || Base64Url.DecodeFromChars(id).Length != 16 || key.Length != 16 || port is < 1 or > 65535 || addresses.Count is < 1 or > 4
+            || (hash is not null && Base64Url.DecodeFromChars(hash).Length != 32)) throw new FormatException();
+        return new QrData(id, key, addresses, port, hash);
+    }
+
+    /// <summary>1.60: the join link of <paramref name="parentAppId"/> with the code (the QR's fields plus the hello); null when it does not fit an app id (a code needs the link).</summary>
+    internal static string? MakeCode(string? parentAppId, string id, byte[] key, IEnumerable<IPAddress> addresses, int port, string token, string? deviceKey, string? role, string? wantingAppId)
+    {
+        if (parentAppId is null || !JoinAppId.IsMatch(parentAppId)) return null;
+        var o = new JsonObject { ["v"] = 1, ["id"] = id, ["k"] = Base64Url.EncodeToString(key), ["a"] = new JsonArray(addresses.Select(a => (JsonNode)a.ToString()).ToArray()), ["p"] = port, ["t"] = token };
+        if (deviceKey is not null && role is not null) { o["dk"] = deviceKey; o["r"] = role; }
+        if (wantingAppId is not null && JoinAppId.IsMatch(wantingAppId)) o["w"] = wantingAppId;
+        return JoinPrefix + parentAppId + "#" + CodePrefix + Base64Url.EncodeToString(Encoding.UTF8.GetBytes(o.ToJsonString()));
+    }
+
+    /// <summary>The text after <paramref name="prefix"/> in a join link whose fragment starts with it; anything else is a FormatException. 1.60: no bare form.</summary>
+    private static string JoinFragment(string text, string prefix)
+    {
+        if (!text.StartsWith(JoinPrefix, StringComparison.Ordinal)) throw new FormatException();
+        var rest = text[JoinPrefix.Length..];
+        var cut = rest.IndexOf('#');
+        if (cut < 0 || !JoinAppId.IsMatch(rest[..cut]) || !rest[(cut + 1)..].StartsWith(prefix, StringComparison.Ordinal)) throw new FormatException();
+        return rest[(cut + 1 + prefix.Length)..];
+    }
+
+    /// <summary>1.60: the phone's reading of a join code (the join link whose fragment is lbc1:): the QR's rules for id, k, a and p; t three non-empty parts; dk and r together (a canonical on-curve point, parent or child) or not at all; w an app id. Anything else is qr_invalid.</summary>
+    internal static CodeData ParseCode(string text)
+    {
+        try
+        {
+            var o = JsonNode.Parse(Base64Url.DecodeFromChars(JoinFragment(text, CodePrefix)))!.AsObject();
+            var qr = FromJson(o, false);
+            var token = o["t"]!.GetValue<string>();
+            var dk = o["dk"]?.GetValue<string>(); var role = o["r"]?.GetValue<string>(); var w = o["w"]?.GetValue<string>();
+            if (!IsJwtShape(token) || (dk is null) != (role is null) || (w is not null && !JoinAppId.IsMatch(w))) throw new FormatException();
+            if (dk is not null && (!Keyholes.IsPoint(dk) || role is not ("parent" or "child"))) throw new FormatException();
+            if (dk is not null) RequireOnCurve(Keyholes.Canonical(dk)!);
+            return new CodeData(qr, token, dk, role, w);
+        }
+        catch (Exception e) when (LocalProofs.IsBadInput(e) || e is NullReferenceException) { throw new LoginBillingException("qr_invalid"); }
+    }
+
+    /// <summary>1.60: the wanting device's reading of a return link (the join link whose fragment is lbr1:&lt;id&gt;.&lt;sealed&gt;): id 16 bytes, the sealed part canonical base64url of 28 bytes to 16 KiB. Anything else is qr_invalid.</summary>
+    internal static ReturnData ParseReturn(string text)
+    {
+        try
+        {
+            var parts = JoinFragment(text, ReturnPrefix).Split('.');
+            if (parts.Length != 2 || Keyholes.Canonical(parts[0]) is not { Length: 16 } || Keyholes.Canonical(parts[1]) is not { Length: >= NonceLen + TagLen and <= MaxFrame } sealedBody) throw new FormatException();
+            return new ReturnData(parts[0], sealedBody);
+        }
+        catch (Exception e) when (LocalProofs.IsBadInput(e) || e is NullReferenceException) { throw new LoginBillingException("qr_invalid"); }
+    }
+
+    private static bool IsJwtShape(string token) => token.Split('.') is { Length: 3 } jwt && jwt.All(p => p.Length > 0);
+
+    /// <summary>Throws when the 65-byte point is not on the P-256 curve.</summary>
+    private static void RequireOnCurve(byte[] p)
+    {
+        using var onCurve = ECDsa.Create(new ECParameters { Curve = ECCurve.NamedCurves.nistP256, Q = new ECPoint { X = p[1..33], Y = p[33..] } });
     }
 
     /// <summary>1.57: what a browser's QR carries: its request id, its key (the 65-byte P-256 point, b64u), the identity provider, its consent (1.59: exp in ms and the 64-byte signature, b64u) and the identity token.</summary>
@@ -139,9 +207,8 @@ internal static class LocalWire
             var parts = rest[(cut + 6)..].Split('.', 6);
             if (parts.Length != 6 || Keyholes.Canonical(parts[0]) is not { Length: 16 } || !Keyholes.IsPoint(parts[1]) || parts[2] is not ("google" or "apple")
                 || !ConsentExp.IsMatch(parts[3]) || Keyholes.Canonical(parts[4]) is not { Length: 64 }
-                || parts[5].Split('.') is not { Length: 3 } jwt || jwt.Any(p => p.Length == 0)) throw new FormatException();
-            var p = Keyholes.Canonical(parts[1])!;
-            using var onCurve = ECDsa.Create(new ECParameters { Curve = ECCurve.NamedCurves.nistP256, Q = new ECPoint { X = p[1..33], Y = p[33..] } }); // throws when the point is not on the curve
+                || !IsJwtShape(parts[5])) throw new FormatException();
+            RequireOnCurve(Keyholes.Canonical(parts[1])!);
             return new BrowserQr(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]);
         }
         catch (Exception e) when (LocalProofs.IsBadInput(e) || e is NullReferenceException) { throw new LoginBillingException("qr_invalid"); }

@@ -191,13 +191,16 @@ public sealed class DesktopLocal
     }
 
     /// <summary>
-    /// 1.53 (11.12), 1.57: true for exactly what the library's scanners accept: the join link of a device (lbq4) or of a browser (lbw1), the bare lbq4 text (as the phone's parse takes them); the bare lbw1 text is not the library's; lbq1 and lbq2 are not the library's. A product's own reader hands every scanned text here first; it never matches the library's forms itself.
+    /// 1.53 (11.12), 1.57, 1.60: true for exactly what the library's scanners accept: the join link of a device (lbq4), of a browser (lbw1), the join code (lbc1) or the return link (lbr1; no bare form for these), the bare lbq4 text (as the phone's parse takes them); the bare lbw1 text is not the library's; lbq1 and lbq2 are not the library's. A product's own reader hands every scanned text here first; it never matches the library's forms itself.
     /// </summary>
     public static bool IsLibraryQR(string text)
     {
         if (!text.StartsWith("lbq4:", StringComparison.Ordinal) && !text.StartsWith(LocalWire.JoinPrefix, StringComparison.Ordinal)) return false;
-        try { _ = LocalWire.ParseQr(text); return true; } catch (LoginBillingException) { }
-        try { _ = LocalWire.ParseBrowserQr(text); return true; } catch (LoginBillingException) { return false; } // 1.57: a browser's join link
+        foreach (var parse in new Func<string, object>[] { LocalWire.ParseQr, LocalWire.ParseBrowserQr, LocalWire.ParseCode, LocalWire.ParseReturn })
+        {
+            try { _ = parse(text); return true; } catch (LoginBillingException) { }
+        }
+        return false;
     }
 
     /// <summary>Opens the provider page in the system browser, never in an embedded view.</summary>
@@ -218,7 +221,8 @@ public sealed class DesktopLocal
     /// Listens on this device's private addresses. No private address: unreachable_same_wifi at once ("put both on the same network (the same LAN), marked as a private network").
     /// </summary>
     /// <param name="handOver">1.49: true asks the parent to hand its role to this device (the person's own choice); false (the default) asks to be a child.</param>
-    public async Task<LocalRequest> MakeRequestAsync(string provider, Func<Uri, Task>? openBrowser = null, CancellationToken ct = default, bool handOver = false)
+    /// <param name="parentAppId">1.60: the app id the join code is addressed to (the app that will answer); null takes this device's own app id (config, else the keyholes'); with neither, <see cref="LocalRequest.Code"/> is null.</param>
+    public async Task<LocalRequest> MakeRequestAsync(string provider, Func<Uri, Task>? openBrowser = null, CancellationToken ct = default, bool handOver = false, string? parentAppId = null)
     {
         if (provider is not ("google" or "apple")) throw new ArgumentException("provider", nameof(provider));
         if (provider == "apple") NeedApple();
@@ -227,6 +231,7 @@ public sealed class DesktopLocal
         addresses = addresses.Take(4).ToList();
         if (addresses.Count == 0) throw new LoginBillingException("unreachable_same_wifi");
         var id = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16));
+        var ownAppId = config.AppId ?? keyholeSetup?.AppId;
         int started;
         lock (gate) started = generation; // F6: a sign-out or a sign-in of another account during the sheet changes this
         var (token, claims) = provider == "google" ? await GoogleTokenAsync(LocalProofs.Nonce("lbl2", id), openBrowser, ct).ConfigureAwait(false) : await AppleTokenAsync(LocalProofs.Nonce("lbl2", id), openBrowser, ct).ConfigureAwait(false);
@@ -235,8 +240,8 @@ public sealed class DesktopLocal
         var role = pub is null ? null : handOver ? "parent" : "child";
         var request = new LocalRequest(id, RandomNumberGenerator.GetBytes(16), provider, token, Keyholes.HelloHash(token, pub, role), claims.Sub,
             addresses, Clock() + Lifetime, Lifetime, OpenTimeout, async (r, c) => { await KeysAsync(provider, c).ConfigureAwait(false); return Accept(r); }, Release, AcceptConnection,
-            pub, role);
-        request.Qr = LocalWire.JoinLink(config.AppId ?? keyholeSetup?.AppId, request.Qr); // 1.49: the join link of the product's app id (config, else the keyholes' one)
+            pub, role, parentAppId, ownAppId);
+        request.Qr = LocalWire.JoinLink(ownAppId, request.Qr); // 1.49: the join link of the product's app id (config, else the keyholes' one)
         bool gone;
         lock (gate) { gone = generation != started; if (!gone) open[id] = request; }
         if (gone) { request.Dispose(); throw new LoginBillingException("request_gone"); } // never begun: only its listeners stop
@@ -246,6 +251,18 @@ public sealed class DesktopLocal
     }
 
     private void Release(string id) { lock (gate) open.Remove(id); }
+
+    /// <summary>
+    /// 1.60: takes the phone's reply from a return link (the join link with lbr1:, opened in the product's app or pasted): qr_invalid, request_gone (no open request of that id: another id, closed, past the 10 minutes, or the app was ended meanwhile),
+    /// sealed_invalid, then the one claim shared with the connection and every check of <see cref="Accept"/>; the request then ends as if taken. Answers what <see cref="LocalRequest.AwaitPaidAsync"/> answers and fails with the same refusals.
+    /// </summary>
+    public async Task<LocalPaid> TakeAsync(string text)
+    {
+        var ret = LocalWire.ParseReturn(text);
+        LocalRequest? request;
+        lock (gate) open.TryGetValue(ret.Id, out request);
+        return request is null ? throw new LoginBillingException("request_gone") : await request.TakeSealedAsync(ret.Sealed).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Checks a reply against its open request and keeps it. request_gone: no open request has the reply's id (also a second reply: the first ends the request, whatever it proved; and a request that ended while the reply was checked: nothing is written).

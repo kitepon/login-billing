@@ -32,6 +32,9 @@ public sealed class LocalRequest : IDisposable
     /// <summary>The text to show as a QR code ("lbq4:..."): the request id, the one-time key, this device's private addresses, the port, and the hash of the device's own token (Google's, or from 1.46 Apple's).</summary>
     public string Qr { get; internal set; }
 
+    /// <summary>1.60: the join code (the join link to the parent app that carries the QR's fields and the hello) to show as text beside the QR; null when there is no app id to address it to.</summary>
+    public string? Code { get; }
+
     /// <summary>When this request closes by itself (10 minutes after it was made).</summary>
     public DateTimeOffset ExpiresAt { get; }
 
@@ -57,7 +60,7 @@ public sealed class LocalRequest : IDisposable
     internal bool IsSettled => Volatile.Read(ref settled) == 1;
 
     internal LocalRequest(string id, byte[] key, string provider, string token, string hash, string ownSub, IReadOnlyList<IPAddress> addresses, DateTimeOffset expiresAt, TimeSpan lifetime, TimeSpan openTimeout,
-        Func<LocalReply, CancellationToken, Task<LocalPaid>> take, Action<string> release, Func<TcpListener, CancellationToken, ValueTask<TcpClient>> accept, string? keyPub = null, string? keyRole = null)
+        Func<LocalReply, CancellationToken, Task<LocalPaid>> take, Action<string> release, Func<TcpListener, CancellationToken, ValueTask<TcpClient>> accept, string? keyPub = null, string? keyRole = null, string? parentAppId = null, string? ownAppId = null)
     {
         stop = life.Token;
         KeyPub = keyPub; KeyRole = keyRole;
@@ -77,7 +80,9 @@ public sealed class LocalRequest : IDisposable
         }
         catch (SocketException) { l.Dispose(); throw new LoginBillingException("unreachable_same_wifi"); }
         listeners.Add(l);
-        Qr = LocalWire.MakeQr(id, key, addresses, ((IPEndPoint)l.LocalEndpoint).Port, hash);
+        var port = ((IPEndPoint)l.LocalEndpoint).Port;
+        Qr = LocalWire.MakeQr(id, key, addresses, port, hash);
+        Code = LocalWire.MakeCode(parentAppId ?? ownAppId, id, key, addresses, port, token, keyPub, keyRole, ownAppId); // 1.60: addressed to the answering app, naming this one for the return
     }
 
     /// <summary>Starts taking connections and the 10-minute clock; called once, after the request is registered.</summary>
@@ -172,19 +177,42 @@ public sealed class LocalRequest : IDisposable
                 if (reply.Id != id) return;
             }
             catch (Exception) { return; } // no open or no reply under this key in time (or the phone left): drop it and wait on
-            if (Interlocked.Exchange(ref claimed, 1) == 1) return; // one reply only
-            var none = reply.Store == "none";
-            if (none) await Taken(stream).ConfigureAwait(false); // 1.38: "none" (no purchase) is taken too: the phone is answered first, then the wait reports not_paid
-            try { await take(reply, stop).ConfigureAwait(false); }
-            catch (Exception e)
-            {
-                if (!none && Add is not null) await Taken(stream).ConfigureAwait(false); // 1.57: a refused proof after the add was taken: the phone still hears taken (its add stands); a refusal before the add sends nothing
-                Settle(null, e);
-                return;
-            }
-            if (!none) await Taken(stream).ConfigureAwait(false);
+            await Claim(reply, stream).ConfigureAwait(false);
         }
         finally { Interlocked.Decrement(ref active); }
+    }
+
+    /// <summary>
+    /// The one claim of a reply, for a connection (<paramref name="stream"/>: taken goes back on it) and for <see cref="TakeSealedAsync"/> (null: no phone to tell). One reply only: false when another has the claim.
+    /// </summary>
+    private async Task<bool> Claim(LocalReply reply, NetworkStream? stream)
+    {
+        if (Interlocked.Exchange(ref claimed, 1) == 1) return false;
+        async Task Told() { if (stream is not null) await Taken(stream).ConfigureAwait(false); }
+        var none = reply.Store == "none";
+        if (none) await Told().ConfigureAwait(false); // 1.38: "none" (no purchase) is taken too: the phone is answered first, then the wait reports not_paid
+        try { await take(reply, stop).ConfigureAwait(false); }
+        catch (Exception e)
+        {
+            if (!none && Add is not null) await Told().ConfigureAwait(false); // 1.57: a refused proof after the add was taken: the phone still hears taken (its add stands); a refusal before the add sends nothing
+            Settle(null, e);
+            return true;
+        }
+        if (!none) await Told().ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>
+    /// 1.60: a reply that came in a return link (nonce, ciphertext, tag), opened under this request's key (sealed_invalid) and claimed like one from a connection: not a version 1 reply with an s: request_invalid;
+    /// another request's id, a second reply or past the lifetime: request_gone. Answers what <see cref="AwaitPaidAsync"/> answers, with the same refusals.
+    /// </summary>
+    internal async Task<LocalPaid> TakeSealedAsync(byte[] sealedBody)
+    {
+        LocalReply reply;
+        try { reply = LocalReply.Parse(LocalWire.Open(key, id, "reply", sealedBody)); }
+        catch (Exception e) when (LocalProofs.IsBadInput(e)) { throw new LoginBillingException("request_invalid"); }
+        if (reply.Id != id || stop.IsCancellationRequested || !await Claim(reply, null).ConfigureAwait(false)) throw new LoginBillingException("request_gone");
+        return await result.Task.ConfigureAwait(false);
     }
 
     private async Task Taken(NetworkStream stream)
