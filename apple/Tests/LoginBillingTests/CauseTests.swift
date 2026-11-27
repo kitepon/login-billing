@@ -85,6 +85,25 @@ import Testing
         #expect(cause(try await phone(connect: Self.denies).answer(qr: code, confirm: { true })) == "local_network_denied")
     }
 
+    // 1.61 (0.25.1): an address of the code is the phone's own: the wanting app is on this phone: no LAN try, no wait, no cause
+    @Test func aCodeOfThisVeryPhoneIsAReturnLinkAtOnceWithNoLanTryAndNoCause() async throws {
+        let calls = Locked(0)
+        let counting: @Sendable (String, UInt16, TimeInterval) async throws -> LocalChannel = { _, _, _ in calls.value += 1; throw LoginBillingError(code: "unreachable_same_wifi") }
+        let (_, code) = try await request(port: try await Peer.deadPort())
+        let own: [LocalAddress.Network] = [("127.0.0.1", 8)]
+        let started = Date()
+        #expect(cause(try await phone(networks: own, connect: counting).answer(qr: code, confirm: { true })) == nil)
+        #expect(calls.value == 0, "no connect was made")
+        #expect(Date().timeIntervalSince(started) < 3)
+        // a PC on the same network: its address is in the phone's network and is not the phone's own: the LAN is tried
+        #expect(cause(try await phone(networks: LF.loopback, connect: counting).answer(qr: code, confirm: { true })) == "not_answering")
+        #expect(calls.value == 1)
+        // no way back: nothing to give
+        let (_, noW) = try await request(appId: nil, port: try await Peer.deadPort())
+        #expect(await LF.code { _ = try await phone(networks: own, connect: counting).answer(qr: noW, confirm: { true }) } == "qr_invalid")
+        #expect(LocalAddress.isOwn("127.0.0.1", own) && !LocalAddress.isOwn("127.0.0.2", own) && !LocalAddress.isOwn("not an address", own))
+    }
+
     @Test func withNoWantingAppTheCauseIsThrownAsTheCode() async throws {
         let (_, code) = try await request(appId: nil, port: try await Peer.deadPort())
         #expect(await LF.code { _ = try await phone().answer(qr: code, confirm: { true }) } == "not_answering")

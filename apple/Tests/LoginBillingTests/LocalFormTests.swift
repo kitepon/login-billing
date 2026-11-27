@@ -41,7 +41,8 @@ enum LF {
     static func purchase(_ name: String = good) -> [OwnPurchase] { [OwnPurchase(productId: "monthly", jws: jws(name))] }
     static var goodUntil: Date { LocalVectors.date(LocalVectors.appleCases.first { $0.name == good }!.expect.until!) }
     /// 1.61: the networks of a phone on 127.0.0.0/8, so a dead port or a silent listener on 127.0.0.1 is "not_answering".
-    static let loopback: [LocalAddress.Network] = [("127.0.0.1", 8)]
+    // the phone is 127.0.0.2 on 127.0.0.0/8: the wanting device at 127.0.0.1 is in its network and is not its own address (1.61, 0.25.1)
+    static let loopback: [LocalAddress.Network] = [("127.0.0.2", 8)]
     static func allow(_ a: String) -> Bool { a == "127.0.0.1" || LocalAddress.isPrivate(a) }
 
     /// One device. The provider's token carries `sub` (a box, so a test can change account between two sheets).

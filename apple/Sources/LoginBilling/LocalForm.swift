@@ -515,6 +515,12 @@ public actor LocalForm {
     private func answerCode(_ code: LocalCode, confirm: @Sendable (KeyholeRole?) async -> Bool) async throws -> LocalAnswer {
         guard let reply = try await prepareReply(id: code.qr.id, t: code.token, k: code.deviceKey, r: code.role, confirm: confirm) else { return .declined }
         let plain = try JSONEncoder().encode(reply)
+        // 1.61 (0.25.1): an address of the code is one of this phone's own: the wanting app is on this phone and suspended: no LAN try, no wait, no cause. With no way back there is nothing to give.
+        let own = seams.networks()
+        if code.qr.addresses.contains(where: { LocalAddress.isOwn($0, own) }) {
+            guard let w = code.wantingAppId else { throw LoginBillingError(code: "qr_invalid") }
+            return .returnLink(try LocalReturn.link(wantingAppId: w, id: code.qr.id, key: code.qr.key, reply: plain), cause: nil)
+        }
         switch await sendQuick(plain, to: code.qr) {
         case .taken: return reply.s == "none" ? .noPurchase : .sent
         case .refused: throw LoginBillingError(code: "device_refused")

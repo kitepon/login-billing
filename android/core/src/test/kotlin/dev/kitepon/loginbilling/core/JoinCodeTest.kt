@@ -56,8 +56,8 @@ class JoinCodeTest {
 
     private val loopback = AddressSource { listOf(InetAddress.getByName("127.0.0.1")) }
     private val lan = AddressSource { listOf(InetAddress.getByName("192.168.1.20")) } // never connected to in these tests: it only has to read as a private address
-    // 1.61: the phone is on 127.0.0.0/8 here, so a dead port or a silent listener on 127.0.0.1 is "not_answering"; networks of another kind make it "unreachable_same_wifi"
-    private val onLoopback = PhoneNetworks { listOf(InetAddress.getByName("127.0.0.1") to 8) }
+    // 1.61: the phone is 127.0.0.2 on 127.0.0.0/8 here (its own address is not the wanting device's 127.0.0.1), so a dead port or a silent listener on 127.0.0.1 is "not_answering"; networks of another kind make it "unreachable_same_wifi"
+    private val onLoopback = PhoneNetworks { listOf(InetAddress.getByName("127.0.0.2") to 8) }
     private val quick = LocalConnector(connectTimeoutMs = 300, readTimeoutMs = 5_000, quickMs = 400, networks = onLoopback)
     private val elsewhere = LocalConnector(connectTimeoutMs = 300, readTimeoutMs = 5_000, quickMs = 400, networks = PhoneNetworks { listOf(InetAddress.getByName("10.9.9.9") to 24) })
 
@@ -196,6 +196,26 @@ class JoinCodeTest {
             LocalFrames.read(s.getInputStream(), c.qr.key, c.qr.id, "reply")
         } } } }.apply { isDaemon = true; start() }
         assertEquals("device_refused", failure { phone().answerCode(withPort(c, server.localPort), own("subject-A"), { true }) { nonce, _ -> paid(nonce) } }.code)
+    }
+
+    // 1.61 (0.25.1): a code whose address is the phone's own: the wanting app is on this phone: no connect, no wait, no cause
+    @Test fun aCodeOfThisVeryPhoneIsAReturnLinkAtOnceWithNoLanTryAndNoCause() = blocking {
+        val f = form()
+        val req = f.makeRequest("google")
+        val watch = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1")).apply { soTimeout = 300 } // what the code's address would reach if the phone tried
+        val own = LocalConnector(connectTimeoutMs = 300, readTimeoutMs = 5_000, quickMs = 400, networks = PhoneNetworks { listOf(InetAddress.getByName("127.0.0.1") to 8) })
+        val started = System.nanoTime()
+        val answered = watch.use { w ->
+            val a = phone(own).answerCode(withPort(codeOf(req), w.localPort), own("subject-A"), { true }) { nonce, _ -> paid(nonce) }
+            assertTrue("no connection was made", try { w.accept(); false } catch (_: java.net.SocketTimeoutException) { true })
+            a
+        }
+        assertTrue("no wait for a hello", (System.nanoTime() - started) / 1_000_000 < 3_000)
+        assertNull((answered as LocalAnswered.ReturnLink).cause)
+        assertEquals("monthly", f.take(answered.link).productId)
+        // no way back: nothing to give
+        val noW = form(appId = null).makeRequest("google", parentAppId = "dev.example.parent")
+        assertEquals("qr_invalid", failure { phone(own).answerCode(withPort(codeOf(noW), deadPort(), ), own("subject-A"), { true }) { nonce, _ -> paid(nonce) } }.code)
     }
 
     @Test fun noWantingAppIdMeansNoLink() = blocking {
