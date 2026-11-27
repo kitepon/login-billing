@@ -118,6 +118,7 @@ class DotnetLocalForm(context: Context, serverClientId: String, configJson: Stri
         LocalAnswered.Taken -> "taken"
         LocalAnswered.NoPurchase -> "no_purchase"
         LocalAnswered.Declined -> "declined"
+        is LocalAnswered.ReturnLink -> "return_link"
     }
 
     /** [{ products }] of what Play holds for this device; tokens and signatures stay here. */

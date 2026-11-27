@@ -1,0 +1,268 @@
+package dev.kitepon.loginbilling.core
+
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.interfaces.RSAPublicKey
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+
+/** Contract 1.60: the join code and the return link: the shared vectors, the PC path (taken over the LAN) and the same-phone path (return link, take). */
+class JoinCodeTest {
+    private fun dir(): File { var d: File? = File("").absoluteFile; while (d != null && !File(d, "vectors/code/cases.json").exists()) d = d.parentFile; return d!! }
+    private val vectors: JsonObject = Json.parseToJsonElement(File(dir(), "vectors/code/cases.json").readText()).jsonObject
+    private val local: JsonObject = Json.parseToJsonElement(File(dir(), "vectors/local/cases.json").readText()).jsonObject
+    private val now0 = Instant.ofEpochMilli(local["apple"]!!.jsonObject["now"]!!.jsonPrimitive.content.toLong())
+    private val playCfg = local["play"]!!.jsonObject["config"]!!.jsonObject
+    private val playOk = local["play"]!!.jsonObject["cases"]!!.jsonArray[0].jsonObject
+    private val aud = "desktop-client.apps.googleusercontent.com"
+
+    private class TestClock(var t: Instant) : Clock() {
+        override fun getZone() = ZoneOffset.UTC
+        override fun withZone(zone: java.time.ZoneId?) = this
+        override fun instant() = t
+    }
+    private val keys = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+    private val jwks = JwksFetcher {
+        val pub = keys.public as RSAPublicKey
+        fun b(n: java.math.BigInteger) = Binding.b64u(n.toByteArray().dropWhile { it == 0.toByte() }.toByteArray())
+        listOf(Jwk("k1", b(pub.modulus), b(pub.publicExponent)))
+    }
+    private fun google(sub: String, nonce: String): String {
+        fun enc(s: String) = Binding.b64u(s.toByteArray())
+        val head = enc("""{"alg":"RS256","kid":"k1"}""")
+        val body = enc("""{"iss":"https://accounts.google.com","aud":"$aud","sub":"$sub","iat":${now0.epochSecond - 60},"exp":${now0.epochSecond + 3000},"nonce":"$nonce"}""")
+        val sig = Signature.getInstance("SHA256withRSA").apply { initSign(keys.private); update("$head.$body".toByteArray()) }.sign()
+        return "$head.$body.${Binding.b64u(sig)}"
+    }
+
+    private val loopback = AddressSource { listOf(InetAddress.getByName("127.0.0.1")) }
+    private val lan = AddressSource { listOf(InetAddress.getByName("192.168.1.20")) } // never connected to in these tests: it only has to read as a private address
+    private val quick = LocalConnector(connectTimeoutMs = 300, readTimeoutMs = 5_000, quickMs = 400)
+
+    private fun config(appId: String? = "dev.example.wanting") = LocalConfig(
+        audiences = listOf(aud, "dev.example.app"),
+        play = PlayRules(playCfg["packageName"]!!.jsonPrimitive.content, playCfg["products"]!!.jsonArray.map { it.jsonPrimitive.content }, playCfg["publicKey"]!!.jsonPrimitive.content),
+        appId = appId,
+    )
+    private fun form(addresses: AddressSource = loopback, subject: String = "subject-A", appId: String? = "dev.example.wanting", store: PassStore = MemoryPassStore()) =
+        LocalForm(config(appId), GoogleTokenSource { n -> google(subject, n) }, null, store, jwks, addresses, TestClock(now0), pollMs = 20, connector = quick)
+    private fun phone() = LocalPhone(listOf(aud, "dev.example.app"), jwks, TestClock(now0), quick)
+    private fun own(sub: String?): () -> Pair<String, String>? = { sub?.let { "google" to it } }
+    private fun paid(nonce: String, sub: String = "subject-A") =
+        PhoneReply("google", data = playOk["data"]!!.jsonPrimitive.content, sig = playOk["sig"]!!.jsonPrimitive.content, pt = google(sub, nonce))
+    private fun blocking(block: suspend kotlinx.coroutines.CoroutineScope.() -> Any?) { runBlocking { withTimeout(30_000) { block() } } }
+    private fun codeOf(r: LocalRequest) = parseCode(r.code!!) { true }
+
+    // ---- the shared vectors
+
+    @Test fun theParserTakesExactlyTheOkCasesOfTheVectors() {
+        val codes = vectors["codes"]!!.jsonArray.map { it.jsonObject }
+        assertTrue(codes.any { it["ok"]!!.jsonPrimitive.content == "true" } && codes.any { it["ok"]!!.jsonPrimitive.content == "false" })
+        for (c in codes) {
+            val name = c["name"]!!.jsonPrimitive.content; val qr = c["qr"]!!.jsonPrimitive.content
+            if (c["ok"]!!.jsonPrimitive.content == "true") {
+                val p = parseCode(qr)
+                assertEquals(name, c["id"]!!.jsonPrimitive.content, p.qr.id)
+                assertEquals(name, c["k"]!!.jsonPrimitive.content, Binding.b64u(p.qr.key))
+                assertEquals(name, c["a"]!!.jsonArray.map { it.jsonPrimitive.content }, p.qr.addresses)
+                assertEquals(name, c["p"]!!.jsonPrimitive.content.toInt(), p.qr.port)
+                assertEquals(name, c["t"]!!.jsonPrimitive.content, p.token)
+                assertEquals(name, c["dk"]!!.jsonPrimitive.content.takeIf { it != "null" }, p.deviceKey)
+                assertEquals(name, c["r"]!!.jsonPrimitive.content.takeIf { it != "null" }, p.role)
+                assertEquals(name, c["w"]!!.jsonPrimitive.content.takeIf { it != "null" }, p.wantingAppId)
+                assertTrue(name, isCodeQR(qr) && isLibraryQR(qr)); assertFalse(name, isReturnQR(qr))
+            } else {
+                assertEquals(name, "qr_invalid", try { parseCode(qr); "none" } catch (e: LoginBillingException) { e.code })
+                assertFalse(name, isCodeQR(qr))
+            }
+        }
+    }
+
+    @Test fun theReturnParserTakesExactlyTheOkCasesAndTheSealedVectorOpens() {
+        for (c in vectors["returns"]!!.jsonArray.map { it.jsonObject }) {
+            val name = c["name"]!!.jsonPrimitive.content; val qr = c["qr"]!!.jsonPrimitive.content
+            if (c["ok"]!!.jsonPrimitive.content == "true") {
+                val r = parseReturn(qr)
+                assertEquals(name, c["id"]!!.jsonPrimitive.content, r.id)
+                assertEquals(name, c["sealed"]!!.jsonPrimitive.content, Binding.b64u(r.sealed))
+                assertTrue(name, isReturnQR(qr) && isLibraryQR(qr)); assertFalse(name, isCodeQR(qr))
+            } else {
+                assertEquals(name, "qr_invalid", try { parseReturn(qr); "none" } catch (e: LoginBillingException) { e.code })
+                assertFalse(name, isReturnQR(qr))
+            }
+        }
+        val s = vectors["sealed"]!!.jsonObject
+        val key = Binding.fromB64u(s["key"]!!.jsonPrimitive.content)!!; val id = s["id"]!!.jsonPrimitive.content
+        val body = Binding.fromB64u(s["sealed"]!!.jsonPrimitive.content)!!
+        assertEquals(s["plain"]!!.jsonPrimitive.content, LocalFrames.openBody(key, id, "reply", body))
+        for ((k, i, d) in listOf(Triple(randomBytes(16), id, "reply"), Triple(key, Binding.b64u(randomBytes(16)), "reply"), Triple(key, id, "taken")))
+            assertEquals("sealed_invalid", try { LocalFrames.openBody(k, i, d, body); "none" } catch (e: LoginBillingException) { e.code })
+        // what the phone makes opens the same way
+        assertEquals("plain", LocalFrames.openBody(key, id, "reply", Binding.fromB64u(makeReturnLink("dev.example.wanting", id, key, "plain").substringAfter("lbr1:$id."))!!))
+    }
+
+    // ---- the code of a request
+
+    @Test fun makeRequestGivesTheCodeToTheParentAppAndNamesItsOwnAppForTheReturn() = blocking {
+        val r = form().makeRequest("google", handOver = false, parentAppId = "dev.example.parent")
+        assertTrue(r.code!!.startsWith("https://login-billing.kitepon.dev/join/dev.example.parent#lbc1:"))
+        val c = codeOf(r)
+        assertEquals("dev.example.wanting", c.wantingAppId)
+        assertEquals(parseQr(r.qr) { true }.id, c.qr.id)
+        assertEquals(Binding.b64u(parseQr(r.qr) { true }.key), Binding.b64u(c.qr.key))
+        assertNull(c.deviceKey)
+        // with no parent app id the code is addressed to the device's own app; with no app id at all there is no code
+        assertTrue(form().makeRequest("google").code!!.startsWith("https://login-billing.kitepon.dev/join/dev.example.wanting#lbc1:"))
+        assertNull(form(appId = null).makeRequest("google").code)
+        assertNotNull(form(appId = null).makeRequest("google", parentAppId = "dev.example.parent").code)
+    }
+
+    // ---- the PC path: the code pasted on the phone, taken over the LAN
+
+    @Test fun aCodeAnsweredOnTheSameNetworkIsTakenOverTheLan() = blocking {
+        val f = form()
+        val req = f.makeRequest("google", parentAppId = "dev.example.parent")
+        val paid = async { req.awaitPaid() }
+        var role: String? = "unset"
+        val answered = phone().answerCode(codeOf(req), own("subject-A"), { role = it; true }) { nonce, _ -> paid(nonce) }
+        assertEquals(LocalAnswered.Taken, answered)
+        assertEquals("monthly", paid.await().productId)
+        assertNull(role) // no keyholes: the hello carried no key and role
+        assertEquals("monthly", f.paidUntil()!!.productId)
+        assertEquals("request_gone", failure { f.take(makeReturnLink("dev.example.wanting", codeOf(req).qr.id, codeOf(req).qr.key, "{}")) }.code) // the request is used up
+    }
+
+    // ---- the same-phone path: no taken over the LAN, then the return link, then take
+
+    private fun deadPort(): Int = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+    private fun withPort(c: LocalCode, port: Int) = LocalCode(LocalQr(c.qr.id, c.qr.key, c.qr.addresses, port, null), c.token, c.deviceKey, c.role, c.wantingAppId)
+
+    @Test fun withNothingListeningTheAnswerIsAReturnLinkAndTakeSucceedsOnce() = blocking {
+        val f = form()
+        val req = f.makeRequest("google", parentAppId = "dev.example.parent")
+        val paid = async { req.awaitPaid() }
+        val answered = phone().answerCode(withPort(codeOf(req), deadPort()), own("subject-A"), { true }) { nonce, _ -> paid(nonce) }
+        val link = (answered as LocalAnswered.ReturnLink).link
+        assertTrue(link.startsWith("https://login-billing.kitepon.dev/join/dev.example.wanting#lbr1:") && isReturnQR(link) && isLibraryQR(link))
+        assertEquals("monthly", f.take(link).productId)
+        assertEquals("monthly", paid.await().productId) // awaitPaid answers the same
+        assertEquals("monthly", f.paidUntil()!!.productId)
+        assertEquals("request_gone", failure { f.take(link) }.code) // a second take
+    }
+
+    @Test fun aSuspendedListenerThatNeverAnswersEndsInTheReturnLinkToo() = blocking {
+        val f = form()
+        val req = f.makeRequest("google")
+        val silent = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")) // accepts at the kernel and never reads: the app is suspended
+        val started = System.nanoTime()
+        val answered = silent.use { phone().answerCode(withPort(codeOf(req), it.localPort), own("subject-A"), { true }) { nonce, _ -> paid(nonce) } }
+        assertTrue("waited about quickMs, not the 60 s read timeout", (System.nanoTime() - started) / 1_000_000 < 5_000)
+        assertEquals("monthly", f.take((answered as LocalAnswered.ReturnLink).link).productId)
+    }
+
+    @Test fun aWantingDeviceThatClosesAfterTheReplyIsDeviceRefusedNotALink() = blocking {
+        val f = form()
+        val req = f.makeRequest("google")
+        val c = codeOf(req)
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        Thread { runCatching { server.use { sv -> sv.accept().use { s ->
+            s.soTimeout = 5_000
+            LocalFrames.read(s.getInputStream(), c.qr.key, c.qr.id, "open")
+            s.getOutputStream().apply { write(LocalFrames.seal(c.qr.key, c.qr.id, "hello", "{\"v\":1}")); flush() }
+            LocalFrames.read(s.getInputStream(), c.qr.key, c.qr.id, "reply")
+        } } } }.apply { isDaemon = true; start() }
+        assertEquals("device_refused", failure { phone().answerCode(withPort(c, server.localPort), own("subject-A"), { true }) { nonce, _ -> paid(nonce) } }.code)
+    }
+
+    @Test fun noWantingAppIdMeansNoLink() = blocking {
+        val req = form(appId = null).makeRequest("google", parentAppId = "dev.example.parent")
+        val c = codeOf(req)
+        assertNull(c.wantingAppId)
+        assertEquals("unreachable_same_wifi", failure { phone().answerCode(withPort(c, deadPort()), own("subject-A"), { true }) { nonce, _ -> paid(nonce) } }.code)
+    }
+
+    @Test fun aNonePurchaseIsTakenOverTheLanAndAReturnedOneEndsNotPaid() = blocking {
+        val f = form()
+        val req = f.makeRequest("google")
+        val c = codeOf(req)
+        val link = (phone().answerCode(withPort(c, deadPort()), own("subject-A"), { true }) { nonce, _ -> PhoneReply("none", pt = google("subject-A", nonce)) } as LocalAnswered.ReturnLink).link
+        assertEquals("not_paid", failure { f.take(link) }.code) // the same refusal awaitPaid gives
+        assertEquals("not_paid", failure { req.awaitPaid().let {} }.code)
+    }
+
+    // ---- take's refusals
+
+    @Test fun takeRefusesAnotherRequestsReplyAnotherKeyAnotherAccountAndGarbage() = blocking {
+        val f = form()
+        val req = f.makeRequest("google")
+        val other = form().makeRequest("google")
+        val c = codeOf(req); val o = codeOf(other)
+        val goodReply = """{"v":1,"id":"${c.qr.id}","s":"none"}"""
+        assertEquals("qr_invalid", failure { f.take("not a link") }.code)
+        assertEquals("qr_invalid", failure { f.take(makeCode("dev.example.parent", c.qr.id, c.qr.key, c.qr.addresses, c.qr.port, "a.b.c", null, null, null)!!) }.code) // a code is not a return
+        assertEquals("request_gone", failure { f.take(makeReturnLink("dev.example.wanting", o.qr.id, o.qr.key, goodReply)) }.code) // another request's id
+        assertEquals("sealed_invalid", failure { f.take(makeReturnLink("dev.example.wanting", c.qr.id, o.qr.key, goodReply)) }.code) // sealed under another key
+        assertEquals("request_invalid", failure { f.take(makeReturnLink("dev.example.wanting", c.qr.id, c.qr.key, "{}")) }.code)
+        assertEquals("request_gone", failure { f.take(makeReturnLink("dev.example.wanting", c.qr.id, c.qr.key, """{"v":1,"id":"${o.qr.id}","s":"none"}""")) }.code) // names another request
+    }
+
+    @Test fun aReplyOfAnotherAccountIsOtherAccountAndTheRequestIsGone() = blocking {
+        val f = form()
+        val req = f.makeRequest("google")
+        val c = codeOf(req)
+        // the phone itself refuses another account; a hand-made reply with another account's pt is accept's other_account
+        val reply = kotlinx.serialization.json.buildJsonObject {
+            put("v", 1); put("id", c.qr.id); put("s", "google"); put("data", playOk["data"]!!.jsonPrimitive.content); put("sig", playOk["sig"]!!.jsonPrimitive.content)
+            put("pt", google("subject-B", localNonce("lbp2", c.qr.id)))
+        }.toString()
+        assertEquals("other_account", failure { f.take(makeReturnLink("dev.example.wanting", c.qr.id, c.qr.key, reply)) }.code)
+        assertEquals("request_gone", failure { f.take(makeReturnLink("dev.example.wanting", c.qr.id, c.qr.key, reply)) }.code)
+    }
+
+    @Test fun takeOnAClosedOrSignedOutRequestIsRequestGone() = blocking {
+        val f = form()
+        val req = f.makeRequest("google")
+        val c = codeOf(req)
+        val link = (phone().answerCode(withPort(c, deadPort()), own("subject-A"), { true }) { nonce, _ -> paid(nonce) } as LocalAnswered.ReturnLink).link
+        req.close()
+        assertEquals("request_gone", failure { f.take(link) }.code)
+        val req2 = f.makeRequest("google"); val c2 = codeOf(req2)
+        val link2 = (phone().answerCode(withPort(c2, deadPort()), own("subject-A"), { true }) { nonce, _ -> paid(nonce) } as LocalAnswered.ReturnLink).link
+        f.signOutLocal()
+        assertEquals("request_gone", failure { f.take(link2) }.code)
+    }
+
+    // ---- the form's own routing of a text (private addresses only reach it)
+
+    @Test fun answerRoutesACodeAndNeverAReturnLink() = blocking {
+        val f = form(addresses = lan)
+        val req = f.makeRequest("google", parentAppId = "dev.example.parent")
+        assertTrue(isCodeQR(req.code!!) && isLibraryQR(req.code!!))
+        val paid = async { req.awaitPaid() }
+        val phoneForm = LocalForm(config(null), null, null, MemoryPassStore().also { it.set("""{"p":"google","sub":"subject-A"}""") }, jwks, lan, TestClock(now0), connector = quick)
+        val answered = phoneForm.answer(req.code!!, { true }) { nonce, _ -> paid(nonce) }
+        val link = (answered as LocalAnswered.ReturnLink).link // 192.168.1.20 does not answer here
+        assertEquals("qr_invalid", failure { phoneForm.answer(link, { true }) { _, _ -> error("not asked") } }.code) // a return link is take's, never answer's
+        assertEquals("monthly", f.take(link).productId)
+        assertEquals("monthly", paid.await().productId)
+    }
+}

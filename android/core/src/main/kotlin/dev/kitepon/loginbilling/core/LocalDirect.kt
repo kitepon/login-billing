@@ -60,13 +60,25 @@ object LocalFrames {
             updateAAD("lbl2|$id|$direction".toByteArray(Charsets.UTF_8))
         }
 
-    fun seal(key: ByteArray, id: String, direction: String, plain: String): ByteArray {
+    /** A frame's body with no length: 12-byte nonce, ciphertext, 16-byte tag (1.60: the return link carries it in base64url). */
+    fun sealBody(key: ByteArray, id: String, direction: String, plain: String): ByteArray {
         val nonce = randomBytes(NONCE)
         val body = nonce + try {
             cipher(Cipher.ENCRYPT_MODE, key, id, direction, nonce).doFinal(plain.toByteArray(Charsets.UTF_8))
         } catch (_: GeneralSecurityException) { throw LoginBillingException("sealed_invalid") }
         if (body.size > MAX_FRAME) throw LoginBillingException("frame_too_long")
-        return ByteBuffer.allocate(4 + body.size).putInt(body.size).put(body).array()
+        return body
+    }
+
+    fun seal(key: ByteArray, id: String, direction: String, plain: String): ByteArray =
+        sealBody(key, id, direction, plain).let { ByteBuffer.allocate(4 + it.size).putInt(it.size).put(it).array() }
+
+    /** Opens a body made by [sealBody]; anything that does not open is sealed_invalid. */
+    fun openBody(key: ByteArray, id: String, direction: String, body: ByteArray): String {
+        if (body.size < NONCE + TAG || body.size > MAX_FRAME) throw LoginBillingException("sealed_invalid")
+        try {
+            return String(cipher(Cipher.DECRYPT_MODE, key, id, direction, body.copyOf(NONCE)).doFinal(body, NONCE, body.size - NONCE), Charsets.UTF_8)
+        } catch (_: GeneralSecurityException) { throw LoginBillingException("sealed_invalid") }
     }
 
     /** Reads one frame: a length over 16 KiB is refused before the body is read. */
@@ -76,10 +88,8 @@ object LocalFrames {
         val length = ByteBuffer.wrap(head).int
         if (length < 0 || length > MAX_FRAME) throw LoginBillingException("frame_too_long")
         val body = input.readNBytes(length)
-        if (body.size < NONCE + TAG || body.size != length) throw LoginBillingException("sealed_invalid")
-        try {
-            return String(cipher(Cipher.DECRYPT_MODE, key, id, direction, body.copyOf(NONCE)).doFinal(body, NONCE, body.size - NONCE), Charsets.UTF_8)
-        } catch (_: GeneralSecurityException) { throw LoginBillingException("sealed_invalid") }
+        if (body.size != length) throw LoginBillingException("sealed_invalid")
+        return openBody(key, id, direction, body)
     }
 }
 
@@ -161,7 +171,7 @@ fun makeQr(id: String, key: ByteArray, addresses: List<String>, port: Int, hash:
  * An in-app reader hands every scanned text here first and, when true, to answer; it never matches the library's forms itself. The scanners use this very function.
  */
 fun isLibraryQR(text: String): Boolean =
-    isBrowserQR(text) || ((text.startsWith("lbq4:") || text.startsWith(JOIN_PREFIX)) && runCatching { parseQr(text) }.isSuccess)
+    isBrowserQR(text) || isCodeQR(text) || isReturnQR(text) || ((text.startsWith("lbq4:") || text.startsWith(JOIN_PREFIX)) && runCatching { parseQr(text) }.isSuccess)
 
 /** 1.57: true for a browser's join link that [parseBrowserQr] takes (the bare lbw1 text is not one). */
 fun isBrowserQR(text: String): Boolean = text.startsWith(JOIN_PREFIX) && runCatching { parseBrowserQr(text) }.isSuccess
@@ -209,18 +219,94 @@ internal fun parseQr(text: String, addressOk: (InetAddress) -> Boolean): LocalQr
     if (!lbq4.startsWith("lbq4:")) bad()
     try {
         val o = localJsonOf(String(Binding.fromB64u(lbq4.removePrefix("lbq4:")) ?: bad(), Charsets.UTF_8))
-        if (o.num("v") != 1L) bad()
-        val id = o.str("id") ?: bad()
-        // 1.48: id, k and h are read only in their canonical spelling (a spare bit set is another text for the same bytes).
-        val key = Keyholes.unb64u(o.str("k") ?: bad())?.takeIf { it.size == 16 } ?: bad()
-        if (Keyholes.unb64u(id)?.size != 16) bad()
-        val addresses = (o["a"] as? JsonArray ?: bad()).map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: bad() }
-        if (addresses.size !in 1..4 || addresses.any { a -> addressLiteral(a)?.let(addressOk) != true }) bad()
-        val port = o.num("p")?.toInt()?.takeIf { it in 1..65535 } ?: bad()
-        val hash = o.str("h")?.also { if (Keyholes.unb64u(it)?.size != 32) bad() }
-        return LocalQr(id, key, addresses, port, hash)
+        return qrFromJson(o, addressOk, true)
     } catch (e: LoginBillingException) { throw e } catch (_: Exception) { bad() }
 }
+
+/** The fields the lbq4 text and the 1.60 code share (v, id, k, a, p), and the QR's hash when [withHash]; anything else is qr_invalid. */
+private fun qrFromJson(o: JsonObject, addressOk: (InetAddress) -> Boolean, withHash: Boolean): LocalQr {
+    fun bad(): Nothing = throw LoginBillingException("qr_invalid")
+    if (o.num("v") != 1L) bad()
+    val id = o.str("id") ?: bad()
+    // 1.48: id, k and h are read only in their canonical spelling (a spare bit set is another text for the same bytes).
+    val key = Keyholes.unb64u(o.str("k") ?: bad())?.takeIf { it.size == 16 } ?: bad()
+    if (Keyholes.unb64u(id)?.size != 16) bad()
+    val addresses = (o["a"] as? JsonArray ?: bad()).map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: bad() }
+    if (addresses.size !in 1..4 || addresses.any { a -> addressLiteral(a)?.let(addressOk) != true }) bad()
+    val port = o.num("p")?.toInt()?.takeIf { it in 1..65535 } ?: bad()
+    val hash = if (withHash) o.str("h")?.also { if (Keyholes.unb64u(it)?.size != 32) bad() } else null
+    return LocalQr(id, key, addresses, port, hash)
+}
+
+/** 1.60: what a join code carries: the QR's fields (no hash), the hello's token, device key and role, and the wanting app's own app id (null: no return link). */
+class LocalCode(val qr: LocalQr, val token: String, val deviceKey: String?, val role: String?, val wantingAppId: String?) {
+    override fun toString() = "LocalCode"
+}
+
+/** 1.60: the code text, [token] and the device key and role being the hello's. The join link of [parentAppId]; null when it does not fit an app id (a code needs the link). */
+fun makeCode(parentAppId: String?, id: String, key: ByteArray, addresses: List<String>, port: Int, token: String, deviceKey: String?, role: String?, wantingAppId: String?): String? {
+    if (parentAppId == null || !JOIN_APP_ID.matches(parentAppId)) return null
+    val json = buildJsonObject {
+        put("v", 1); put("id", id); put("k", Binding.b64u(key))
+        put("a", buildJsonArray { addresses.forEach { add(JsonPrimitive(it)) } })
+        put("p", port); put("t", token)
+        if (deviceKey != null && role != null) { put("dk", deviceKey); put("r", role) }
+        if (wantingAppId != null && JOIN_APP_ID.matches(wantingAppId)) put("w", wantingAppId)
+    }
+    return "$JOIN_PREFIX$parentAppId#lbc1:" + Binding.b64u(json.toString().toByteArray(Charsets.UTF_8))
+}
+
+/** The fragment of a join link of [prefix] ("lbc1:" or "lbr1:"), after the prefix; anything else is qr_invalid. 1.60: no bare form. */
+private fun joinFragment(text: String, prefix: String): String {
+    fun bad(): Nothing = throw LoginBillingException("qr_invalid")
+    if (!text.startsWith(JOIN_PREFIX)) bad()
+    val (path, fragment) = text.removePrefix(JOIN_PREFIX).split('#', limit = 2).takeIf { it.size == 2 } ?: bad()
+    if (!JOIN_APP_ID.matches(path) || !fragment.startsWith(prefix)) bad()
+    return fragment.removePrefix(prefix)
+}
+
+/** 1.60: the phone's reading of a join code (the join link whose fragment is lbc1:); anything else is qr_invalid. */
+fun parseCode(text: String): LocalCode = parseCode(text, ::isPrivateAddress)
+
+internal fun parseCode(text: String, addressOk: (InetAddress) -> Boolean): LocalCode {
+    fun bad(): Nothing = throw LoginBillingException("qr_invalid")
+    try {
+        val o = localJsonOf(String(Binding.fromB64u(joinFragment(text, "lbc1:")) ?: bad(), Charsets.UTF_8))
+        val qr = qrFromJson(o, addressOk, false)
+        val t = o.str("t") ?: bad()
+        if (t.split('.').let { it.size != 3 || it.any(String::isEmpty) }) bad()
+        val dk = o.str("dk"); val role = o.str("r")
+        if ((o["dk"] == null) != (o["r"] == null) || (o["dk"] != null && (dk == null || role == null))) bad()
+        if (dk != null && (!Keyholes.isPoint(dk) || (role != "parent" && role != "child"))) bad()
+        val w = o.str("w")?.also { if (!JOIN_APP_ID.matches(it)) bad() }
+        if (o["w"] != null && w == null) bad()
+        return LocalCode(qr, t, dk, role, w)
+    } catch (e: LoginBillingException) { throw e } catch (_: Exception) { bad() }
+}
+
+/** 1.60: what a return link carries: the request id and the sealed reply (nonce, ciphertext, tag). */
+class LocalReturn(val id: String, val sealed: ByteArray) {
+    override fun toString() = "LocalReturn"
+}
+
+/** 1.60: the return link of the wanting app [wantingAppId]: the reply sealed under the request's one-time key, in base64url. */
+fun makeReturnLink(wantingAppId: String, id: String, key: ByteArray, reply: String): String =
+    "$JOIN_PREFIX$wantingAppId#lbr1:$id." + Binding.b64u(LocalFrames.sealBody(key, id, "reply", reply))
+
+/** 1.60: the wanting device's reading of a return link (the join link whose fragment is lbr1:<id>.<sealed>); anything else is qr_invalid. */
+fun parseReturn(text: String): LocalReturn {
+    fun bad(): Nothing = throw LoginBillingException("qr_invalid")
+    val parts = joinFragment(text, "lbr1:").split('.')
+    if (parts.size != 2 || Keyholes.unb64u(parts[0])?.size != 16) bad()
+    val sealed = Keyholes.unb64u(parts[1])?.takeIf { it.size in 28..LocalFrames.MAX_FRAME } ?: bad()
+    return LocalReturn(parts[0], sealed)
+}
+
+/** 1.60: true for a join code the phone's [parseCode] takes. */
+fun isCodeQR(text: String): Boolean = text.startsWith(JOIN_PREFIX) && runCatching { parseCode(text) }.isSuccess
+
+/** 1.60: true for a return link [parseReturn] takes. */
+fun isReturnQR(text: String): Boolean = text.startsWith(JOIN_PREFIX) && runCatching { parseReturn(text) }.isSuccess
 
 private fun localJsonOf(text: String): JsonObject = kotlinx.serialization.json.Json.parseToJsonElement(text).jsonObject
 private fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -269,6 +355,9 @@ class LocalListener private constructor(
     private val live = AtomicInteger() // loops still accepting (1.44 F1)
     private val active = AtomicInteger()
     private val connections = ConcurrentHashMap.newKeySet<Socket>()
+    // What [serve] was given, for [takeSealed] (1.60): a reply taken by a return link is claimed and checked exactly as one that came over a connection.
+    @Volatile private var servedTaken: () -> Boolean = { false }
+    @Volatile private var servedAccept: ((String) -> Unit)? = null
     private val pool = Executors.newCachedThreadPool { r -> Thread(r, "lb-local").apply { isDaemon = true } }
 
     companion object {
@@ -291,6 +380,7 @@ class LocalListener private constructor(
 
     /** Starts listening. [hello] is the plain hello each connection gets first; [accept] checks a reply that opened (throws to refuse it, which ends the request; a not_paid for a "none" reply is still taken). */
     fun serve(hello: String, takenOnRefusal: () -> Boolean = { false }, accept: (String) -> Unit) {
+        servedTaken = takenOnRefusal; servedAccept = accept
         expiresAt = clock.instant().plus(lifetime)
         live.set(sockets.size)
         // 1.44 F1: every exit of a loop counts; the last one ends the request (a no-op when it already ended or was settled).
@@ -330,19 +420,44 @@ class LocalListener private constructor(
             val out = s.getOutputStream()
             out.write(LocalFrames.seal(key, id, "hello", hello)); out.flush()
             val reply = try { LocalFrames.read(s.getInputStream(), key, id, "reply") } catch (_: LoginBillingException) { return }
-            // 1.38, 1.44 F5: a reply that does not parse, is not v 1, has no string s or names another request is dropped and the listener waits on; only a reply of this request claims it.
-            val r = try { localJsonOf(reply) } catch (_: Exception) { return }
-            if (r.num("v") != 1L || r.str("s") == null || r.str("id") != id) return
-            if (!clock.instant().isBefore(expiresAt) || !claimed.compareAndSet(false, true)) return
-            val refusal = try { accept(reply); null } catch (e: LoginBillingException) { e } catch (_: Exception) { LoginBillingException("internal") }
-            // 1.38: a "none" reply is taken too: the phone gets taken, and the request then ends not_paid. 1.57: so is a reply whose add was taken ([takenOnRefusal]) though its proof is refused; the request then ends with the proof's own code.
-            if (refusal != null && !(r.str("s") == "none" && refusal.code == "not_paid") && !takenOnRefusal()) return fail(refusal)
+            val (taken, refusal) = claim(reply, takenOnRefusal, accept, strict = false) ?: return
+            if (!taken) return
             try { out.write(LocalFrames.seal(key, id, "taken", "{\"v\":1,\"taken\":true}")); out.flush(); s.shutdownOutput() } catch (_: IOException) {}
-            if (refusal != null) fail(refusal) else { outcome.complete(Unit); close() }
+            end(refusal)
         } catch (_: IOException) {
         } finally {
             connections -= s; active.decrementAndGet(); try { s.close() } catch (_: IOException) {}
         }
+    }
+
+    /**
+     * The reply's checks, its one claim and [accept] (one place for a connection and for [takeSealed]). Null: dropped and the wait goes on (1.38, 1.44 F5: a reply that does not parse, is not v 1,
+     * has no string s or names another request; one that comes after the lifetime or after another claim); with [strict] a dropped reply is thrown as request_invalid or request_gone instead.
+     * Otherwise whether taken goes out, and the refusal if accept refused: a "none" reply is taken (1.38), and so is a refused reply whose add was taken (1.57, [takenOnRefusal]); any other refusal ends the request here.
+     */
+    private fun claim(reply: String, takenOnRefusal: () -> Boolean, accept: (String) -> Unit, strict: Boolean): Pair<Boolean, LoginBillingException?>? {
+        fun dropped(code: String): Pair<Boolean, LoginBillingException?>? = if (strict) throw LoginBillingException(code) else null
+        val r = try { localJsonOf(reply) } catch (_: Exception) { return dropped("request_invalid") }
+        if (r.num("v") != 1L || r.str("s") == null) return dropped("request_invalid")
+        if (r.str("id") != id) return dropped("request_gone")
+        if (!clock.instant().isBefore(expiresAt) || !claimed.compareAndSet(false, true)) return dropped("request_gone")
+        val refusal = try { accept(reply); null } catch (e: LoginBillingException) { e } catch (_: Exception) { LoginBillingException("internal") }
+        if (refusal != null && !(r.str("s") == "none" && refusal.code == "not_paid") && !takenOnRefusal()) { fail(refusal); return false to refusal }
+        return true to refusal
+    }
+
+    private fun end(refusal: LoginBillingException?) { if (refusal != null) fail(refusal) else { outcome.complete(Unit); close() } }
+
+    /**
+     * 1.60: a reply that came in a return link ([sealed] = nonce, ciphertext, tag), opened under this request's key and claimed like one from a connection. Returns once the request ended
+     * as taken; throws sealed_invalid, request_gone (no served request, another request's reply, a second reply, past the lifetime) or the refusal, as [await] does.
+     */
+    suspend fun takeSealed(sealed: ByteArray) {
+        val accept = servedAccept ?: throw LoginBillingException("request_gone")
+        val reply = LocalFrames.openBody(key, id, "reply", sealed)
+        val (taken, refusal) = withContext(Dispatchers.IO) { claim(reply, servedTaken, accept, strict = true)!! } // accept may fetch keys: blocking
+        if (taken) end(refusal)
+        await()
     }
 
     @Synchronized private fun fail(e: LoginBillingException) {
@@ -360,7 +475,7 @@ class LocalListener private constructor(
 }
 
 /** The phone's side: connects to a QR's addresses in turn, reads the hello. Plain blocking calls: run them off the main thread. */
-class LocalConnector(private val connectTimeoutMs: Int = 3_000, private val readTimeoutMs: Int = 60_000) {
+class LocalConnector(private val connectTimeoutMs: Int = 3_000, private val readTimeoutMs: Int = 60_000, private val quickMs: Int = 5_000) {
     fun connect(qr: LocalQr): LocalSession {
         for (a in qr.addresses) {
             val address = addressLiteral(a) ?: continue
@@ -386,6 +501,27 @@ class LocalConnector(private val connectTimeoutMs: Int = 3_000, private val read
         }
         throw LoginBillingException("unreachable_same_wifi")
     }
+
+    /**
+     * 1.60: the phone's try of the LAN when it holds the code already: the first address that connects, a sealed open and the hello read within [readMs]; null on any failure (nothing
+     * listens, the wanting app is suspended and never answers, the platform refuses local network access): the answer then ends with a return link, never an error.
+     */
+    fun connectQuick(qr: LocalQr, readMs: Int = quickMs): LocalSession? {
+        for (a in qr.addresses) {
+            val address = addressLiteral(a) ?: continue
+            val s = Socket()
+            try {
+                try { s.connect(InetSocketAddress(address, qr.port), connectTimeoutMs) } catch (_: IOException) { s.close(); continue }
+                s.soTimeout = readMs
+                s.getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "open", "{\"v\":1}")); flush() }
+                return LocalSession(s, qr, LocalFrames.read(s.getInputStream(), qr.key, qr.id, "hello"))
+            } catch (_: Exception) {
+                try { s.close() } catch (_: IOException) {}
+                return null
+            }
+        }
+        return null
+    }
 }
 
 /** Remembers that the stream ended: the frame reader answers sealed_invalid for a short frame, and a frame cut by the peer's end is connection_closed (1.44 F7). */
@@ -400,6 +536,13 @@ class LocalSession internal constructor(private val socket: Socket, private val 
         try { socket.getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "reply", reply)); flush() } } catch (_: IOException) { throw LoginBillingException("connection_closed") } // 1.44 F7
     }
 
+    /** 1.60: [readTaken] with a limit: true taken, false the wanting device closed or refused, null nothing came within [ms]. */
+    fun readTakenWithin(ms: Int): Boolean? {
+        socket.soTimeout = ms
+        return try { localJsonOf(LocalFrames.read(socket.getInputStream(), qr.key, qr.id, "taken")).let { (it["taken"] as? JsonPrimitive)?.contentOrNull == "true" } }
+        catch (_: SocketTimeoutException) { null } catch (_: Exception) { false }
+    }
+
     /** The wanting device's sealed "taken"; anything else (it refused the reply, or closed) is device_refused. */
     fun readTaken() {
         val ok = try { localJsonOf(LocalFrames.read(socket.getInputStream(), qr.key, qr.id, "taken")).let { (it["taken"] as? JsonPrimitive)?.contentOrNull == "true" } } catch (_: Exception) { false }
@@ -412,7 +555,13 @@ class LocalSession internal constructor(private val socket: Socket, private val 
 /** What the phone's own store and sign-in made for one request: s "apple" | "google" | "none", with the proof fields and the token (pt: the phone's fresh token for this request). */
 class PhoneReply(val s: String, val jws: String? = null, val data: String? = null, val sig: String? = null, val pt: String? = null)
 
-enum class LocalAnswered { Taken, NoPurchase, Declined }
+/** The phone's answer. 1.60: [ReturnLink] when a join code was answered and the LAN did not end in taken: the product shows [link] as a button that opens the wanting app, and a copy button. */
+sealed class LocalAnswered {
+    object Taken : LocalAnswered() { override fun toString() = "Taken" }
+    object NoPurchase : LocalAnswered() { override fun toString() = "NoPurchase" }
+    object Declined : LocalAnswered() { override fun toString() = "Declined" }
+    class ReturnLink(val link: String) : LocalAnswered() { override fun toString() = "ReturnLink" }
+}
 
 /**
  * The phone's whole answer to a QR (docs/local-form.md steps 3 to 5): connect, check the hello against the QR's hash (1.48 K2: over t, and k and r when the hello carries them;
@@ -450,34 +599,67 @@ class LocalPhone(
             val role = hello.str("r")
             if ((hello["k"] == null) != (hello["r"] == null) || (hello["k"] != null && (k == null || role == null))) throw LoginBillingException("request_invalid")
             if (Keyholes.helloHash(t, k, role) != qr.hash) throw LoginBillingException("request_invalid")
-            val claims = withContext(Dispatchers.IO) {
-                try { verifyIdentityToken(t, "google", jwks.keys("google"), audiences, localNonce("lbl2", qr.id), clock.instant()) }
-                catch (e: LoginBillingException) { if (e.code == "request_invalid" && issuerOf(t) in appleIssuers) throw LoginBillingException("other_account") else throw e }
-            }
-            val checked = own()?.takeIf { it.first == "google" } ?: throw LoginBillingException("signin_required")
-            if (claims.sub != checked.second) throw LoginBillingException("other_account")
-            val parent = keyholes // 1.49: any phone of this account signs; the server takes the add only from the entry's parent
-            if (parent != null && parent.keys.keptFor(checked.first, checked.second) != null && k != null) {
-                if (!Keyholes.isPoint(k) || (role != "parent" && role != "child")) throw LoginBillingException("request_invalid")
-            }
-            if (!confirm(role)) return LocalAnswered.Declined
-            // 1.48: the sign-in is read again; the key is read only after it.
-            val now = own() ?: throw LoginBillingException("signin_required")
-            if (now != checked) throw LoginBillingException("other_account")
-            val signer = parent?.keys?.keptFor(now.first, now.second)
-            val willAdd = signer != null && k != null && role != null && Keyholes.isPoint(k) && (role == "parent" || role == "child")
-            val r = reply(if (willAdd) Keyholes.addNonce(qr.id, signer!!.pub())!! else localNonce("lbp2", qr.id), willAdd)
-            // 1.48 K1: an add goes only with its pt; a none reply without one is a plain none.
-            val add = if (willAdd && r.pt != null) Keyholes.signAdd(keyholes!!.appId, signer!!, k!!, role!!, clock.millis()) else null
-            val json = buildJsonObject {
-                put("v", 1); put("id", qr.id); put("s", r.s)
-                r.jws?.let { put("jws", it) }; r.data?.let { put("data", it) }; r.sig?.let { put("sig", it) }
-                r.pt?.let { put("pt", it) }
-                add?.let { put("add", wireJson.encodeToJsonElement(Add.serializer(), it)) }
-            }
-            withContext(Dispatchers.IO) { session.send(json.toString()); session.readTaken() } // 1.38: taken for "none" too
-            return if (r.s == "none") LocalAnswered.NoPurchase else LocalAnswered.Taken
+            val prepared = prepare(qr.id, t, k, role, own, confirm, reply) ?: return LocalAnswered.Declined
+            withContext(Dispatchers.IO) { session.send(prepared.json); session.readTaken() } // 1.38: taken for "none" too
+            return if (prepared.none) LocalAnswered.NoPurchase else LocalAnswered.Taken
         }
+    }
+
+    /** What the phone has made for one request: the reply's JSON, and whether it says "none". */
+    private class Prepared(val json: String, val none: Boolean)
+
+    /**
+     * The steps both ways in share (docs/local-form.md steps 4 to 5), from the hello's token [t] and its [k] and [role] (null when it carried none; already checked together): the token against
+     * the phone's own sign-in, [confirm] (null when declined: nothing is sent), the sign-in again, then the reply. [own] is read before the confirm (null or not Google: signin_required; another subject: other_account)
+     * and again after it (1.48: none: signin_required; another account than the one checked: other_account).
+     */
+    private suspend fun prepare(id: String, t: String, k: String?, role: String?, own: () -> Pair<String, String>?, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): Prepared? {
+        val claims = withContext(Dispatchers.IO) {
+            try { verifyIdentityToken(t, "google", jwks.keys("google"), audiences, localNonce("lbl2", id), clock.instant()) }
+            catch (e: LoginBillingException) { if (e.code == "request_invalid" && issuerOf(t) in appleIssuers) throw LoginBillingException("other_account") else throw e }
+        }
+        val checked = own()?.takeIf { it.first == "google" } ?: throw LoginBillingException("signin_required")
+        if (claims.sub != checked.second) throw LoginBillingException("other_account")
+        val parent = keyholes // 1.49: any phone of this account signs; the server takes the add only from the entry's parent
+        if (parent != null && parent.keys.keptFor(checked.first, checked.second) != null && k != null) {
+            if (!Keyholes.isPoint(k) || (role != "parent" && role != "child")) throw LoginBillingException("request_invalid")
+        }
+        if (!confirm(role)) return null
+        // 1.48: the sign-in is read again; the key is read only after it.
+        val now = own() ?: throw LoginBillingException("signin_required")
+        if (now != checked) throw LoginBillingException("other_account")
+        val signer = parent?.keys?.keptFor(now.first, now.second)
+        val willAdd = signer != null && k != null && role != null && Keyholes.isPoint(k) && (role == "parent" || role == "child")
+        val r = reply(if (willAdd) Keyholes.addNonce(id, signer!!.pub())!! else localNonce("lbp2", id), willAdd)
+        // 1.48 K1: an add goes only with its pt; a none reply without one is a plain none.
+        val add = if (willAdd && r.pt != null) Keyholes.signAdd(parent!!.appId, signer!!, k!!, role!!, clock.millis()) else null
+        val json = buildJsonObject {
+            put("v", 1); put("id", id); put("s", r.s)
+            r.jws?.let { put("jws", it) }; r.data?.let { put("data", it) }; r.sig?.let { put("sig", it) }
+            r.pt?.let { put("pt", it) }
+            add?.let { put("add", wireJson.encodeToJsonElement(Add.serializer(), it)) }
+        }
+        return Prepared(json.toString(), r.s == "none")
+    }
+
+    /**
+     * 1.60: the phone's whole answer to a join code (the join link with lbc1: as pasted or opened): the code is read ([parseCode]: qr_invalid) and answered as a QR plus its hello, with the same
+     * checks, confirm, store, pt and add. Delivery: the LAN first ([LocalConnector.connectQuick], at most 5 s for the hello and 5 s for taken; no connection is no error), and taken ends it as
+     * [LocalAnswered.Taken] or [LocalAnswered.NoPurchase]; a wanting device that closed with no taken is device_refused; otherwise [LocalAnswered.ReturnLink] (the code's wanting app id; none: unreachable_same_wifi). It keeps nothing.
+     */
+    suspend fun answerCode(text: String, own: () -> Pair<String, String>?, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered =
+        answerCode(parseCode(text), own, confirm, reply)
+
+    /** [answerCode] for a code that was read already. */
+    suspend fun answerCode(code: LocalCode, own: () -> Pair<String, String>?, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered {
+        val prepared = prepare(code.qr.id, code.token, code.deviceKey, code.role, own, confirm, reply) ?: return LocalAnswered.Declined
+        val taken = withContext(Dispatchers.IO) {
+            try { connector.connectQuick(code.qr)?.use { s -> s.send(prepared.json); s.readTakenWithin(5_000) } } catch (_: LoginBillingException) { null } catch (_: SecurityException) { null }
+        }
+        if (taken == true) return if (prepared.none) LocalAnswered.NoPurchase else LocalAnswered.Taken
+        if (taken == false) throw LoginBillingException("device_refused")
+        val w = code.wantingAppId ?: throw LoginBillingException("unreachable_same_wifi")
+        return LocalAnswered.ReturnLink(makeReturnLink(w, code.qr.id, code.qr.key, prepared.json))
     }
 
     /**

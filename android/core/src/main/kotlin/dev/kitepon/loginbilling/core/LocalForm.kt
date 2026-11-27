@@ -110,7 +110,10 @@ class LocalKeyholes(val appId: String, val keys: DeviceKeys, val admit: BrowserA
  * when the phone's reply carried one that verifies and names this device's own key and role; it is set before awaitPaid completes (also for a reply that ends not_paid),
  * and the product (or its KeyholeClient.sendAdd) sends it: LocalForm never does.
  */
-class LocalRequest internal constructor(val qr: String, val expiresAt: Instant, private val wait: suspend () -> LocalPaid, private val stop: () -> Unit, private val addOf: () -> Add? = { null }, private val keep: () -> Unit = {}) {
+class LocalRequest internal constructor(val qr: String, val expiresAt: Instant, private val wait: suspend () -> LocalPaid, private val stop: () -> Unit, private val addOf: () -> Add? = { null }, private val keep: () -> Unit = {},
+    /** 1.60: the join code (docs/local-form.md): the join link to the parent app that carries the QR's fields and the hello; show it beside the QR with a copy button. Null when there is no app id to address it to. */
+    val code: String? = null,
+) {
     val add: Add? get() = addOf()
     suspend fun awaitPaid(): LocalPaid = wait()
     fun close() = stop()
@@ -223,7 +226,7 @@ class LocalForm(
      * without [appleTokens]); a subject other than the kept one replaces it when the reply is accepted. The hello carries the token, the QR its hash.
      * No private address: unreachable_same_wifi, before any sign-in sheet.
      */
-    suspend fun makeRequest(provider: String, handOver: Boolean = false): LocalRequest {
+    suspend fun makeRequest(provider: String, handOver: Boolean = false, parentAppId: String? = null): LocalRequest {
         if (provider != "google" && provider != "apple") throw LoginBillingException("bad_request")
         if (provider == "apple" && (appleTokens == null || config.appleWeb == null)) throw LoginBillingException("provider_unsupported")
         val id = Binding.b64u(randomBytes(16))
@@ -242,8 +245,11 @@ class LocalForm(
             }
             listener.serve(buildJsonObject { put("v", 1); put("t", token); open.k?.let { put("k", it); put("r", open.role!!) } }.toString(), takenOnRefusal = { open.add != null }) { accept(it) }
             // 1.49: the join link of the product's app id (config, else the keyholes' one), the lbq4 text in its fragment
-            val qr = joinLink(config.appId ?: keyholes?.appId, makeQr(id, key, listener.addresses, listener.port, Keyholes.helloHash(token, open.k, open.role)))
-            return LocalRequest(qr, listener.expiresAt, { listener.await(); open.paid ?: throw LoginBillingException("request_gone") }, listener::close, { open.add }) { keepRequestSignIn(open) }
+            val ownAppId = config.appId ?: keyholes?.appId
+            val qr = joinLink(ownAppId, makeQr(id, key, listener.addresses, listener.port, Keyholes.helloHash(token, open.k, open.role)))
+            // 1.60: the code goes to [parentAppId] (the app that will answer; else this app's own id) and names this app for the return
+            val code = makeCode(parentAppId ?: ownAppId, id, key, listener.addresses, listener.port, token, open.k, open.role, ownAppId)
+            return LocalRequest(qr, listener.expiresAt, { listener.await(); open.paid ?: throw LoginBillingException("request_gone") }, listener::close, { open.add }, { keepRequestSignIn(open) }, code)
         } catch (e: Throwable) {
             listener.close(); throw e
         }
@@ -347,6 +353,17 @@ class LocalForm(
         } catch (_: Exception) { null } // a record that does not read (a date no Instant holds) is no pass, never a crash (1.38)
     }
 
+    /**
+     * 1.60: the wanting device takes the phone's reply from a return link ([text]: the join link with lbr1:, opened in this app or pasted): qr_invalid, request_gone (no open request of that id, or it ended: it lives in memory),
+     * sealed_invalid, then every check of [accept] and the same single claim as a reply over the LAN; the request then ends as if taken. Answers what [LocalRequest.awaitPaid] answers, and throws the same refusals.
+     */
+    suspend fun take(text: String): LocalPaid {
+        val ret = parseReturn(text)
+        val open = synchronized(lock) { current?.takeIf { it.id == ret.id } } ?: throw LoginBillingException("request_gone")
+        open.listener.takeSealed(ret.sealed)
+        return open.paid ?: throw LoginBillingException("request_gone")
+    }
+
     /** The phone's role (see [LocalPhone]): this device's own Google subject is the one signInLocal kept. */
     suspend fun answer(qr: LocalQr, confirm: suspend () -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered =
         LocalPhone(config.audiences, jwks, clock, connector, keyholes).answer(qr, { kept()?.let { k -> k.str("p")?.let { p -> k.str("sub")?.let { p to it } } } }, confirm, reply)
@@ -357,11 +374,15 @@ class LocalForm(
 
     /** 1.57: [answer] for the text a scanner gave: a browser's join link (lbw1) goes to [answerBrowser] (confirm is asked for role child), any other text is read by [parseQr]. */
     suspend fun answer(text: String, confirm: suspend () -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered =
-        if (isBrowserQR(text)) answerBrowser(text) { confirm() } else answer(parseQr(text), confirm, reply)
+        if (isBrowserQR(text)) answerBrowser(text) { confirm() } else if (isCodeQR(text)) answerCode(text, { confirm() }, reply) else answer(parseQr(text), confirm, reply)
 
     /** 1.57: [answerWithRole] for the text a scanner gave, as [answer] does. */
     suspend fun answerWithRole(text: String, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered =
-        if (isBrowserQR(text)) answerBrowser(text) { confirm(it) } else answerWithRole(parseQr(text), confirm, reply)
+        if (isBrowserQR(text)) answerBrowser(text) { confirm(it) } else if (isCodeQR(text)) answerCode(text, confirm, reply) else answerWithRole(parseQr(text), confirm, reply)
+
+    /** 1.60: the phone's role for a join code (see [LocalPhone.answerCode]); this device's own kept sign-in is the one signInLocal kept. Answers [LocalAnswered.ReturnLink] when the LAN does not end in taken. */
+    suspend fun answerCode(text: String, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered =
+        LocalPhone(config.audiences, jwks, clock, connector, keyholes).answerCode(text, { kept()?.let { k -> k.str("p")?.let { p -> k.str("sub")?.let { p to it } } } }, confirm, reply)
 
     /** 1.57: the phone's role for a browser's QR (see [LocalPhone.answerBrowser]); this device's own kept sign-in is the one signInLocal kept. */
     suspend fun answerBrowser(text: String, confirm: suspend (role: String) -> Boolean): LocalAnswered =
