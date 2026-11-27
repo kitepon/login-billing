@@ -225,9 +225,11 @@ class LocalForm(
      * (a sign-in, also with nothing kept: the token must be made for this request; 1.37 as ruled on Anis's reading; "apple" by web sign-in, 1.46, provider_unsupported
      * without [appleTokens]); a subject other than the kept one replaces it when the reply is accepted. The hello carries the token, the QR its hash.
      * No private address: unreachable_same_wifi, before any sign-in sheet.
+     * 1.62: [wantingAppId] is the app id the return link opens (the code's w); null keeps this app's own id. One that does not fit an app id is bad_request, before any sheet.
      */
-    suspend fun makeRequest(provider: String, handOver: Boolean = false, parentAppId: String? = null): LocalRequest {
+    suspend fun makeRequest(provider: String, handOver: Boolean = false, parentAppId: String? = null, wantingAppId: String? = null): LocalRequest {
         if (provider != "google" && provider != "apple") throw LoginBillingException("bad_request")
+        if (wantingAppId != null && !JOIN_APP_ID.matches(wantingAppId)) throw LoginBillingException("bad_request")
         if (provider == "apple" && (appleTokens == null || config.appleWeb == null)) throw LoginBillingException("provider_unsupported")
         val id = Binding.b64u(randomBytes(16))
         val key = randomBytes(16)
@@ -247,8 +249,8 @@ class LocalForm(
             // 1.49: the join link of the product's app id (config, else the keyholes' one), the lbq4 text in its fragment
             val ownAppId = config.appId ?: keyholes?.appId
             val qr = joinLink(ownAppId, makeQr(id, key, listener.addresses, listener.port, Keyholes.helloHash(token, open.k, open.role)))
-            // 1.60: the code goes to [parentAppId] (the app that will answer; else this app's own id) and names this app for the return
-            val code = makeCode(parentAppId ?: ownAppId, id, key, listener.addresses, listener.port, token, open.k, open.role, ownAppId)
+            // 1.60: the code goes to [parentAppId] (the app that will answer; else this app's own id) and names [wantingAppId] (else this app) for the return; the QR stays this app's
+            val code = makeCode(parentAppId ?: ownAppId, id, key, listener.addresses, listener.port, token, open.k, open.role, wantingAppId ?: ownAppId)
             return LocalRequest(qr, listener.expiresAt, { listener.await(); open.paid ?: throw LoginBillingException("request_gone") }, listener::close, { open.add }, { keepRequestSignIn(open) }, code)
         } catch (e: Throwable) {
             listener.close(); throw e

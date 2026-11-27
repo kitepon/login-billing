@@ -127,10 +127,10 @@ class AndroidLocal(
      * The wanting-device role: show [LocalRequest.qr], then [LocalRequest.awaitPaid]. "google" (or "apple", 1.46) signs in itself (a fresh token made for this request, also with
      * nothing kept: never signin_required) and a subject other than the kept one replaces it when the reply is accepted (1.38).
      */
-    suspend fun makeRequest(activity: Activity, provider: String, handOver: Boolean = false, parentAppId: String? = null): LocalRequest {
+    suspend fun makeRequest(activity: Activity, provider: String, handOver: Boolean = false, parentAppId: String? = null, wantingAppId: String? = null): LocalRequest {
         this.activity = WeakReference(activity)
         permission.ensure(activity)
-        return form.makeRequest(provider, handOver, parentAppId) // 1.60: [LocalRequest.code] is the join link to [parentAppId] (else this app's own id)
+        return form.makeRequest(provider, handOver, parentAppId, wantingAppId) // 1.60: [LocalRequest.code] is the join link to [parentAppId] (else this app's own id); 1.62: its return link opens [wantingAppId] (else this app)
     }
 
     /** 1.60: the wanting device takes the phone's reply from a return link (opened in this app, or pasted); the request ends as if taken over the LAN. See [LocalForm.take]. */

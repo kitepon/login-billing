@@ -1,4 +1,4 @@
-# State diagram (library 0.25.2, contract 1.61)
+# State diagram (library 0.25.3, contract 1.62)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -25,6 +25,7 @@ Part names: JVM = JVM core (`android/core`, also used by android and .NET Androi
 | From | Trigger (guard) | Writes / sends | To |
 |---|---|---|---|
 | (none) | `makeRequest(p)`, p not google or apple | `bad_request` (C#: ArgumentException) | (none) |
+| (none) | `makeRequest(..., wantingAppId)` (1.62), the value is no app id | `bad_request` (C#: ArgumentException), before any sheet | (none) |
 | (none) | no private address | `unreachable_same_wifi` | (none) |
 | MAKING | the sheet or its token check fails (Apple's web return: `signin_cancelled`, `signin_failed` with Apple's code shown, never kept) | the listener closed, the error passed up | (none) |
 | MAKING | a sign-out, or a sign-in of another account, during the sheet (1.44 F6) | the listener closed, `request_gone`, nothing registered | (none) |

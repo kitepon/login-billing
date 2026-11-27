@@ -400,6 +400,18 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             using var noApp = await NewLocal(addresses: lan).MakeRequestAsync("google", OpenBrowser);
             using var noAppParent = await NewLocal(addresses: lan).MakeRequestAsync("google", OpenBrowser, parentAppId: "dev.example.parent");
             Check(noApp.Code is null && noAppParent.Code is { } c2 && LocalWire.ParseCode(c2).WantingAppId is null && noApp.Qr.StartsWith("lbq4:"), "1.60 local form: with no app id there is no code; with only a parentAppId the code has no return link (no w)");
+            // 1.62: a hosted form names the running app for the return; the QR link stays the product's, the code's link the parent's; absent is 0.25.2; no app id is refused before any sign-in
+            using var hosted = await NewLocal(addresses: lan, cfg: own).MakeRequestAsync("google", OpenBrowser, parentAppId: "dev.example.parent", wantingAppId: "dev.example.hosted");
+            Check(LocalWire.ParseCode(hosted.Code!).WantingAppId == "dev.example.hosted" && hosted.Code!.StartsWith(LocalWire.JoinPrefix + "dev.example.parent#lbc1:") && hosted.Qr.StartsWith(LocalWire.JoinPrefix + "dev.example.wanting#lbq4:"), "1.62 local form: a given wantingAppId is the code's w while the QR link stays the product's and the code's link the parent's");
+            using var hostedOwn = await NewLocal(addresses: lan, cfg: own).MakeRequestAsync("google", OpenBrowser, wantingAppId: "dev.example.hosted");
+            Check(LocalWire.ParseCode(hostedOwn.Code!).WantingAppId == "dev.example.hosted" && hostedOwn.Code!.StartsWith(LocalWire.JoinPrefix + "dev.example.wanting#lbc1:"), "1.62 local form: with no parentAppId the code stays addressed to the own app");
+            Check(cd.WantingAppId == "dev.example.wanting", "1.62 local form: absent, w is the own app id as in 0.25.2");
+            foreach (var bad in new[] { "", "a b", "a/b", "a#b", "a\nb", new string('a', 129), "dev.example\u00e9" })
+            {
+                var refused = false;
+                try { using var _ = await NewLocal(addresses: lan, cfg: own).MakeRequestAsync("google", OpenBrowser, wantingAppId: bad); } catch (ArgumentException) { refused = true; }
+                Check(refused, "1.62 local form: a wantingAppId that is no app id is refused, never dropped: " + bad.Length);
+            }
             var keys = new DeviceKeys(new MemoryDeviceKeyStore());
             foreach (var role in new[] { "child", "parent" })
             {

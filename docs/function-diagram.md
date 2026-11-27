@@ -1,8 +1,8 @@
-# Function diagram (library 0.25.2, contract 1.61)
+# Function diagram (library 0.25.3, contract 1.62)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
-Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.61; library 0.25.2). This file is the library's own diagram; code follows it. 0.23.0 removed the operator form (server sign-in, pass, check, store verification, web sign-in, handoff) and the self-hosted form (the home part); 0.22.x keeps them for products that have not moved.
+Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.62; library 0.25.3). This file is the library's own diagram; code follows it. 0.23.0 removed the operator form (server sign-in, pass, check, store verification, web sign-in, handoff) and the self-hosted form (the home part); 0.22.x keeps them for products that have not moved.
 
 ## Parts
 | Part | Runs in | Owns | Never |
@@ -102,10 +102,10 @@ The taken gap (1.57): when the add was taken and the store proof is then refused
 ## The join code and the return link (contract 1.60, library 0.25.0; wire in docs/local-form.md)
 | Part | Functions | Reads / writes |
 |---|---|---|
-| JVM core (`LocalDirect.kt`, `LocalForm.kt`) | `makeCode` / `parseCode` (lbc1), `makeReturnLink` / `parseReturn` (lbr1), `LocalRequest.code`, `makeRequest(provider, handOver, parentAppId)`, `LocalForm.take(text)` -> `LocalListener.takeSealed` (shares the one claim with the connection), `LocalPhone.answerCode` (shares `prepare` with `answerWithRole`; LAN first, then `LocalAnswered.ReturnLink`), `LocalConnector.connectQuick`, `isLibraryQR` / `isCodeQR` / `isReturnQR`; `LocalForm.answer(text)` routes lbc1 | the request in memory; nothing on the phone |
-| android, .NET Android | `AndroidLocal.makeRequest(activity, provider, handOver, parentAppId)`, `take`, `answer` routes lbc1 and answers `ReturnLink`; `QrScanner.accepts` takes both links; .NET `LocalForm.TakeAsync`, `AnswerAsync` answers `return_link` | as core |
-| apple | `LocalCode` / `LocalReturn` (LocalSeal.swift), `LocalRequest.code`, `LocalForm.makeRequest(provider:handOver:parentAppId:)`, `take(_:)`, `answer` routes lbc1 and answers `.returnLink(link)`; `isLibraryQR` and `scannerAccepts` take both links | as core |
-| desktop .NET | `LocalWire.MakeCode` / `ParseCode` / `ParseReturn`, `LocalRequest.Code`, `MakeRequestAsync(..., parentAppId)`, `DesktopLocal.Take(text)`, `IsLibraryQR` takes both links (no phone role, so no code answer) | as core |
+| JVM core (`LocalDirect.kt`, `LocalForm.kt`) | `makeCode` / `parseCode` (lbc1), `makeReturnLink` / `parseReturn` (lbr1), `LocalRequest.code`, `makeRequest(provider, handOver, parentAppId, wantingAppId)` (1.62), `LocalForm.take(text)` -> `LocalListener.takeSealed` (shares the one claim with the connection), `LocalPhone.answerCode` (shares `prepare` with `answerWithRole`; LAN first, then `LocalAnswered.ReturnLink`), `LocalConnector.connectQuick`, `isLibraryQR` / `isCodeQR` / `isReturnQR`; `LocalForm.answer(text)` routes lbc1 | the request in memory; nothing on the phone |
+| android, .NET Android | `AndroidLocal.makeRequest(activity, provider, handOver, parentAppId, wantingAppId)`, `take`, `answer` routes lbc1 and answers `ReturnLink`; `QrScanner.accepts` takes both links; .NET `LocalForm.TakeAsync`, `AnswerAsync` answers `return_link` | as core |
+| apple | `LocalCode` / `LocalReturn` (LocalSeal.swift), `LocalRequest.code`, `LocalForm.makeRequest(provider:handOver:parentAppId:wantingAppId:)`, `take(_:)`, `answer` routes lbc1 and answers `.returnLink(link)`; `isLibraryQR` and `scannerAccepts` take both links | as core |
+| desktop .NET | `LocalWire.MakeCode` / `ParseCode` / `ParseReturn`, `LocalRequest.Code`, `MakeRequestAsync(..., parentAppId, wantingAppId)` (ArgumentException for a wantingAppId that is no app id), `DesktopLocal.Take(text)`, `IsLibraryQR` takes both links (no phone role, so no code answer) | as core |
 | every part | the shared cases of `vectors/code/cases.json` (the parser takes exactly the ok cases) and its sealed return vector (every part opens it) | - |
 
 ### The phone's three causes (contract 1.61, library 0.25.0)

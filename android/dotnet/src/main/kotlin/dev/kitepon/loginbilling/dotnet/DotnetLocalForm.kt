@@ -69,8 +69,8 @@ class DotnetLocalForm(context: Context, serverClientId: String, configJson: Stri
     fun signInLocal(activity: Activity, provider: String, cb: Callback) = bridge.run(cb) { local.signInLocal(activity, provider); null }
 
     /** { handle, qr, expiresAt } (ISO-8601): show the qr, then [awaitPaid] with the handle. */
-    fun makeRequest(activity: Activity, provider: String, handOver: Boolean, parentAppId: String?, cb: Callback) = bridge.run(cb) {
-        val r = local.makeRequest(activity, provider, handOver, parentAppId)
+    fun makeRequest(activity: Activity, provider: String, handOver: Boolean, parentAppId: String?, wantingAppId: String?, cb: Callback) = bridge.run(cb) {
+        val r = local.makeRequest(activity, provider, handOver, parentAppId, wantingAppId)
         val handle = UUID.randomUUID().toString()
         requests[handle] = r
         buildJsonObject { put("handle", handle); put("qr", r.qr); put("code", r.code); put("expiresAt", r.expiresAt.toString()) }.toString() // 1.60: code is null with no app id

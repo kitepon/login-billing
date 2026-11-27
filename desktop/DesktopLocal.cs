@@ -222,9 +222,11 @@ public sealed class DesktopLocal
     /// </summary>
     /// <param name="handOver">1.49: true asks the parent to hand its role to this device (the person's own choice); false (the default) asks to be a child.</param>
     /// <param name="parentAppId">1.60: the app id the join code is addressed to (the app that will answer); null takes this device's own app id (config, else the keyholes'); with neither, <see cref="LocalRequest.Code"/> is null.</param>
-    public async Task<LocalRequest> MakeRequestAsync(string provider, Func<Uri, Task>? openBrowser = null, CancellationToken ct = default, bool handOver = false, string? parentAppId = null)
+    /// <param name="wantingAppId">1.62: the app id the return link opens (the code's w); null takes this device's own app id. One that does not fit an app id (1 to 128 of A-Z a-z 0-9 . _ -) is an ArgumentException, before any sign-in. The QR stays this device's own app.</param>
+    public async Task<LocalRequest> MakeRequestAsync(string provider, Func<Uri, Task>? openBrowser = null, CancellationToken ct = default, bool handOver = false, string? parentAppId = null, string? wantingAppId = null)
     {
         if (provider is not ("google" or "apple")) throw new ArgumentException("provider", nameof(provider));
+        if (wantingAppId is not null && !LocalWire.AppIdFits(wantingAppId)) throw new ArgumentException("wantingAppId", nameof(wantingAppId));
         if (provider == "apple") NeedApple();
         var addresses = Addresses();
         if (addresses.Count > 4) Log?.Invoke("login-billing local: " + (addresses.Count - 4) + " private addresses left out of the QR (at most 4)"); // 1.50: never silently; a count, no address value
@@ -240,7 +242,7 @@ public sealed class DesktopLocal
         var role = pub is null ? null : handOver ? "parent" : "child";
         var request = new LocalRequest(id, RandomNumberGenerator.GetBytes(16), provider, token, Keyholes.HelloHash(token, pub, role), claims.Sub,
             addresses, Clock() + Lifetime, Lifetime, OpenTimeout, async (r, c) => { await KeysAsync(provider, c).ConfigureAwait(false); return Accept(r); }, Release, AcceptConnection,
-            pub, role, parentAppId, ownAppId);
+            pub, role, parentAppId, ownAppId, wantingAppId);
         request.Qr = LocalWire.JoinLink(ownAppId, request.Qr); // 1.49: the join link of the product's app id (config, else the keyholes' one)
         bool gone;
         lock (gate) { gone = generation != started; if (!gone) open[id] = request; }

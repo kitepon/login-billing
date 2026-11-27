@@ -60,7 +60,7 @@ public sealed class LocalRequest : IDisposable
     internal bool IsSettled => Volatile.Read(ref settled) == 1;
 
     internal LocalRequest(string id, byte[] key, string provider, string token, string hash, string ownSub, IReadOnlyList<IPAddress> addresses, DateTimeOffset expiresAt, TimeSpan lifetime, TimeSpan openTimeout,
-        Func<LocalReply, CancellationToken, Task<LocalPaid>> take, Action<string> release, Func<TcpListener, CancellationToken, ValueTask<TcpClient>> accept, string? keyPub = null, string? keyRole = null, string? parentAppId = null, string? ownAppId = null)
+        Func<LocalReply, CancellationToken, Task<LocalPaid>> take, Action<string> release, Func<TcpListener, CancellationToken, ValueTask<TcpClient>> accept, string? keyPub = null, string? keyRole = null, string? parentAppId = null, string? ownAppId = null, string? wantingAppId = null)
     {
         stop = life.Token;
         KeyPub = keyPub; KeyRole = keyRole;
@@ -82,7 +82,7 @@ public sealed class LocalRequest : IDisposable
         listeners.Add(l);
         var port = ((IPEndPoint)l.LocalEndpoint).Port;
         Qr = LocalWire.MakeQr(id, key, addresses, port, hash);
-        Code = LocalWire.MakeCode(parentAppId ?? ownAppId, id, key, addresses, port, token, keyPub, keyRole, ownAppId); // 1.60: addressed to the answering app, naming this one for the return
+        Code = LocalWire.MakeCode(parentAppId ?? ownAppId, id, key, addresses, port, token, keyPub, keyRole, wantingAppId ?? ownAppId); // 1.60: addressed to the answering app, naming this one (1.62: or wantingAppId) for the return
     }
 
     /// <summary>Starts taking connections and the 10-minute clock; called once, after the request is registered.</summary>
