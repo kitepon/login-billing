@@ -68,7 +68,20 @@ public struct LocalPaid: Sendable, Equatable {
 
 /// What answer did on the phone.
 /// 1.60: `returnLink` answers a join code the LAN did not end in taken: the product shows the link as a button that opens the wanting app and a copy button, and the wanting device gives it to `take`.
-public enum LocalAnswer: Sendable, Equatable { case sent, noPurchase, declined, returnLink(String) }
+/// `cause` (1.61): why the LAN did not end in taken, a code of `LocalWords` (local_network_denied, not_answering, unreachable_same_wifi); show its text beside the button.
+public enum LocalAnswer: Sendable, Equatable { case sent, noPurchase, declined, returnLink(String, cause: String?) }
+
+/// 1.61: the texts of the three codes a phone gives when it cannot reach the wanting device (vectors/words.json, word for word); a product shows them as they are.
+public enum LocalWords {
+    private static let ja = [
+        "local_network_denied": "このアプリに、ローカルネットワークを使う許可がありません。設定で、このアプリの「ローカルネットワーク」をオンにしてから、QRを出している端末で新しいQRを出して、もう一度読んでください。",
+        "not_answering": "同じネットワークにはつながっていますが、QRを出している端末が応答しません。その端末のセキュリティソフトやファイアウォールが、接続を止めているかもしれません。その端末で、QRを出しているアプリの通信を許可してください（Windowsでは、つないでいるネットワークを「プライベート」にしてください）。そのあと、新しいQRを出して、もう一度読んでください。",
+        "unreachable_same_wifi": "QRを出している端末と、同じネットワークにつながっていません。両方を同じWi-Fiにつないでから、新しいQRを出して、もう一度読んでください。",
+    ]
+
+    /// The Japanese text of `code`; nil for any other code.
+    public static func ja(_ code: String) -> String? { ja[code] }
+}
 
 /// Everything outside the process, so tests can stand in for the sheets, the store, the clock and the address list.
 struct LocalSeams: Sendable {
@@ -77,6 +90,10 @@ struct LocalSeams: Sendable {
     var now: @Sendable () -> Date = { Date() }
     var addresses: @Sendable () -> [String] = { LocalAddress.current() }
     var allow: @Sendable (String) -> Bool = { LocalAddress.isPrivate($0) }
+    /// 1.61: the networks this phone is on (an interface address and its prefix length), to tell not_answering from unreachable_same_wifi.
+    var networks: @Sendable () -> [LocalAddress.Network] = { LocalAddress.networks() }
+    /// Connects to one address of a QR; tests stand in for the platform refusing the connect.
+    var connect: @Sendable (_ address: String, _ port: UInt16, _ timeout: TimeInterval) async throws -> LocalChannel = { try await LocalChannel.connect($0, port: $1, timeout: $2) }
     var purchases: @Sendable () async -> [OwnPurchase] = { await LocalStore.ownPurchases() }
     var ids: @Sendable () -> (id: Data, key: Data) = { (randomBytes(16), randomBytes(16)) }
     var lifetime: TimeInterval = 600
@@ -493,34 +510,35 @@ public actor LocalForm {
     }
 
     /// 1.60: the phone's answer to a join code, checked as a QR plus its hello (the code carries the hello): the same checks, confirm, store, pt and add (`prepareReply`), then the LAN first, then the return link.
-    /// A refused connection, no answer or a refused local-network permission is no error here. `taken` ends it as `answer` does; a wanting device that closed with no taken is device_refused; otherwise the link,
-    /// or unreachable_same_wifi when the code names no wanting app. The phone keeps nothing.
+    /// A refused connection, no answer or a refused local-network permission is no error here: the link goes out with the cause beside it (1.61). `taken` ends it as `answer` does; a wanting device that closed
+    /// with no taken is device_refused; with no wanting app in the code the cause is thrown as the code instead. The phone keeps nothing.
     private func answerCode(_ code: LocalCode, confirm: @Sendable (KeyholeRole?) async -> Bool) async throws -> LocalAnswer {
         guard let reply = try await prepareReply(id: code.qr.id, t: code.token, k: code.deviceKey, r: code.role, confirm: confirm) else { return .declined }
         let plain = try JSONEncoder().encode(reply)
         switch await sendQuick(plain, to: code.qr) {
-        case true?: return reply.s == "none" ? .noPurchase : .sent
-        case false?: throw LoginBillingError(code: "device_refused")
-        case nil:
-            guard let w = code.wantingAppId else { throw LoginBillingError(code: "unreachable_same_wifi") }
-            return .returnLink(try LocalReturn.link(wantingAppId: w, id: code.qr.id, key: code.qr.key, reply: plain))
+        case .taken: return reply.s == "none" ? .noPurchase : .sent
+        case .refused: throw LoginBillingError(code: "device_refused")
+        case .cause(let cause):
+            guard let w = code.wantingAppId else { throw LoginBillingError(code: cause) }
+            return .returnLink(try LocalReturn.link(wantingAppId: w, id: code.qr.id, key: code.qr.key, reply: plain), cause: cause)
         }
     }
 
+    private enum Quick { case taken, refused, cause(String) }
+
     /// 1.60: the reply over the LAN when the wanting device answers at once: the first address that connects, its hello (at most `codeWait`), the reply, then `taken` (at most `codeWait`).
-    /// true: taken; false: the wanting device closed or refused after the reply; nil: nothing listens, nothing in time, or any failure before the reply was sent.
-    private func sendQuick(_ reply: Data, to q: LocalQR) async -> Bool? {
-        var found: LocalChannel?
-        for address in q.addresses where found == nil { found = try? await LocalChannel.connect(address, port: q.port, timeout: seams.connectTimeout) }
-        guard let channel = found else { return nil }
+    /// taken; refused: the wanting device closed or refused after the reply; else the cause (1.61): why no address connected, or not_answering when it connected and then said nothing, or no taken came in time.
+    private func sendQuick(_ reply: Data, to q: LocalQR) async -> Quick {
+        let channel: LocalChannel
+        switch await connectFirst(q) { case .success(let c): channel = c; case .failure(let e): return .cause(e.code) }
         defer { channel.cancel() }
         guard (try? await channel.send(LocalSeal.seal(JSONEncoder().encode(LocalOpen()), key: q.key, id: q.id, direction: "open"))) != nil,
               let hello = try? await channel.readFrame(within: seams.codeWait), (try? LocalSeal.open(body: hello, key: q.key, id: q.id, direction: "hello")) != nil,
-              (try? await channel.send(LocalSeal.seal(reply, key: q.key, id: q.id, direction: "reply"))) != nil else { return nil }
+              (try? await channel.send(LocalSeal.seal(reply, key: q.key, id: q.id, direction: "reply"))) != nil else { return .cause("not_answering") }
         let frame: Data?
-        do { frame = try await channel.readFrame(within: seams.codeWait) } catch { return false }
-        guard let frame else { return nil }
-        return (try? LocalSeal.open(body: frame, key: q.key, id: q.id, direction: "taken")).flatMap { try? JSONDecoder().decode(LocalTaken.self, from: $0) }?.taken == true
+        do { frame = try await channel.readFrame(within: seams.codeWait) } catch { return .refused }
+        guard let frame else { return .cause("not_answering") }
+        return (try? LocalSeal.open(body: frame, key: q.key, id: q.id, direction: "taken")).flatMap { try? JSONDecoder().decode(LocalTaken.self, from: $0) }?.taken == true ? .taken : .refused
     }
 
     /// 1.57: admits a browser as a child through the product's server. Checks the QR's token as a wanting device's own (provider's keys, issuer, audience, expiry, nonce bound to the browser's key and id)
@@ -546,13 +564,16 @@ public actor LocalForm {
         return .sent
     }
 
-    private func connect(_ q: LocalQR) async throws -> LocalChannel {
+    private func connect(_ q: LocalQR) async throws -> LocalChannel { try await connectFirst(q).get() }
+
+    /// The first address that connects, or why none did (1.61: local_network_denied, not_answering, unreachable_same_wifi).
+    private func connectFirst(_ q: LocalQR) async -> Result<LocalChannel, LoginBillingError> {
         var denied = false
         for address in q.addresses {
-            do { return try await LocalChannel.connect(address, port: q.port, timeout: seams.connectTimeout) }
-            catch let e as LoginBillingError { denied = denied || e.code == "local_network_denied" }
+            do { return .success(try await seams.connect(address, q.port, seams.connectTimeout)) }
+            catch { denied = denied || (error as? LoginBillingError)?.code == "local_network_denied" }
         }
-        throw LoginBillingError(code: denied ? "local_network_denied" : "unreachable_same_wifi")
+        return .failure(LoginBillingError(code: LocalAddress.noConnectionCode(q.addresses, networks: seams.networks(), denied: denied)))
     }
 
     /// Which provider made a token, by its issuer; the check proper (signature, issuer, audience) is verifyIdentityToken's.

@@ -60,6 +60,54 @@ enum LocalAddress {
         return false
     }
 
+    /// 1.61: an interface address of this device and its prefix length: a network this device is on.
+    typealias Network = (address: String, prefix: Int)
+
+    private static func bytes(_ text: String) -> [UInt8]? {
+        var v4 = in_addr(), v6 = in6_addr()
+        if inet_pton(AF_INET, text, &v4) == 1 { return withUnsafeBytes(of: &v4) { Array($0) } }
+        if inet_pton(AF_INET6, text, &v6) == 1 { return withUnsafeBytes(of: &v6) { Array($0) } }
+        return nil
+    }
+
+    /// 1.61: whether `address` is inside `network`: the same family and the same leading `prefix` bits.
+    static func inside(_ address: String, _ network: Network) -> Bool {
+        guard let x = bytes(address), let y = bytes(network.address), x.count == y.count else { return false }
+        var bits = min(max(network.prefix, 0), x.count * 8)
+        for (a, b) in zip(x, y) where bits > 0 {
+            let mask = UInt8(truncatingIfNeeded: 0xFF << (8 - min(bits, 8)))
+            if a & mask != b & mask { return false }
+            bits -= 8
+        }
+        return true
+    }
+
+    /// 1.61: the code a phone gives when no address of the QR answered: the platform's refusal first, then not_answering when an address is inside a network the phone is on, else unreachable_same_wifi.
+    static func noConnectionCode(_ addresses: [String], networks: [Network], denied: Bool) -> String {
+        if denied { return "local_network_denied" }
+        return addresses.contains { a in networks.contains { inside(a, $0) } } ? "not_answering" : "unreachable_same_wifi"
+    }
+
+    /// 1.61: this device's own up, non-loopback interface addresses with their prefix lengths, IPv4 and IPv6.
+    static func networks() -> [Network] {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0, let first = head else { return [] }
+        defer { freeifaddrs(head) }
+        func text(_ a: UnsafePointer<sockaddr>) -> String? {
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(a, socklen_t(a.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { return nil }
+            return String(String(cString: host).split(separator: "%").first ?? "")
+        }
+        var found: [Network] = []
+        for p in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let i = p.pointee
+            guard let a = i.ifa_addr, let m = i.ifa_netmask, Int32(i.ifa_flags) & IFF_UP != 0, Int32(i.ifa_flags) & IFF_LOOPBACK == 0, a.pointee.sa_family == UInt8(AF_INET) || a.pointee.sa_family == UInt8(AF_INET6),
+                  let address = text(a), let mask = text(m).flatMap(bytes) else { continue }
+            found.append((address, mask.reduce(0) { $0 + $1.nonzeroBitCount }))
+        }
+        return found
+    }
+
     /// 1.51: interfaces whose names mark them virtual or bridged (containers, VMs, VPNs): their addresses go last.
     static let virtualInterfaces = ["docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "bridge", "tun", "tap", "utun"]
 

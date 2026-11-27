@@ -54,9 +54,11 @@ final class Flag: @unchecked Sendable {
 }
 
 /// What the system said when it refused: the local network permission is the one that gets its own message (a DNS-SD policy error).
-func localNetworkError(_ e: NWError) -> LoginBillingError {
+/// 1.61: it is told two ways: the DNS-SD policy error, and (TN3179) a TCP connect that waits with the path's unsatisfied reason localNetworkDenied (`reason`).
+func localNetworkError(_ e: NWError, reason: NWPath.UnsatisfiedReason? = nil) -> LoginBillingError {
     // -65570 = kDNSServiceErr_PolicyDenied; the system reports a denied Local Network permission this way. Unproven without a device.
     if case .dns(let code) = e, code == -65570 { return LoginBillingError(code: "local_network_denied") }
+    if reason == .localNetworkDenied { return LoginBillingError(code: "local_network_denied") }
     return LoginBillingError(code: "unreachable_same_wifi")
 }
 
@@ -76,10 +78,14 @@ final class LocalChannel: @unchecked Sendable {
                 switch state {
                 case .ready: once { continuation.resume(returning: LocalChannel(connection)) }
                 // A refused connect sits in waiting and retries: for this form that is already "no".
-                case .waiting(let e), .failed(let e): once { connection.cancel(); continuation.resume(throwing: localNetworkError(e)) }
+                case .waiting(let e), .failed(let e): once { let reason = connection.currentPath?.unsatisfiedReason; connection.cancel(); continuation.resume(throwing: localNetworkError(e, reason: reason)) }
                 case .cancelled: once { continuation.resume(throwing: LoginBillingError(code: "unreachable_same_wifi")) }
                 default: break
                 }
+            }
+            // 1.61: a connect the Local Network permission refuses waits with this reason; it fails at once as local_network_denied, never waits out the timeout
+            connection.pathUpdateHandler = { path in
+                if path.unsatisfiedReason == .localNetworkDenied { once { connection.cancel(); continuation.resume(throwing: LoginBillingError(code: "local_network_denied")) } }
             }
             connection.start(queue: queue)
             queue.asyncAfter(deadline: .now() + timeout) { once { connection.cancel(); continuation.resume(throwing: LoginBillingError(code: "unreachable_same_wifi")) } }

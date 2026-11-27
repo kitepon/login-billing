@@ -154,11 +154,12 @@ final class Peer: @unchecked Sendable {
     // MARK: the same-phone path: no taken over the LAN, then the return link, then take
 
     @Test func withNothingListeningTheAnswerIsAReturnLinkAndTakeSucceedsOnce() async throws {
-        let wanting = LF.device(appId: Self.wanting), phone = try await LF.phone(purchases: LF.purchase())
+        let wanting = LF.device(appId: Self.wanting), phone = try await LF.phone(purchases: LF.purchase(), networks: LF.loopback)
         let request = try await wanting.makeRequest(provider: "google", parentAppId: Self.parent)
         let waiting = Task { try await request.awaitPaid() }
         let dead = try moved(try read(request), to: try await Peer.deadPort())
-        guard case .returnLink(let link) = try await phone.answer(qr: dead, confirm: { true }) else { Issue.record("no return link"); return }
+        guard case .returnLink(let link, let cause) = try await phone.answer(qr: dead, confirm: { true }) else { Issue.record("no return link"); return }
+        #expect(cause == "not_answering") // 1.61: the address is in the phone's own network and nothing answered
         #expect(link.hasPrefix("https://login-billing.kitepon.dev/join/\(Self.wanting)#lbr1:") && LocalReturn.accepts(link) && isLibraryQR(link))
         let paid = LocalPaid(productId: "monthly", until: LF.goodUntil, store: "apple")
         #expect(try await wanting.take(link) == paid)
@@ -173,20 +174,21 @@ final class Peer: @unchecked Sendable {
         let wanting = LF.device(appId: Self.wanting), phone = try await LF.phone(purchases: LF.purchase())
         let request = try await wanting.makeRequest(provider: "google")
         let dead = try moved(try read(request), to: try await Peer.deadPort())
-        guard case .returnLink(let link) = try await phone.answer(qr: dead, confirm: { true }) else { Issue.record("no return link"); return }
+        guard case .returnLink(let link, _) = try await phone.answer(qr: dead, confirm: { true }) else { Issue.record("no return link"); return }
         let paid = try await wanting.take(link)
         #expect(paid?.productId == "monthly")
         #expect(try await request.awaitPaid() == paid)
     }
 
     @Test func aSuspendedListenerThatNeverAnswersEndsInTheReturnLinkToo() async throws {
-        let wanting = LF.device(appId: Self.wanting), phone = LF.device(purchases: LF.purchase(), codeWait: 0.4)
+        let wanting = LF.device(appId: Self.wanting), phone = LF.device(purchases: LF.purchase(), codeWait: 0.4, networks: LF.loopback)
         try await phone.signInLocal("google")
         let request = try await wanting.makeRequest(provider: "google")
         let silent = try await Peer.start { _ in try? await Task.sleep(nanoseconds: 20_000_000_000) } // accepts the connection and never reads: the app is suspended
         defer { silent.listener.cancel() }
         let started = Date()
-        guard case .returnLink(let link) = try await phone.answer(qr: try moved(try read(request), to: silent.port), confirm: { true }) else { Issue.record("no return link"); return }
+        guard case .returnLink(let link, let cause) = try await phone.answer(qr: try moved(try read(request), to: silent.port), confirm: { true }) else { Issue.record("no return link"); return }
+        #expect(cause == "not_answering")
         #expect(Date().timeIntervalSince(started) < 3, "waited about codeWait, not the 10 s of a QR")
         #expect(try await wanting.take(link)?.productId == "monthly")
     }
@@ -210,8 +212,9 @@ final class Peer: @unchecked Sendable {
         let request = try await LF.device().makeRequest(provider: "google", parentAppId: Self.parent)
         let c = try read(request)
         #expect(c.wantingAppId == nil)
-        let phone = try await LF.phone(purchases: LF.purchase())
-        #expect(await LF.code { _ = try await phone.answer(qr: try moved(c, to: try await Peer.deadPort()), confirm: { true }) } == "unreachable_same_wifi")
+        let dead = try moved(c, to: try await Peer.deadPort())
+        #expect(await LF.code { _ = try await LF.phone(purchases: LF.purchase(), networks: LF.loopback).answer(qr: dead, confirm: { true }) } == "not_answering") // 1.61
+        #expect(await LF.code { _ = try await LF.phone(purchases: LF.purchase(), networks: []).answer(qr: dead, confirm: { true }) } == "unreachable_same_wifi")
         request.close()
     }
 
@@ -268,7 +271,7 @@ final class Peer: @unchecked Sendable {
     }
 
     private func linkOf(_ request: LocalRequest, _ phone: LocalForm) async throws -> String {
-        guard case .returnLink(let link) = try await phone.answer(qr: try moved(try read(request), to: try await Peer.deadPort()), confirm: { true }) else { throw LoginBillingError(code: "no_link") }
+        guard case .returnLink(let link, _) = try await phone.answer(qr: try moved(try read(request), to: try await Peer.deadPort()), confirm: { true }) else { throw LoginBillingError(code: "no_link") }
         return link
     }
 }
