@@ -1,7 +1,9 @@
 package dev.kitepon.loginbilling
 
 import dev.kitepon.loginbilling.core.Keyholes
+import dev.kitepon.loginbilling.core.makeCode
 import dev.kitepon.loginbilling.core.makeQr
+import dev.kitepon.loginbilling.core.makeReturnLink
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -19,6 +21,18 @@ class QrScannerTest {
         prefix + "lbw1:" + b64u(16) + "." + Keyholes.newSoftwareKey().second + ".google.1795000600000." + b64u(64) + ".aaa.bbb.ccc" // 1.59: exp and the browser's consent signature before the token
 
     @Test fun passesABrowsersJoinLink() = assertTrue(QrScanner.accepts(browser()))
+
+    // 1.60: the join code and the return link are the library's too (as links only)
+    private fun code(parent: String? = "dev.example.parent") = makeCode(parent, b64u(16), ByteArray(16) { 7 }, listOf("192.168.1.20"), 47123, "aaa.bbb.ccc", null, null, "dev.example.app")!!
+    @Test fun passesAJoinCodeAndAReturnLink() {
+        assertTrue(QrScanner.accepts(code()))
+        assertTrue(QrScanner.accepts(makeReturnLink("dev.example.app", b64u(16), ByteArray(16) { 7 }, "{}")))
+    }
+
+    @Test fun refusesTheBareCodeAndAPublicAddressCode() {
+        assertFalse(QrScanner.accepts(code().substringAfter("#")))
+        assertFalse(QrScanner.accepts(makeCode("dev.example.parent", b64u(16), ByteArray(16) { 7 }, listOf("8.8.8.8"), 47123, "aaa.bbb.ccc", null, null, null)!!))
+    }
 
     @Test fun refusesABrowsersBareText() = assertFalse(QrScanner.accepts(browser(prefix = "")))
 

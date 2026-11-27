@@ -37,6 +37,7 @@ import dev.kitepon.loginbilling.core.PassStore
 import dev.kitepon.loginbilling.core.PhoneReply
 import dev.kitepon.loginbilling.core.appleWebTokens
 import dev.kitepon.loginbilling.core.isBrowserQR
+import dev.kitepon.loginbilling.core.isCodeQR
 import dev.kitepon.loginbilling.core.parseQr
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.CancellationException
@@ -126,11 +127,14 @@ class AndroidLocal(
      * The wanting-device role: show [LocalRequest.qr], then [LocalRequest.awaitPaid]. "google" (or "apple", 1.46) signs in itself (a fresh token made for this request, also with
      * nothing kept: never signin_required) and a subject other than the kept one replaces it when the reply is accepted (1.38).
      */
-    suspend fun makeRequest(activity: Activity, provider: String, handOver: Boolean = false): LocalRequest {
+    suspend fun makeRequest(activity: Activity, provider: String, handOver: Boolean = false, parentAppId: String? = null): LocalRequest {
         this.activity = WeakReference(activity)
         permission.ensure(activity)
-        return form.makeRequest(provider, handOver)
+        return form.makeRequest(provider, handOver, parentAppId) // 1.60: [LocalRequest.code] is the join link to [parentAppId] (else this app's own id)
     }
+
+    /** 1.60: the wanting device takes the phone's reply from a return link (opened in this app, or pasted); the request ends as if taken over the LAN. See [LocalForm.take]. */
+    suspend fun take(text: String): LocalPaid = form.take(text)
 
     fun paidUntil(): LocalPaid? = form.paidUntil()
 
@@ -150,15 +154,21 @@ class AndroidLocal(
     suspend fun answerWithRole(activity: Activity, qr: String, confirm: suspend (role: String?) -> Boolean): LocalAnswered {
         if (isBrowserQR(qr)) return answerBrowser(qr) { confirm(it) }
         this.activity = WeakReference(activity)
-        val parsed = parseQr(qr)
-        permission.ensure(activity)
-        return form.answerWithRole(parsed, confirm) { nonce, ptNeeded ->
+        val reply: suspend (String, Boolean) -> PhoneReply = { nonce, ptNeeded ->
             val own = forRequest(ownPurchases(), config.play?.products)
             // 1.48 K1: a reply that will carry an add carries a fresh token (made with the add's nonce) also when it says none.
             // A none reply whose token cannot be made goes as a plain none (no add), as on apple.
             if (own == null) PhoneReply("none", pt = if (ptNeeded) try { GoogleSignIn.idToken(activity, serverClientId, nonce, silent = true) } catch (_: LoginBillingException) { null } else null)
             else PhoneReply("google", data = own.originalJson, sig = own.signature, pt = GoogleSignIn.idToken(activity, serverClientId, nonce, silent = true))
         }
+        if (isCodeQR(qr)) {
+            // 1.60: a join code: the LAN is only tried, so a refused local-network permission is no error here: the answer ends with the return link
+            try { permission.ensure(activity) } catch (_: LoginBillingException) {}
+            return form.answerCode(qr, confirm, reply)
+        }
+        val parsed = parseQr(qr)
+        permission.ensure(activity)
+        return form.answerWithRole(parsed, confirm, reply)
     }
 
     /**
