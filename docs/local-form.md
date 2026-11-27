@@ -31,7 +31,7 @@ The order is that one: denied first, then `not_answering`, else `unreachable_sam
 The library gives the texts with the codes (`LocalWords`, Kotlin core and Swift; .NET Android `LocalWords.Ja(code)`; `vectors/words.json`, word for word); a product shows them as they are:
 - `local_network_denied`: このアプリに、ローカルネットワークを使う許可がありません。設定で、このアプリの「ローカルネットワーク」をオンにしてから、QRを出している端末で新しいQRを出して、もう一度読んでください。
 - `not_answering`: 同じネットワークにはつながっていますが、QRを出している端末が応答しません。その端末のセキュリティソフトやファイアウォールが、接続を止めているかもしれません。その端末で、QRを出しているアプリの通信を許可してください（Windowsでは、つないでいるネットワークを「プライベート」にしてください）。そのあと、新しいQRを出して、もう一度読んでください。
-- `unreachable_same_wifi`: QRを出している端末と、同じネットワークにつながっていません。両方を同じWi-Fiにつないでから、新しいQRを出して、もう一度読んでください。
+- `unreachable_same_wifi`: QRを出している端末と、同じネットワーク（同じLAN）につながっていません。両方を同じネットワークにつないでから、新しいQRを出して、もう一度読んでください。
 **The same phone (1.61, 0.25.1):** when an address of a join code is one of the phone's own interface addresses, the wanting app is on this same phone (suspended, since the person is in the parent app): the phone makes no LAN try at all and answers with the return link at once, with no cause, so the person sees the button back and no text about security software; with no wanting app id in such a code there is no way back and the answer is `qr_invalid`. A wanting PC on the same network is not the phone's own address and keeps the LAN path.
 With a join code (1.60) a failed connection is no error: the answer ends with the return link and the same cause beside it (`ReturnLink.cause`, one of the three codes; none when the LAN was never tried), so the product can show both the button and the text.
 

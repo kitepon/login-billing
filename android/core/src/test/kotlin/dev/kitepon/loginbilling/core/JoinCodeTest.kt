@@ -244,6 +244,9 @@ class JoinCodeTest {
         val words = Json.parseToJsonElement(File(dir(), "vectors/words.json").readText()).jsonObject["codes"]!!.jsonObject
         assertEquals(setOf("local_network_denied", "not_answering", "unreachable_same_wifi"), words.keys)
         for ((code, v) in words) assertEquals(code, v.jsonObject["ja"]!!.jsonPrimitive.content, LocalWords.ja(code))
+        // 0.25.2: the Owner's ruling of 2026-11-24, 「Wi-Fiという表現は間違っていますね」: a wired PC on the same LAN qualifies, so no text says Wi-Fi
+        for (code in words.keys) assertFalse(code, LocalWords.ja(code)!!.contains("Wi-Fi", ignoreCase = true) || LocalWords.ja(code)!!.contains("WiFi", ignoreCase = true))
+        assertEquals("QRを出している端末と、同じネットワーク（同じLAN）につながっていません。両方を同じネットワークにつないでから、新しいQRを出して、もう一度読んでください。", LocalWords.ja("unreachable_same_wifi"))
         assertNull(LocalWords.ja("request_gone"))
     }
 

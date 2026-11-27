@@ -522,7 +522,7 @@ object LocalWords {
     private val ja = mapOf(
         "local_network_denied" to "このアプリに、ローカルネットワークを使う許可がありません。設定で、このアプリの「ローカルネットワーク」をオンにしてから、QRを出している端末で新しいQRを出して、もう一度読んでください。",
         "not_answering" to "同じネットワークにはつながっていますが、QRを出している端末が応答しません。その端末のセキュリティソフトやファイアウォールが、接続を止めているかもしれません。その端末で、QRを出しているアプリの通信を許可してください（Windowsでは、つないでいるネットワークを「プライベート」にしてください）。そのあと、新しいQRを出して、もう一度読んでください。",
-        "unreachable_same_wifi" to "QRを出している端末と、同じネットワークにつながっていません。両方を同じWi-Fiにつないでから、新しいQRを出して、もう一度読んでください。",
+        "unreachable_same_wifi" to "QRを出している端末と、同じネットワーク（同じLAN）につながっていません。両方を同じネットワークにつないでから、新しいQRを出して、もう一度読んでください。",
     )
 
     /** The Japanese text of [code] (local_network_denied, not_answering, unreachable_same_wifi); null for any other code. */
