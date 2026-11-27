@@ -151,7 +151,7 @@ class LocalQr(val id: String, val key: ByteArray, val addresses: List<String>, v
 
 /** 1.49 (11.12): the QR is the library's link, so the phone's own camera opens the product's app; the lbq4 text is in the fragment and never reaches a server. */
 const val JOIN_PREFIX = "https://login-billing.kitepon.dev/join/"
-private val JOIN_APP_ID = Regex("[A-Za-z0-9._-]{1,128}")
+internal val JOIN_APP_ID = Regex("[A-Za-z0-9._-]{1,128}")
 
 /** The QR text for [appId]: the join link when the app id fits a path segment, else the bare lbq4 text. */
 internal fun joinLink(appId: String?, lbq4: String): String = if (appId != null && JOIN_APP_ID.matches(appId)) "$JOIN_PREFIX$appId#$lbq4" else lbq4

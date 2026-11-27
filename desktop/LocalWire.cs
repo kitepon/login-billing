@@ -89,6 +89,8 @@ internal static class LocalWire
     private static readonly System.Text.RegularExpressions.Regex ConsentExp = new("^[1-9][0-9]{0,14}\\z");
     private static readonly System.Text.RegularExpressions.Regex JoinAppId = new("^[A-Za-z0-9._-]{1,128}\\z");
 
+    internal static bool AppIdFits(string appId) => JoinAppId.IsMatch(appId);
+
     /// <summary>The join link when the app id fits a path segment, else the bare lbq4 text.</summary>
     internal static string JoinLink(string? appId, string lbq4) => appId is not null && JoinAppId.IsMatch(appId) ? JoinPrefix + appId + "#" + lbq4 : lbq4;
 

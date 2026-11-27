@@ -139,6 +139,31 @@ class JoinCodeTest {
         assertNotNull(form(appId = null).makeRequest("google", parentAppId = "dev.example.parent").code)
     }
 
+    // 1.62: a hosted form: the QR opens the product's app, the return link the app that is running
+    @Test fun aGivenWantingAppIdIsTheCodesWAndTheReturnLinksAppWhileTheQrStaysTheProducts() = blocking {
+        val f = form()
+        val req = f.makeRequest("google", parentAppId = "dev.example.parent", wantingAppId = "dev.example.hosted")
+        val c = codeOf(req)
+        assertEquals("dev.example.hosted", c.wantingAppId)
+        assertTrue(req.qr.startsWith("https://login-billing.kitepon.dev/join/dev.example.wanting#lbq4:")) // the QR link: the product's app
+        assertTrue(req.code!!.startsWith("https://login-billing.kitepon.dev/join/dev.example.parent#lbc1:")) // the code's link: the parent
+        val own = LocalConnector(connectTimeoutMs = 300, readTimeoutMs = 5_000, quickMs = 400, networks = PhoneNetworks { listOf(InetAddress.getByName("127.0.0.1") to 8) })
+        val answered = phone(own).answerCode(withPort(c, deadPort()), own("subject-A"), { true }) { nonce, _ -> paid(nonce) } as LocalAnswered.ReturnLink
+        assertTrue(answered.link.startsWith("https://login-billing.kitepon.dev/join/dev.example.hosted#lbr1:"))
+        assertEquals("monthly", f.take(answered.link).productId)
+        // absent: as 0.25.2 (the product's own app); with no app id at all, still no w
+        assertEquals("dev.example.wanting", codeOf(form().makeRequest("google", parentAppId = "dev.example.parent")).wantingAppId)
+        assertNull(codeOf(form(appId = null).makeRequest("google", parentAppId = "dev.example.parent")).wantingAppId)
+        // given with no product app id: the code names it
+        assertEquals("dev.example.hosted", codeOf(form(appId = null).makeRequest("google", parentAppId = "dev.example.parent", wantingAppId = "dev.example.hosted")).wantingAppId)
+    }
+
+    @Test fun aWantingAppIdThatIsNoAppIdIsRefusedAtMakeRequestNeverDropped() = blocking {
+        for (bad in listOf("", "a b", "a/b", "a#b", "a\nb", "a".repeat(129), "dev.example\u00e9"))
+            assertEquals(bad, "bad_request", failure { form().makeRequest("google", parentAppId = "dev.example.parent", wantingAppId = bad) }.code)
+        assertEquals("dev.example.h".padEnd(128, 'x'), codeOf(form().makeRequest("google", wantingAppId = "dev.example.h".padEnd(128, 'x'))).wantingAppId) // 128 fits
+    }
+
     // ---- the PC path: the code pasted on the phone, taken over the LAN
 
     @Test fun aCodeAnsweredOnTheSameNetworkIsTakenOverTheLan() = blocking {

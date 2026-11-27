@@ -111,8 +111,8 @@ public sealed class LocalForm(Context context, string serverClientId, LocalConfi
     /// Listens on this device's private addresses and returns the request to show. "google" (or "apple", 1.46) signs in itself (a fresh token made for this request, also with
     /// nothing kept: never signin_required) and a subject other than the kept one replaces it when the reply is accepted (1.38). No private address: unreachable_same_wifi.
     /// </summary>
-    public async Task<LocalRequest> MakeRequestAsync(Activity activity, string provider = "google", bool handOver = false, string? parentAppId = null) =>
-        new(lf, JsonSerializer.Deserialize((await Calls.Call(cb => lf.MakeRequest(activity, provider, handOver, parentAppId, cb)))!, Wire.Default.MadeRequest)!);
+    public async Task<LocalRequest> MakeRequestAsync(Activity activity, string provider = "google", bool handOver = false, string? parentAppId = null, string? wantingAppId = null) =>
+        new(lf, JsonSerializer.Deserialize((await Calls.Call(cb => lf.MakeRequest(activity, provider, handOver, parentAppId, wantingAppId, cb)))!, Wire.Default.MadeRequest)!);
 
     /// <summary>
     /// 1.60: takes the phone's reply from a return link (the join link whose fragment is lbr1:, opened in this app or pasted): qr_invalid, request_gone (no open request of that id, or it ended), sealed_invalid, then

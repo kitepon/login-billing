@@ -119,6 +119,34 @@ final class Peer: @unchecked Sendable {
         #expect(try await LF.device().makeRequest(provider: "google", parentAppId: Self.parent).code != nil)
     }
 
+    // MARK: 1.62: a hosted form: the QR opens the product's app, the return link the app that is running
+
+    @Test func aGivenWantingAppIdIsTheCodesWAndTheReturnLinksAppWhileTheQrStaysTheProducts() async throws {
+        let hosted = "dev.example.hosted"
+        let wanting = LF.device(appId: Self.wanting), phone = try await LF.phone(purchases: LF.purchase(), networks: LF.loopback)
+        let request = try await wanting.makeRequest(provider: "google", parentAppId: Self.parent, wantingAppId: hosted)
+        let c = try read(request)
+        #expect(c.wantingAppId == hosted)
+        #expect(request.qr.hasPrefix("https://login-billing.kitepon.dev/join/\(Self.wanting)#lbq4:")) // the QR link: the product's app
+        #expect(request.code!.hasPrefix("https://login-billing.kitepon.dev/join/\(Self.parent)#lbc1:")) // the code's link: the parent
+        let dead = try moved(c, to: try await Peer.deadPort())
+        guard case .returnLink(let link, _) = try await phone.answer(qr: dead, confirm: { true }) else { Issue.record("no return link"); return }
+        #expect(link.hasPrefix("https://login-billing.kitepon.dev/join/\(hosted)#lbr1:"))
+        #expect(try await wanting.take(link)?.productId == "monthly")
+        // absent: as 0.25.2; given with no product app id: the code names it
+        #expect(try read(try await LF.device(appId: Self.wanting).makeRequest(provider: "google", parentAppId: Self.parent)).wantingAppId == Self.wanting)
+        #expect(try read(try await LF.device().makeRequest(provider: "google", parentAppId: Self.parent)).wantingAppId == nil)
+        #expect(try read(try await LF.device().makeRequest(provider: "google", parentAppId: Self.parent, wantingAppId: hosted)).wantingAppId == hosted)
+    }
+
+    @Test func aWantingAppIdThatIsNoAppIdIsRefusedAtMakeRequestNeverDropped() async throws {
+        for bad in ["", "a b", "a/b", "a#b", "a\nb", String(repeating: "a", count: 129), "dev.example\u{e9}"] {
+            #expect(await LF.code { _ = try await LF.device(appId: Self.wanting).makeRequest(provider: "google", parentAppId: Self.parent, wantingAppId: bad) } == "bad_request")
+        }
+        let longest = "dev.example.h" + String(repeating: "x", count: 115)
+        #expect(try read(try await LF.device(appId: Self.wanting).makeRequest(provider: "google", wantingAppId: longest)).wantingAppId == longest) // 128 fits
+    }
+
     // MARK: the PC path: the code pasted on the phone, taken over the LAN
 
     @Test func aCodeAnsweredOnTheSameNetworkIsTakenOverTheLan() async throws {

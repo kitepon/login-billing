@@ -301,8 +301,10 @@ public actor LocalForm {
 
     /// A new request: signs in (the sheet), listens on this device's private addresses, and returns the QR to show. No private address: unreachable_same_wifi at once.
     /// 1.60: `code` is the join link for `parentAppId` (the app that will answer; else this app's own id) with the QR's fields and the hello, and names this app's id for the return link.
-    public func makeRequest(provider: String, handOver: Bool = false, parentAppId: String? = nil) async throws -> LocalRequest {
+    /// 1.62: `wantingAppId` is the app id the return link opens (the code's w; else this app's own id); one that does not fit an app id is bad_request, before any sheet. The QR stays this app's.
+    public func makeRequest(provider: String, handOver: Bool = false, parentAppId: String? = nil, wantingAppId: String? = nil) async throws -> LocalRequest {
         guard provider == "apple" || provider == "google" else { throw LoginBillingError(code: "bad_request") }
+        if let wantingAppId, !LocalQR.appIdFits(Substring(wantingAppId)) { throw LoginBillingError(code: "bad_request") }
         let all = seams.addresses()
         guard !all.isEmpty else { throw LoginBillingError(code: "unreachable_same_wifi") }
         if all.count > 4 { log?("login-billing local: \(all.count - 4) private addresses left out of the QR (at most 4)") } // 1.50: never silently; a count, no address value
@@ -326,7 +328,7 @@ public actor LocalForm {
         let ownAppId = rules.appId ?? keyholes?.appId
         let shown = Array(bound.prefix(4))
         let qr = LocalQR.link(appId: ownAppId, LocalQR(id: id, key: key, addresses: shown, port: port, hash: hash).encoded())
-        let code = LocalCode.make(parentAppId: parentAppId ?? ownAppId, id: id, key: key, addresses: shown, port: port, token: own.token, deviceKey: ownKey, role: ownRole?.rawValue, wantingAppId: ownAppId)
+        let code = LocalCode.make(parentAppId: parentAppId ?? ownAppId, id: id, key: key, addresses: shown, port: port, token: own.token, deviceKey: ownKey, role: ownRole?.rawValue, wantingAppId: wantingAppId ?? ownAppId)
         let request = LocalRequest(qr: qr, expiresAt: seams.now().addingTimeInterval(seams.lifetime), code: code, id: id, key: key, server: server, form: self)
         book.add(id, .init(provider: provider, subject: own.subject, server: server, request: request, k: ownKey, r: ownRole))
         return request
