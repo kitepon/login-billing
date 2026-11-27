@@ -439,6 +439,7 @@ class LocalListener private constructor(
         fun dropped(code: String): Pair<Boolean, LoginBillingException?>? = if (strict) throw LoginBillingException(code) else null
         val r = try { localJsonOf(reply) } catch (_: Exception) { return dropped("request_invalid") }
         if (r.num("v") != 1L || r.str("s") == null) return dropped("request_invalid")
+        if (r.str("id") == null) return dropped("request_invalid")
         if (r.str("id") != id) return dropped("request_gone")
         if (!clock.instant().isBefore(expiresAt) || !claimed.compareAndSet(false, true)) return dropped("request_gone")
         val refusal = try { accept(reply); null } catch (e: LoginBillingException) { e } catch (_: Exception) { LoginBillingException("internal") }

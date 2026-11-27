@@ -107,3 +107,12 @@ The taken gap (1.57): when the add was taken and the store proof is then refused
 | apple | `LocalCode` / `LocalReturn` (LocalSeal.swift), `LocalRequest.code`, `LocalForm.makeRequest(provider:handOver:parentAppId:)`, `take(_:)`, `answer` routes lbc1 and answers `.returnLink(link)`; `isLibraryQR` and `scannerAccepts` take both links | as core |
 | desktop .NET | `LocalWire.MakeCode` / `ParseCode` / `ParseReturn`, `LocalRequest.Code`, `MakeRequestAsync(..., parentAppId)`, `DesktopLocal.Take(text)`, `IsLibraryQR` takes both links (no phone role, so no code answer) | as core |
 | every part | the shared cases of `vectors/code/cases.json` (the parser takes exactly the ok cases) and its sealed return vector (every part opens it) | - |
+
+### The phone's three causes (contract 1.61, library 0.25.0)
+| Part | Functions | Reads / writes |
+|---|---|---|
+| JVM core | `PhoneNetworks` (system: up non-loopback interfaces' addresses and prefix lengths), `insideNetwork`, `noConnectionCode`, `isDeniedConnect`, `LocalConnector.connect` / `connectQuick` (throw the code), `LocalWords.ja(code)`, `LocalAnswered.ReturnLink.cause` | the phone's interface list at that moment only |
+| android, .NET Android | the core's codes pass through; .NET `LocalWords.Ja(code)`, `LocalAnswerResult.Cause` | as core |
+| apple | the same names in Swift: the networks seam over getifaddrs, `insideNetwork`, the connect's path reason `localNetworkDenied` as `local_network_denied`, `LocalWords.ja`, `LocalAnswer.returnLink(_, cause:)` | as core |
+| desktop .NET | none (no phone role): its own failures stay `unreachable_same_wifi` | - |
+| every part with a phone role | `vectors/words.json`: the three texts word for word | - |

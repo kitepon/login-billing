@@ -27,7 +27,7 @@ public class MainActivity : Activity
             _ = keyholes.Header("GET", "https://api.example.com/auth/v1/x");
             _ = await local.AnswerAsync(this, "lbq4:AAAA", () => Task.FromResult(true)) == LocalAnswered.Taken;
             var answered = await local.AnswerAsync(this, "https://login-billing.kitepon.dev/join/dev.example.app#lbc1:x", role => Task.FromResult(true)); // 1.60: a join code
-            _ = answered.Answered == LocalAnswered.ReturnLink ? answered.ReturnLink : null;
+            _ = answered.Answered == LocalAnswered.ReturnLink ? answered.ReturnLink + LocalWords.Ja(answered.Cause ?? "not_answering") : null; // 1.61: the cause rides beside the link
             _ = await local.AnswerAsync(this, "lbq4:AAAA", role => Task.FromResult(role == "child")) == LocalAnswered.Taken; // 1.54: the confirm is told "parent" for a hand-over
             _ = (await local.OwnPurchasesAsync()).Count;
             var lp = await local.ProductDetailsAsync(["monthly"], subscription: true);

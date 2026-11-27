@@ -38,6 +38,9 @@ One iPhone holds the parent app and the wanting app: its camera cannot read its 
 4. Phone, no `taken`: the answer is `ReturnLink` = `join/<w>#lbr1:<id>.<b64u(nonce‖ct‖tag)>` (AES-128-GCM under the one-time key, AAD `lbl2|id|reply`, plain = the reply JSON); without `w`: `unreachable_same_wifi`. The product shows a button that opens it and a copy button.
 5. Wanting device: the link opens the wanting app (the site lists `/join/<w>`) or is pasted: the product hands it to `take(text)`: parse (`qr_invalid`), the open request of that id (`request_gone`), open under the one-time key (`sealed_invalid`), then accept's checks and the single-use claim shared with the listener; the request closes as if `taken` was sent; `take` answers what `awaitPaid` answers.
 
+## What the phone tells when its LAN try fails (1.61; docs/local-form.md)
+Nothing is stored or sent. On the phone, after the connect to the QR's addresses ended with no answer: the platform's refusal of local network access is `local_network_denied`; otherwise the phone reads its own interface addresses and prefix lengths (read at that moment, never kept) and compares each QR address: one inside is `not_answering`, none inside is `unreachable_same_wifi`. The library gives the three texts with the codes (`LocalWords`, vectors/words.json). With a join code the same code rides in the answer beside the return link.
+
 ## Device-side storage (the local record)
 - Kept on the device in the platform's protected storage: provider and subject, and the accepted reply (the record of state-diagram.md section 3). Nothing of it leaves the device.
 - apple: Keychain items (`local.signin`, `local.paid`). A read error is reported, never treated as empty.

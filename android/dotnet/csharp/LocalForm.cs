@@ -26,14 +26,21 @@ public sealed record LocalPaid(string ProductId, DateTimeOffset? Until, string S
 public sealed record LocalSignIn(string Provider, string Account);
 /// <summary>A paid purchase this phone holds; the token and signature stay in the library.</summary>
 public sealed record OwnPurchase(IReadOnlyList<string> Products);
+/// <summary>1.61: the library's texts of the codes a phone gives when it cannot reach the wanting device: <c>local_network_denied</c>, <c>not_answering</c> and <c>unreachable_same_wifi</c>. A product shows them as they are.</summary>
+public static class LocalWords
+{
+    /// <summary>The Japanese text of <paramref name="code"/>; null for any other code.</summary>
+    public static string? Ja(string code) => DotnetWords.Ja(code);
+}
+
 /// <summary>What the phone did with a QR: Taken (reply accepted), NoPurchase (it holds none; said so), Declined (the person said no; nothing sent), ReturnLink (1.60, a join code the LAN did not take: <see cref="LocalAnswerResult.ReturnLink"/> is the link).</summary>
 public enum LocalAnswered { Taken, NoPurchase, Declined, ReturnLink }
 
 /// <summary>
-/// The answer of <c>AnswerAsync</c>: <see cref="Answered"/>, and for <see cref="LocalAnswered.ReturnLink"/> the return link (1.60) the product shows as a button that opens the wanting app and as a copy button.
+/// The answer of <c>AnswerAsync</c>: <see cref="Answered"/>, and for <see cref="LocalAnswered.ReturnLink"/> the return link (1.60) the product shows as a button that opens the wanting app and as a copy button, with <see cref="Cause"/> (1.61): why the LAN did not end in taken, a code of <see cref="LocalWords"/> whose text goes beside the button (null when none).
 /// It converts to <see cref="LocalAnswered"/> and compares with it, so code written for the enum keeps working.
 /// </summary>
-public readonly record struct LocalAnswerResult(LocalAnswered Answered, string? ReturnLink = null)
+public readonly record struct LocalAnswerResult(LocalAnswered Answered, string? ReturnLink = null, string? Cause = null)
 {
     public static implicit operator LocalAnswered(LocalAnswerResult r) => r.Answered;
     public static bool operator ==(LocalAnswerResult r, LocalAnswered a) => r.Answered == a;
@@ -132,7 +139,7 @@ public sealed class LocalForm(Context context, string serverClientId, LocalConfi
     {
         "taken" => new(LocalAnswered.Taken),
         "no_purchase" => new(LocalAnswered.NoPurchase),
-        _ when r?.StartsWith("return_link:", StringComparison.Ordinal) == true => new(LocalAnswered.ReturnLink, r["return_link:".Length..]),
+        _ when r?.StartsWith("return_link:", StringComparison.Ordinal) == true && r.Split(':', 3) is [_, var cause, var link] => new(LocalAnswered.ReturnLink, link, cause.Length == 0 ? null : cause),
         _ => new(LocalAnswered.Declined),
     };
 

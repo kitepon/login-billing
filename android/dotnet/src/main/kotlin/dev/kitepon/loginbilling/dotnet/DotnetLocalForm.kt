@@ -121,7 +121,7 @@ class DotnetLocalForm(context: Context, serverClientId: String, configJson: Stri
         LocalAnswered.Taken -> "taken"
         LocalAnswered.NoPurchase -> "no_purchase"
         LocalAnswered.Declined -> "declined"
-        is LocalAnswered.ReturnLink -> "return_link:" + r.link // 1.60: the product shows it as a button that opens the wanting app, and a copy button
+        is LocalAnswered.ReturnLink -> "return_link:" + r.cause.orEmpty() + ":" + r.link // 1.60: the link (a button that opens the wanting app, and a copy button); 1.61: the cause (a code of LocalWords) before it
     }
 
     /** [{ products }] of what Play holds for this device; tokens and signatures stay here. */
@@ -179,6 +179,11 @@ interface LocalRoleConfirm {
 /** 1.53, 1.57: the library's own reading of a scanned text (core isLibraryQR), for a .NET Android in-app reader. */
 object DotnetQr {
     @JvmStatic fun isLibraryQR(text: String): Boolean = dev.kitepon.loginbilling.core.isLibraryQR(text)
+}
+
+/** 1.61: the library's texts of the codes a phone gives when it cannot reach the wanting device (core [dev.kitepon.loginbilling.core.LocalWords]). */
+object DotnetWords {
+    @JvmStatic fun ja(code: String): String? = dev.kitepon.loginbilling.core.LocalWords.ja(code)
 }
 
 internal fun ProductDetails.json() = buildJsonObject {

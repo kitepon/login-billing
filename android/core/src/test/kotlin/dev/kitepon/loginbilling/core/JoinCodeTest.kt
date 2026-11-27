@@ -56,7 +56,10 @@ class JoinCodeTest {
 
     private val loopback = AddressSource { listOf(InetAddress.getByName("127.0.0.1")) }
     private val lan = AddressSource { listOf(InetAddress.getByName("192.168.1.20")) } // never connected to in these tests: it only has to read as a private address
-    private val quick = LocalConnector(connectTimeoutMs = 300, readTimeoutMs = 5_000, quickMs = 400)
+    // 1.61: the phone is on 127.0.0.0/8 here, so a dead port or a silent listener on 127.0.0.1 is "not_answering"; networks of another kind make it "unreachable_same_wifi"
+    private val onLoopback = PhoneNetworks { listOf(InetAddress.getByName("127.0.0.1") to 8) }
+    private val quick = LocalConnector(connectTimeoutMs = 300, readTimeoutMs = 5_000, quickMs = 400, networks = onLoopback)
+    private val elsewhere = LocalConnector(connectTimeoutMs = 300, readTimeoutMs = 5_000, quickMs = 400, networks = PhoneNetworks { listOf(InetAddress.getByName("10.9.9.9") to 24) })
 
     private fun config(appId: String? = "dev.example.wanting") = LocalConfig(
         audiences = listOf(aud, "dev.example.app"),
@@ -65,7 +68,7 @@ class JoinCodeTest {
     )
     private fun form(addresses: AddressSource = loopback, subject: String = "subject-A", appId: String? = "dev.example.wanting", store: PassStore = MemoryPassStore()) =
         LocalForm(config(appId), GoogleTokenSource { n -> google(subject, n) }, null, store, jwks, addresses, TestClock(now0), pollMs = 20, connector = quick)
-    private fun phone() = LocalPhone(listOf(aud, "dev.example.app"), jwks, TestClock(now0), quick)
+    private fun phone(connector: LocalConnector = quick) = LocalPhone(listOf(aud, "dev.example.app"), jwks, TestClock(now0), connector)
     private fun own(sub: String?): () -> Pair<String, String>? = { sub?.let { "google" to it } }
     private fun paid(nonce: String, sub: String = "subject-A") =
         PhoneReply("google", data = playOk["data"]!!.jsonPrimitive.content, sig = playOk["sig"]!!.jsonPrimitive.content, pt = google(sub, nonce))
@@ -162,6 +165,7 @@ class JoinCodeTest {
         val paid = async { req.awaitPaid() }
         val answered = phone().answerCode(withPort(codeOf(req), deadPort()), own("subject-A"), { true }) { nonce, _ -> paid(nonce) }
         val link = (answered as LocalAnswered.ReturnLink).link
+        assertEquals("not_answering", answered.cause) // 1.61: the address is in the phone's own network and nothing answered
         assertTrue(link.startsWith("https://login-billing.kitepon.dev/join/dev.example.wanting#lbr1:") && isReturnQR(link) && isLibraryQR(link))
         assertEquals("monthly", f.take(link).productId)
         assertEquals("monthly", paid.await().productId) // awaitPaid answers the same
@@ -177,6 +181,7 @@ class JoinCodeTest {
         val answered = silent.use { phone().answerCode(withPort(codeOf(req), it.localPort), own("subject-A"), { true }) { nonce, _ -> paid(nonce) } }
         assertTrue("waited about quickMs, not the 60 s read timeout", (System.nanoTime() - started) / 1_000_000 < 5_000)
         assertEquals("monthly", f.take((answered as LocalAnswered.ReturnLink).link).productId)
+        assertEquals("not_answering", answered.cause)
     }
 
     @Test fun aWantingDeviceThatClosesAfterTheReplyIsDeviceRefusedNotALink() = blocking {
@@ -197,7 +202,40 @@ class JoinCodeTest {
         val req = form(appId = null).makeRequest("google", parentAppId = "dev.example.parent")
         val c = codeOf(req)
         assertNull(c.wantingAppId)
-        assertEquals("unreachable_same_wifi", failure { phone().answerCode(withPort(c, deadPort()), own("subject-A"), { true }) { nonce, _ -> paid(nonce) } }.code)
+        assertEquals("not_answering", failure { phone().answerCode(withPort(c, deadPort()), own("subject-A"), { true }) { nonce, _ -> paid(nonce) } }.code)
+        assertEquals("unreachable_same_wifi", failure { phone(elsewhere).answerCode(withPort(c, deadPort()), own("subject-A"), { true }) { nonce, _ -> paid(nonce) } }.code)
+    }
+
+    // ---- 1.61: the three causes and their texts
+
+    @Test fun theThreeCausesAreToldApartAndTheirTextsAreTheVectors() = blocking {
+        val c = codeOf(form().makeRequest("google"))
+        val dead = withPort(c, deadPort())
+        // a code: the cause rides beside the return link
+        assertEquals("not_answering", (phone().answerCode(dead, own("subject-A"), { true }) { n, _ -> paid(n) } as LocalAnswered.ReturnLink).cause)
+        assertEquals("unreachable_same_wifi", (phone(elsewhere).answerCode(dead, own("subject-A"), { true }) { n, _ -> paid(n) } as LocalAnswered.ReturnLink).cause)
+        // a QR: the failure is the code itself
+        val qr = LocalQr(c.qr.id, c.qr.key, c.qr.addresses, deadPort(), null)
+        assertEquals("not_answering", failure { LocalConnector(300, 5_000, 400, onLoopback).connect(qr) }.code)
+        assertEquals("unreachable_same_wifi", failure { LocalConnector(300, 5_000, 400, PhoneNetworks { emptyList() }).connect(qr) }.code)
+        assertEquals("local_network_denied", noConnectionCode(qr, onLoopback, denied = true)) // denied wins over a network that holds the address
+        assertTrue(isDeniedConnect(SecurityException()) && isDeniedConnect(java.net.ConnectException("connect failed: EPERM (Operation not permitted)")) && isDeniedConnect(java.io.IOException("Permission denied")))
+        assertFalse(isDeniedConnect(java.net.ConnectException("Connection refused")) || isDeniedConnect(java.net.SocketTimeoutException("connect timed out")))
+        val words = Json.parseToJsonElement(File(dir(), "vectors/words.json").readText()).jsonObject["codes"]!!.jsonObject
+        assertEquals(setOf("local_network_denied", "not_answering", "unreachable_same_wifi"), words.keys)
+        for ((code, v) in words) assertEquals(code, v.jsonObject["ja"]!!.jsonPrimitive.content, LocalWords.ja(code))
+        assertNull(LocalWords.ja("request_gone"))
+    }
+
+    @Test fun insideNetworkComparesTheFamilyAndThePrefixBits() {
+        fun ip(s: String) = InetAddress.getByName(s)
+        assertTrue(insideNetwork(ip("192.168.1.20"), ip("192.168.1.7") to 24))
+        assertFalse(insideNetwork(ip("192.168.2.20"), ip("192.168.1.7") to 24))
+        assertTrue(insideNetwork(ip("192.168.2.20"), ip("192.168.1.7") to 16))
+        assertTrue(insideNetwork(ip("10.0.0.130"), ip("10.0.0.129") to 25) && !insideNetwork(ip("10.0.0.5"), ip("10.0.0.129") to 25))
+        assertTrue(insideNetwork(ip("fd12:3456:789a::5"), ip("fd12:3456:789a::1") to 64) && !insideNetwork(ip("fd12:3456:789b::5"), ip("fd12:3456:789a::1") to 64))
+        assertFalse(insideNetwork(ip("192.168.1.20"), ip("fd12:3456:789a::1") to 64)) // another family
+        assertTrue(insideNetwork(ip("8.8.8.8"), ip("1.2.3.4") to 0)) // a /0 holds everything of its family
     }
 
     @Test fun aNonePurchaseIsTakenOverTheLanAndAReturnedOneEndsNotPaid() = blocking {
