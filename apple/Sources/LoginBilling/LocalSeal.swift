@@ -71,6 +71,12 @@ enum LocalAddress {
     }
 
     /// 1.61: whether `address` is inside `network`: the same family and the same leading `prefix` bits.
+    /// 1.61 (0.25.1): whether `address` is one of the phone's own interface addresses (the same bytes): a join code with such an address names a wanting app on this same phone.
+    static func isOwn(_ address: String, _ networks: [Network]) -> Bool {
+        guard let x = bytes(address) else { return false }
+        return networks.contains { bytes($0.address) == x }
+    }
+
     static func inside(_ address: String, _ network: Network) -> Bool {
         guard let x = bytes(address), let y = bytes(network.address), x.count == y.count else { return false }
         var bits = min(max(network.prefix, 0), x.count * 8)

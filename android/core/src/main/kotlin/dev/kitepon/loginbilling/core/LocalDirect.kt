@@ -531,6 +531,11 @@ object LocalWords {
 
 /** The phone's side: connects to a QR's addresses in turn, reads the hello. Plain blocking calls: run them off the main thread. */
 class LocalConnector(private val connectTimeoutMs: Int = 3_000, private val readTimeoutMs: Int = 60_000, private val quickMs: Int = 5_000, private val networks: PhoneNetworks = PhoneNetworks.system) {
+    /** 1.61 (0.25.1): whether an address of [qr] is one of this phone's own interface addresses: the wanting app is then on this same phone, and no LAN try is made. */
+    fun onThisPhone(qr: LocalQr): Boolean = networks.networks().let { nets ->
+        qr.addresses.any { a -> addressLiteral(a)?.let { ad -> nets.any { it.first.address.contentEquals(ad.address) } } == true }
+    }
+
     fun connect(qr: LocalQr): LocalSession {
         var denied = false
         for (a in qr.addresses) {
@@ -712,6 +717,10 @@ class LocalPhone(
     /** [answerCode] for a code that was read already. */
     suspend fun answerCode(code: LocalCode, own: () -> Pair<String, String>?, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered {
         val prepared = prepare(code.qr.id, code.token, code.deviceKey, code.role, own, confirm, reply) ?: return LocalAnswered.Declined
+        if (connector.onThisPhone(code.qr)) { // 1.61 (0.25.1): the wanting app is on this phone and suspended: no LAN try, no wait, no cause; with no way back there is nothing to give
+            val w = code.wantingAppId ?: throw LoginBillingException("qr_invalid")
+            return LocalAnswered.ReturnLink(makeReturnLink(w, code.qr.id, code.qr.key, prepared.json))
+        }
         var cause: String? = null
         val taken = withContext(Dispatchers.IO) {
             try {
