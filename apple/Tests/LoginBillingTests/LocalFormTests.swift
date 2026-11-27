@@ -40,23 +40,25 @@ enum LF {
     static func jws(_ name: String = good) -> String { LocalVectors.appleCases.first { $0.name == name }!.a }
     static func purchase(_ name: String = good) -> [OwnPurchase] { [OwnPurchase(productId: "monthly", jws: jws(name))] }
     static var goodUntil: Date { LocalVectors.date(LocalVectors.appleCases.first { $0.name == good }!.expect.until!) }
+    /// 1.61: the networks of a phone on 127.0.0.0/8, so a dead port or a silent listener on 127.0.0.1 is "not_answering".
+    static let loopback: [LocalAddress.Network] = [("127.0.0.1", 8)]
     static func allow(_ a: String) -> Bool { a == "127.0.0.1" || LocalAddress.isPrivate(a) }
 
     /// One device. The provider's token carries `sub` (a box, so a test can change account between two sheets).
     static func device(sub: Locked<String> = Locked("acct-1"), store: PassStore = InMemoryPassStore(), purchases: [OwnPurchase] = [], addresses: [String] = ["127.0.0.1"],
                        clock: Locked<Date> = Locked(now), lifetime: TimeInterval = 600, openWait: TimeInterval = 5, freeAccounts: [String] = [],
-                       keyholes: LocalKeyholes? = nil, log: (@Sendable (String) -> Void)? = nil, apple: AppleRules = LocalVectors.appleRules(sandbox: false),
+                       keyholes: LocalKeyholes? = nil, log: (@Sendable (String) -> Void)? = nil, appId: String? = nil, codeWait: TimeInterval = 5, networks: [LocalAddress.Network]? = nil, connect: (@Sendable (String, UInt16, TimeInterval) async throws -> LocalChannel)? = nil, apple: AppleRules = LocalVectors.appleRules(sandbox: false),
                        audiences: [String] = ["ios-client.apps.googleusercontent.com", "dev.example.app"], appleWeb: AppleWebRules? = nil,
                        browser: @escaping @Sendable (URL) async throws -> Void = { _ in }, returnTimeout: TimeInterval = 10, jwks: @escaping @Sendable (String) async throws -> Data = { _ in idp.jwks }, sheet: @escaping @Sendable (String) -> Void = { _ in }) -> LocalForm {
-        let rules = LocalRules(apple: apple, play: LocalVectors.playRules(), audiences: audiences, freeAccounts: freeAccounts, appleWeb: appleWeb)
+        let rules = LocalRules(apple: apple, play: LocalVectors.playRules(), audiences: audiences, freeAccounts: freeAccounts, appId: appId, appleWeb: appleWeb)
         let seams = LocalSeams(jwks: jwks, identity: { provider, nonce in sheet(provider); return idp.token(provider, sub: sub.value, nonce: nonce, now: clock.value) },
-                               now: { clock.value }, addresses: { addresses }, allow: { allow($0) }, purchases: { purchases }, lifetime: lifetime, connectTimeout: 2, openWait: openWait, helloWait: 5, takenWait: 5, openBrowser: browser, returnTimeout: returnTimeout)
+                               now: { clock.value }, addresses: { addresses }, allow: { allow($0) }, networks: { networks ?? LocalAddress.networks() }, connect: connect ?? { try await LocalChannel.connect($0, port: $1, timeout: $2) }, purchases: { purchases }, lifetime: lifetime, connectTimeout: 2, openWait: openWait, helloWait: 5, takenWait: 5, codeWait: codeWait, openBrowser: browser, returnTimeout: returnTimeout)
         return LocalForm(rules: rules, store: store, seams: seams, keyholes: keyholes, log: log)
     }
 
     /// A phone that is already signed in (1.44 F7: answer opens no sheet of its own).
-    static func phone(_ provider: String = "google", purchases: [OwnPurchase] = []) async throws -> LocalForm {
-        let d = device(purchases: purchases)
+    static func phone(_ provider: String = "google", purchases: [OwnPurchase] = [], networks: [LocalAddress.Network]? = nil, codeWait: TimeInterval = 5) async throws -> LocalForm {
+        let d = device(purchases: purchases, codeWait: codeWait, networks: networks)
         try await d.signInLocal(provider)
         return d
     }

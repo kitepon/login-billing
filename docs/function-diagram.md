@@ -1,8 +1,8 @@
-# Function diagram (library 0.24.1, contract 1.59)
+# Function diagram (library 0.25.0, contract 1.61)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
-Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.59; library 0.24.1). This file is the library's own diagram; code follows it. 0.23.0 removed the operator form (server sign-in, pass, check, store verification, web sign-in, handoff) and the self-hosted form (the home part); 0.22.x keeps them for products that have not moved.
+Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.61; library 0.25.0). This file is the library's own diagram; code follows it. 0.23.0 removed the operator form (server sign-in, pass, check, store verification, web sign-in, handoff) and the self-hosted form (the home part); 0.22.x keeps them for products that have not moved.
 
 ## Parts
 | Part | Runs in | Owns | Never |
@@ -98,3 +98,21 @@ A browser cannot listen on the local network, so it shows an lbw1 QR (its key, i
 | phone (Kotlin core, android, .NET Android, Swift) | `answerBrowser` (`answer` routes an lbw1 link to it): admit_missing, qr_invalid, wrong_app (1.59: the link's app id is not the keyholes'), token checks (request_invalid, request_expired, other_request), same provider and subject (signin_required, other_account), confirm with role child, the kept sign-in again, the phone's own key (no_key), the add signed, `KeyholeClient.admit(add, consent)` with the consent from the QR unchanged (1.59) | nothing is kept |
 | every part | `isLibraryQR` / scanner / parser: the lbw1 join link per `vectors/browser/cases.json` (Kotlin core `parseBrowserQr`, android `QrScanner` through it, .NET through core, Swift `BrowserQR` and `scannerAccepts`, desktop `IsLibraryQR` and `LocalWire.ParseBrowserQr`) | - |
 The taken gap (1.57): when the add was taken and the store proof is then refused, the wanting device still sends `taken` and `awaitPaid` ends with the proof's own code: Kotlin `LocalListener.serve(…, takenOnRefusal)` (sent before the failure when the request's add is set), Swift `LocalRequest.awaitPaid` (sends in the catch when the add is set, then rethrows), desktop `LocalRequest.Serve` (sends Taken in the catch when Add is set, then settles). A failure before the add is taken sends nothing (the phone: `device_refused`).
+
+## The join code and the return link (contract 1.60, library 0.25.0; wire in docs/local-form.md)
+| Part | Functions | Reads / writes |
+|---|---|---|
+| JVM core (`LocalDirect.kt`, `LocalForm.kt`) | `makeCode` / `parseCode` (lbc1), `makeReturnLink` / `parseReturn` (lbr1), `LocalRequest.code`, `makeRequest(provider, handOver, parentAppId)`, `LocalForm.take(text)` -> `LocalListener.takeSealed` (shares the one claim with the connection), `LocalPhone.answerCode` (shares `prepare` with `answerWithRole`; LAN first, then `LocalAnswered.ReturnLink`), `LocalConnector.connectQuick`, `isLibraryQR` / `isCodeQR` / `isReturnQR`; `LocalForm.answer(text)` routes lbc1 | the request in memory; nothing on the phone |
+| android, .NET Android | `AndroidLocal.makeRequest(activity, provider, handOver, parentAppId)`, `take`, `answer` routes lbc1 and answers `ReturnLink`; `QrScanner.accepts` takes both links; .NET `LocalForm.TakeAsync`, `AnswerAsync` answers `return_link` | as core |
+| apple | `LocalCode` / `LocalReturn` (LocalSeal.swift), `LocalRequest.code`, `LocalForm.makeRequest(provider:handOver:parentAppId:)`, `take(_:)`, `answer` routes lbc1 and answers `.returnLink(link)`; `isLibraryQR` and `scannerAccepts` take both links | as core |
+| desktop .NET | `LocalWire.MakeCode` / `ParseCode` / `ParseReturn`, `LocalRequest.Code`, `MakeRequestAsync(..., parentAppId)`, `DesktopLocal.Take(text)`, `IsLibraryQR` takes both links (no phone role, so no code answer) | as core |
+| every part | the shared cases of `vectors/code/cases.json` (the parser takes exactly the ok cases) and its sealed return vector (every part opens it) | - |
+
+### The phone's three causes (contract 1.61, library 0.25.0)
+| Part | Functions | Reads / writes |
+|---|---|---|
+| JVM core | `PhoneNetworks` (system: up non-loopback interfaces' addresses and prefix lengths), `insideNetwork`, `noConnectionCode`, `isDeniedConnect`, `LocalConnector.connect` / `connectQuick` (throw the code), `LocalWords.ja(code)`, `LocalAnswered.ReturnLink.cause` | the phone's interface list at that moment only |
+| android, .NET Android | the core's codes pass through; .NET `LocalWords.Ja(code)`, `LocalAnswerResult.Cause` | as core |
+| apple | the same names in Swift: the networks seam over getifaddrs, `insideNetwork`, the connect's path reason `localNetworkDenied` as `local_network_denied`, `LocalWords.ja`, `LocalAnswer.returnLink(_, cause:)` | as core |
+| desktop .NET | none (no phone role): its own failures stay `unreachable_same_wifi` | - |
+| every part with a phone role | `vectors/words.json`: the three texts word for word | - |

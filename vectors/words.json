@@ -1,0 +1,14 @@
+{
+  "note": "Contract 1.61: the texts of the three codes a phone gives when it cannot reach the wanting device. Every part on the phone's side gives them word for word (LocalWords); a product shows them as they are. A product with more languages translates the same meaning.",
+  "codes": {
+    "local_network_denied": {
+      "ja": "このアプリに、ローカルネットワークを使う許可がありません。設定で、このアプリの「ローカルネットワーク」をオンにしてから、QRを出している端末で新しいQRを出して、もう一度読んでください。"
+    },
+    "not_answering": {
+      "ja": "同じネットワークにはつながっていますが、QRを出している端末が応答しません。その端末のセキュリティソフトやファイアウォールが、接続を止めているかもしれません。その端末で、QRを出しているアプリの通信を許可してください（Windowsでは、つないでいるネットワークを「プライベート」にしてください）。そのあと、新しいQRを出して、もう一度読んでください。"
+    },
+    "unreachable_same_wifi": {
+      "ja": "QRを出している端末と、同じネットワークにつながっていません。両方を同じWi-Fiにつないでから、新しいQRを出して、もう一度読んでください。"
+    }
+  }
+}

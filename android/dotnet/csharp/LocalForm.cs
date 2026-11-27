@@ -26,9 +26,28 @@ public sealed record LocalPaid(string ProductId, DateTimeOffset? Until, string S
 public sealed record LocalSignIn(string Provider, string Account);
 /// <summary>A paid purchase this phone holds; the token and signature stay in the library.</summary>
 public sealed record OwnPurchase(IReadOnlyList<string> Products);
-/// <summary>What the phone did with a QR: Taken (reply accepted), NoPurchase (it holds none; said so), Declined (the person said no; nothing sent).</summary>
-public enum LocalAnswered { Taken, NoPurchase, Declined }
-internal sealed record MadeRequest(string Handle, string Qr, DateTimeOffset ExpiresAt);
+/// <summary>1.61: the library's texts of the codes a phone gives when it cannot reach the wanting device: <c>local_network_denied</c>, <c>not_answering</c> and <c>unreachable_same_wifi</c>. A product shows them as they are.</summary>
+public static class LocalWords
+{
+    /// <summary>The Japanese text of <paramref name="code"/>; null for any other code.</summary>
+    public static string? Ja(string code) => DotnetWords.Ja(code);
+}
+
+/// <summary>What the phone did with a QR: Taken (reply accepted), NoPurchase (it holds none; said so), Declined (the person said no; nothing sent), ReturnLink (1.60, a join code the LAN did not take: <see cref="LocalAnswerResult.ReturnLink"/> is the link).</summary>
+public enum LocalAnswered { Taken, NoPurchase, Declined, ReturnLink }
+
+/// <summary>
+/// The answer of <c>AnswerAsync</c>: <see cref="Answered"/>, and for <see cref="LocalAnswered.ReturnLink"/> the return link (1.60) the product shows as a button that opens the wanting app and as a copy button, with <see cref="Cause"/> (1.61): why the LAN did not end in taken, a code of <see cref="LocalWords"/> whose text goes beside the button (null when none).
+/// It converts to <see cref="LocalAnswered"/> and compares with it, so code written for the enum keeps working.
+/// </summary>
+public readonly record struct LocalAnswerResult(LocalAnswered Answered, string? ReturnLink = null, string? Cause = null)
+{
+    public static implicit operator LocalAnswered(LocalAnswerResult r) => r.Answered;
+    public static bool operator ==(LocalAnswerResult r, LocalAnswered a) => r.Answered == a;
+    public static bool operator !=(LocalAnswerResult r, LocalAnswered a) => r.Answered != a;
+}
+
+internal sealed record MadeRequest(string Handle, string Qr, string? Code, DateTimeOffset ExpiresAt);
 
 /// <summary>One request on the wanting device: show <see cref="Qr"/>, then <see cref="AwaitPaidAsync"/>. <see cref="Dispose"/> ends it (the wait then fails with request_gone).</summary>
 public sealed class LocalRequest : IDisposable
@@ -38,10 +57,13 @@ public sealed class LocalRequest : IDisposable
 
     internal LocalRequest(DotnetLocalForm form, MadeRequest made)
     {
-        this.form = form; handle = made.Handle; Qr = made.Qr; ExpiresAt = made.ExpiresAt;
+        this.form = form; handle = made.Handle; Qr = made.Qr; Code = made.Code; ExpiresAt = made.ExpiresAt;
     }
 
     public string Qr { get; }
+
+    /// <summary>1.60: the join code: a join link to the parent app that carries the QR's fields and this device's hello; show it as text beside the QR with a copy button (and an "open" button). Null when there is no app id to address it to. It holds an identity token: pasted, not typed.</summary>
+    public string? Code { get; }
     public DateTimeOffset ExpiresAt { get; }
 
     /// <summary>
@@ -89,8 +111,15 @@ public sealed class LocalForm(Context context, string serverClientId, LocalConfi
     /// Listens on this device's private addresses and returns the request to show. "google" (or "apple", 1.46) signs in itself (a fresh token made for this request, also with
     /// nothing kept: never signin_required) and a subject other than the kept one replaces it when the reply is accepted (1.38). No private address: unreachable_same_wifi.
     /// </summary>
-    public async Task<LocalRequest> MakeRequestAsync(Activity activity, string provider = "google", bool handOver = false) =>
-        new(lf, JsonSerializer.Deserialize((await Calls.Call(cb => lf.MakeRequest(activity, provider, handOver, cb)))!, Wire.Default.MadeRequest)!);
+    public async Task<LocalRequest> MakeRequestAsync(Activity activity, string provider = "google", bool handOver = false, string? parentAppId = null) =>
+        new(lf, JsonSerializer.Deserialize((await Calls.Call(cb => lf.MakeRequest(activity, provider, handOver, parentAppId, cb)))!, Wire.Default.MadeRequest)!);
+
+    /// <summary>
+    /// 1.60: takes the phone's reply from a return link (the join link whose fragment is lbr1:, opened in this app or pasted): qr_invalid, request_gone (no open request of that id, or it ended), sealed_invalid, then
+    /// every check of the reply over the LAN; the request ends as if taken. Answers what <see cref="LocalRequest.AwaitPaidAsync"/> answers and throws the same refusals.
+    /// </summary>
+    public async Task<LocalPaid> TakeAsync(string text) =>
+        JsonSerializer.Deserialize((await Calls.Call(cb => lf.Take(text, cb)))!, Wire.Default.LocalPaid)!;
 
     /// <summary>The kept reply checked again against now (call at every app opening); null when none or ended: make a new request.</summary>
     public LocalPaid? PaidUntil() => lf.PaidUntilJson() is { } json ? JsonSerializer.Deserialize(json, Wire.Default.LocalPaid) : null;
@@ -99,18 +128,19 @@ public sealed class LocalForm(Context context, string serverClientId, LocalConfi
     public LocalSignIn? KeptSignIn() => lf.KeptSignInJson() is { } json ? JsonSerializer.Deserialize(json, Wire.Default.LocalSignIn) : null;
 
     /// <summary>The phone's role: reads <paramref name="qr"/>, checks it is this phone's own account (other_account), asks <paramref name="confirm"/>, sends this phone's purchase. A browser's join link (lbw1, 1.57) is answered with no purchase and no local network: the browser's key is admitted as a child through the <see cref="Keyholes"/> of the same storage name (admit_missing when there is none; no_key when this phone has no key for its account): Taken when admitted, Declined when the person says no.</summary>
-    public async Task<LocalAnswered> AnswerAsync(Activity activity, string qr, Func<Task<bool>> confirm) =>
+    public async Task<LocalAnswerResult> AnswerAsync(Activity activity, string qr, Func<Task<bool>> confirm) =>
         Answered(await Calls.Call(cb => lf.Answer(activity, qr, new ConfirmBridge(confirm), cb)));
 
     /// <summary>1.54: <see cref="AnswerAsync(Activity, string, Func{Task{bool}})"/> whose <paramref name="confirm"/> is told the role the wanting device asks for as its hello says it: "parent" (a hand-over of the parent role), "child" (a child's add), or null when the hello carried none.</summary>
-    public async Task<LocalAnswered> AnswerAsync(Activity activity, string qr, Func<string?, Task<bool>> confirm) =>
+    public async Task<LocalAnswerResult> AnswerAsync(Activity activity, string qr, Func<string?, Task<bool>> confirm) =>
         Answered(await Calls.Call(cb => lf.AnswerWithRole(activity, qr, new RoleConfirmBridge(confirm), cb)));
 
-    private static LocalAnswered Answered(string? r) => r switch
+    private static LocalAnswerResult Answered(string? r) => r switch
     {
-        "taken" => LocalAnswered.Taken,
-        "no_purchase" => LocalAnswered.NoPurchase,
-        _ => LocalAnswered.Declined,
+        "taken" => new(LocalAnswered.Taken),
+        "no_purchase" => new(LocalAnswered.NoPurchase),
+        _ when r?.StartsWith("return_link:", StringComparison.Ordinal) == true && r.Split(':', 3) is [_, var cause, var link] => new(LocalAnswered.ReturnLink, link, cause.Length == 0 ? null : cause),
+        _ => new(LocalAnswered.Declined),
     };
 
     /// <summary>Every paid purchase Play holds for this device.</summary>

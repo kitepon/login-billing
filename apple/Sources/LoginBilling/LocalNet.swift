@@ -45,10 +45,20 @@ final class Once: @unchecked Sendable {
     func callAsFunction(_ body: () -> Void) { if lock.withLock({ defer { done = true }; return !done }) { body() } }
 }
 
+/// A flag a timer raises for the reader that it cancelled.
+final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var on = false
+    func raise() { lock.withLock { on = true } }
+    var raised: Bool { lock.withLock { on } }
+}
+
 /// What the system said when it refused: the local network permission is the one that gets its own message (a DNS-SD policy error).
-func localNetworkError(_ e: NWError) -> LoginBillingError {
+/// 1.61: it is told two ways: the DNS-SD policy error, and (TN3179) a TCP connect that waits with the path's unsatisfied reason localNetworkDenied (`reason`).
+func localNetworkError(_ e: NWError, reason: NWPath.UnsatisfiedReason? = nil) -> LoginBillingError {
     // -65570 = kDNSServiceErr_PolicyDenied; the system reports a denied Local Network permission this way. Unproven without a device.
     if case .dns(let code) = e, code == -65570 { return LoginBillingError(code: "local_network_denied") }
+    if reason == .localNetworkDenied { return LoginBillingError(code: "local_network_denied") }
     return LoginBillingError(code: "unreachable_same_wifi")
 }
 
@@ -68,10 +78,14 @@ final class LocalChannel: @unchecked Sendable {
                 switch state {
                 case .ready: once { continuation.resume(returning: LocalChannel(connection)) }
                 // A refused connect sits in waiting and retries: for this form that is already "no".
-                case .waiting(let e), .failed(let e): once { connection.cancel(); continuation.resume(throwing: localNetworkError(e)) }
+                case .waiting(let e), .failed(let e): once { let reason = connection.currentPath?.unsatisfiedReason; connection.cancel(); continuation.resume(throwing: localNetworkError(e, reason: reason)) }
                 case .cancelled: once { continuation.resume(throwing: LoginBillingError(code: "unreachable_same_wifi")) }
                 default: break
                 }
+            }
+            // 1.61: a connect the Local Network permission refuses waits with this reason; it fails at once as local_network_denied, never waits out the timeout
+            connection.pathUpdateHandler = { path in
+                if path.unsatisfiedReason == .localNetworkDenied { once { connection.cancel(); continuation.resume(throwing: LoginBillingError(code: "local_network_denied")) } }
             }
             connection.start(queue: queue)
             queue.asyncAfter(deadline: .now() + timeout) { once { connection.cancel(); continuation.resume(throwing: LoginBillingError(code: "unreachable_same_wifi")) } }
@@ -100,10 +114,24 @@ final class LocalChannel: @unchecked Sendable {
 
     func cancel() { connection.cancel() }
 
+    /// 1.60: the next frame's body, or nil when `seconds` pass first (the connection is then cancelled); a peer that closes or fails is thrown, as in readFrame.
+    func readFrame(within seconds: TimeInterval) async throws -> Data? {
+        let late = Flag()
+        let timer = Task { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)); if !Task.isCancelled { late.raise(); cancel() } }
+        defer { timer.cancel() }
+        do { return try await readFrame() } catch { if late.raised { return nil } else { throw error } }
+    }
+
     /// Ends this connection after `seconds` unless the returned task is cancelled first.
     func deadline(_ seconds: TimeInterval) -> Task<Void, Never> {
         Task { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)); if !Task.isCancelled { cancel() } }
     }
+}
+
+/// What ended a request with a reply: one read from a connection (not yet checked), or (1.60) the answer of a return link that take already checked.
+enum LocalDelivery: Sendable {
+    case connection(LocalReply, LocalChannel)
+    case returned(Result<LocalPaid?, Error>)
 }
 
 /// The wanting device's listener for one request: one listener on one port for every interface (0.22.1: macOS refuses a second address-bound NWListener on the same port, so
@@ -122,9 +150,11 @@ final class LocalServer: @unchecked Sendable {
     /// The request's private addresses (the QR's): the only local addresses a connection is taken on.
     private var allowed: Set<String> = []
     private var channels: [ObjectIdentifier: LocalChannel] = [:]
-    private var outcome: Result<(LocalReply, LocalChannel), LoginBillingError>?
-    private var waiter: CheckedContinuation<(LocalReply, LocalChannel), Error>?
+    private var outcome: Result<LocalDelivery, LoginBillingError>?
+    private var waiter: CheckedContinuation<LocalDelivery, Error>?
     private var claimed = false
+    /// 1.60: a return link took the one claim (as a connection's reply does with closed) and its answer is still to come.
+    private var returning = false
     private var closed = false
     private var ended: LoginBillingError?
     /// Called when the request ends without a taken reply (closed, expired); the form forgets the request.
@@ -238,17 +268,43 @@ final class LocalServer: @unchecked Sendable {
     }
 
     private func deliver(_ reply: LocalReply, _ channel: LocalChannel) {
-        let (won, waiting): (Bool, CheckedContinuation<(LocalReply, LocalChannel), Error>?) = lock.withLock {
+        let (won, waiting): (Bool, CheckedContinuation<LocalDelivery, Error>?) = lock.withLock {
             guard !closed else { return (false, nil) }
             closed = true
-            outcome = .success((reply, channel))
+            outcome = .success(.connection(reply, channel))
             let w = waiter; waiter = nil
             return (true, w)
         }
         // 1.38: only the winning call shuts the others down; a loser would cancel the winner's channel.
         guard won else { return channel.cancel() }
         shutdown(except: channel)
-        waiting?.resume(returning: (reply, channel))
+        waiting?.resume(returning: .connection(reply, channel))
+    }
+
+    /// 1.60: a reply that came in a return link (`sealed` = nonce || ciphertext || tag), opened under this request's key and claimed as a connection's reply is: the same single claim, so a reply
+    /// that came first, a request that ended, or a second return is request_gone. sealed_invalid when it does not open; request_invalid when it is not a v 1 reply with an s; request_gone when it names another request.
+    func claimReturn(_ sealed: Data) throws -> LocalReply {
+        let plain = try LocalSeal.open(body: sealed, key: key, id: id, direction: "reply")
+        guard let o = try? JSONSerialization.jsonObject(with: plain) as? [String: Any], o["v"] as? Int == 1, o["s"] is String else { throw LoginBillingError(code: "request_invalid") }
+        guard o["id"] as? String == id else { throw LoginBillingError(code: "request_gone") }
+        guard let reply = try? JSONDecoder().decode(LocalReply.self, from: plain) else { throw LoginBillingError(code: "request_invalid") }
+        try lock.withLock {
+            guard !closed else { throw LoginBillingError(code: "request_gone") }
+            closed = true
+            returning = true
+        }
+        shutdown(except: nil)
+        return reply
+    }
+
+    /// 1.60: what take made of the claimed return, for the awaitPaid that waits or comes later: it answers the same.
+    func answerReturn(_ result: Result<LocalPaid?, Error>) {
+        let waiting: CheckedContinuation<LocalDelivery, Error>? = lock.withLock {
+            outcome = .success(.returned(result))
+            defer { waiter = nil }
+            return waiter
+        }
+        waiting?.resume(returning: .returned(result))
     }
 
     /// 1.44 F2: the first error that ended this request (its lifetime, close, a sign-out) is kept also after a reply was delivered; settle runs write only while the request has not ended, under the same lock as finish, so the check and the write are one step.
@@ -261,7 +317,7 @@ final class LocalServer: @unchecked Sendable {
 
     /// The request ends with this error unless it already ended (a taken reply ended it: nothing then); the first error is kept for settle either way.
     func finish(_ error: LoginBillingError, notify: Bool = true) {
-        let (first, waiting): (Bool, CheckedContinuation<(LocalReply, LocalChannel), Error>?) = lock.withLock {
+        let (first, waiting): (Bool, CheckedContinuation<LocalDelivery, Error>?) = lock.withLock {
             if ended == nil { ended = error }
             guard !closed else { return (false, nil) }
             closed = true
@@ -281,14 +337,20 @@ final class LocalServer: @unchecked Sendable {
         c.forEach { $0.cancel() }
     }
 
-    /// The first sealed reply that opened; a second call, or a request that ended, throws.
+    /// The first sealed reply that opened from a connection; a second call, or a request that ended, throws.
     func firstReply() async throws -> (LocalReply, LocalChannel) {
+        guard case .connection(let reply, let channel) = try await firstDelivery() else { throw LoginBillingError(code: "request_gone") }
+        return (reply, channel)
+    }
+
+    /// 1.60: what ended the request with a reply, from a connection or a return link; a second call, or a request that ended, throws.
+    func firstDelivery() async throws -> LocalDelivery {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let ready: Result<(LocalReply, LocalChannel), LoginBillingError>? = lock.withLock {
+                let ready: Result<LocalDelivery, LoginBillingError>? = lock.withLock {
                     if claimed { return .failure(LoginBillingError(code: "request_gone")) }
                     if let outcome { claimed = true; return outcome }
-                    if closed { return .failure(LoginBillingError(code: "request_gone")) }
+                    if closed && !returning { return .failure(LoginBillingError(code: "request_gone")) }
                     waiter = continuation
                     claimed = true
                     return nil

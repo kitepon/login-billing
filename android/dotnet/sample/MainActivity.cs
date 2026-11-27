@@ -20,11 +20,14 @@ public class MainActivity : Activity
             _ = local.KeptSignIn()?.Account; // 1.48 11.10
             _ = LocalForm.IsLibraryQR("https://login-billing.kitepon.dev/join/dev.example.app#lbq4:x"); // 1.53: a reader asks the library first
             using (var handOver = await local.MakeRequestAsync(this, "google", handOver: true)) { }
+            using (var withCode = await local.MakeRequestAsync(this, "google", parentAppId: "dev.example.parent")) { _ = withCode.Code; _ = await local.TakeAsync("https://login-billing.kitepon.dev/join/dev.example.app#lbr1:x"); } // 1.60: the join code beside the QR; a return link is taken
             using (var first = await local.MakeRequestAsync(this)) { await first.KeepSignInAsync(); } // 1.52: "start here" keeps the request's sign-in, then start
             var keyholes = new Keyholes(this, "https://api.example.com/auth/v1/", "dev.example.app");
             keyholes.UseServerTime(1_795_000_000_000); // 1.48 11.10: the "now" of a time_off answer to the product's own call
             _ = keyholes.Header("GET", "https://api.example.com/auth/v1/x");
             _ = await local.AnswerAsync(this, "lbq4:AAAA", () => Task.FromResult(true)) == LocalAnswered.Taken;
+            var answered = await local.AnswerAsync(this, "https://login-billing.kitepon.dev/join/dev.example.app#lbc1:x", role => Task.FromResult(true)); // 1.60: a join code
+            _ = answered.Answered == LocalAnswered.ReturnLink ? answered.ReturnLink + LocalWords.Ja(answered.Cause ?? "not_answering") : null; // 1.61: the cause rides beside the link
             _ = await local.AnswerAsync(this, "lbq4:AAAA", role => Task.FromResult(role == "child")) == LocalAnswered.Taken; // 1.54: the confirm is told "parent" for a hand-over
             _ = (await local.OwnPurchasesAsync()).Count;
             var lp = await local.ProductDetailsAsync(["monthly"], subscription: true);

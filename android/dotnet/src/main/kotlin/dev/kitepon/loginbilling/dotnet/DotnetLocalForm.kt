@@ -69,12 +69,15 @@ class DotnetLocalForm(context: Context, serverClientId: String, configJson: Stri
     fun signInLocal(activity: Activity, provider: String, cb: Callback) = bridge.run(cb) { local.signInLocal(activity, provider); null }
 
     /** { handle, qr, expiresAt } (ISO-8601): show the qr, then [awaitPaid] with the handle. */
-    fun makeRequest(activity: Activity, provider: String, handOver: Boolean, cb: Callback) = bridge.run(cb) {
-        val r = local.makeRequest(activity, provider, handOver)
+    fun makeRequest(activity: Activity, provider: String, handOver: Boolean, parentAppId: String?, cb: Callback) = bridge.run(cb) {
+        val r = local.makeRequest(activity, provider, handOver, parentAppId)
         val handle = UUID.randomUUID().toString()
         requests[handle] = r
-        buildJsonObject { put("handle", handle); put("qr", r.qr); put("expiresAt", r.expiresAt.toString()) }.toString()
+        buildJsonObject { put("handle", handle); put("qr", r.qr); put("code", r.code); put("expiresAt", r.expiresAt.toString()) }.toString() // 1.60: code is null with no app id
     }
+
+    /** 1.60: { productId, until?, store } once the return link's reply was taken (the request ends as if taken over the LAN); the refusals are awaitPaid's. */
+    fun take(text: String, cb: Callback) = bridge.run(cb) { local.take(text).json().toString() }
 
     /** { productId, until?, store } once the phone's reply was accepted; the request is used up either way. */
     fun awaitPaid(handle: String, cb: Callback) = bridge.run(cb) {
@@ -96,7 +99,7 @@ class DotnetLocalForm(context: Context, serverClientId: String, configJson: Stri
     /** { productId, until?, store } or null (none kept, or its period ended: make a new request). */
     fun paidUntilJson(): String? = local.paidUntil()?.json()?.toString()
 
-    /** "taken", "no_purchase" or "declined". [confirm] is the product's screen; it answers through ConfirmAnswer. 1.57: [qr] may be a browser's join link (lbw1): then "taken" is the browser admitted, no purchase is looked at. */
+    /** "taken", "no_purchase", "declined" or (1.60, a join code the LAN did not take) "return_link:<link>". [confirm] is the product's screen; it answers through ConfirmAnswer. 1.57: [qr] may be a browser's join link (lbw1): then "taken" is the browser admitted, no purchase is looked at. */
     fun answer(activity: Activity, qr: String, confirm: LocalConfirm, cb: Callback) = bridge.run(cb) {
         answered(local.answer(activity, qr) {
             val answer = CompletableDeferred<Boolean>()
@@ -118,6 +121,7 @@ class DotnetLocalForm(context: Context, serverClientId: String, configJson: Stri
         LocalAnswered.Taken -> "taken"
         LocalAnswered.NoPurchase -> "no_purchase"
         LocalAnswered.Declined -> "declined"
+        is LocalAnswered.ReturnLink -> "return_link:" + r.cause.orEmpty() + ":" + r.link // 1.60: the link (a button that opens the wanting app, and a copy button); 1.61: the cause (a code of LocalWords) before it
     }
 
     /** [{ products }] of what Play holds for this device; tokens and signatures stay here. */
@@ -175,6 +179,11 @@ interface LocalRoleConfirm {
 /** 1.53, 1.57: the library's own reading of a scanned text (core isLibraryQR), for a .NET Android in-app reader. */
 object DotnetQr {
     @JvmStatic fun isLibraryQR(text: String): Boolean = dev.kitepon.loginbilling.core.isLibraryQR(text)
+}
+
+/** 1.61: the library's texts of the codes a phone gives when it cannot reach the wanting device (core [dev.kitepon.loginbilling.core.LocalWords]). */
+object DotnetWords {
+    @JvmStatic fun ja(code: String): String? = dev.kitepon.loginbilling.core.LocalWords.ja(code)
 }
 
 internal fun ProductDetails.json() = buildJsonObject {

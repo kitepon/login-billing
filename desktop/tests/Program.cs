@@ -204,6 +204,26 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             c["ok"]!.GetValue<bool>() ? string.Join("|", c["id"], c["key"], c["provider"], c["exp"], c["s"], c["token"]).Replace("\"", "") : "error:qr_invalid")));
         Check(browser.All(c => DesktopLocal.IsLibraryQR(c!["qr"]!.GetValue<string>()) == c["ok"]!.GetValue<bool>()), "1.57 IsLibraryQR: the join link of a browser is the library's, exactly the cases with ok true; the bare lbw1 text is not");
     }
+    // 1.60: every case of vectors/code/cases.json: ParseCode and ParseReturn take exactly the ok cases (with their fields), IsLibraryQR agrees; the sealed return opens under its key and under nothing else.
+    {
+        var code = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "vectors", "code", "cases.json")))!;
+        var codes = code["codes"]!.AsArray(); var returns = code["returns"]!.AsArray();
+        string S(JsonNode? n) => n?.GetValue<string>() ?? "null";
+        string CodeGot(string qr) { try { var c = LocalWire.ParseCode(qr); return string.Join("|", c.Qr.Id, Base64Url.EncodeToString(c.Qr.Key), string.Join(",", c.Qr.Addresses), c.Qr.Port, c.Token, c.DeviceKey ?? "null", c.Role ?? "null", c.WantingAppId ?? "null"); } catch (LoginBillingException e) { return "error:" + e.Code; } }
+        string ReturnGot(string qr) { try { var r = LocalWire.ParseReturn(qr); return r.Id + "|" + Base64Url.EncodeToString(r.Sealed); } catch (LoginBillingException e) { return "error:" + e.Code; } }
+        Group("code", codes.Select(c => (c!["name"]!.GetValue<string>(), CodeGot(c["qr"]!.GetValue<string>()),
+            c["ok"]!.GetValue<bool>() ? string.Join("|", S(c["id"]), S(c["k"]), string.Join(",", Strings(c["a"])), c["p"], S(c["t"]), S(c["dk"]), S(c["r"]), S(c["w"])) : "error:qr_invalid")));
+        Group("return", returns.Select(c => (c!["name"]!.GetValue<string>(), ReturnGot(c["qr"]!.GetValue<string>()), c["ok"]!.GetValue<bool>() ? S(c["id"]) + "|" + S(c["sealed"]) : "error:qr_invalid")));
+        Check(codes.All(c => DesktopLocal.IsLibraryQR(c!["qr"]!.GetValue<string>()) == c["ok"]!.GetValue<bool>())
+            && returns.All(c => DesktopLocal.IsLibraryQR(c!["qr"]!.GetValue<string>()) == (c["ok"]!.GetValue<bool>() || c["name"]!.GetValue<string>() == "a join code is not a return")) // that case is a good code
+            && codes.Where(c => c!["ok"]!.GetValue<bool>()).All(c => ReturnGot(c!["qr"]!.GetValue<string>()).StartsWith("error:")) && returns.Where(c => c!["ok"]!.GetValue<bool>()).All(c => CodeGot(c!["qr"]!.GetValue<string>()).StartsWith("error:")),
+            "1.60 IsLibraryQR: the join code and the return link (no bare form) are the library's, exactly the ok cases; a code is not a return and a return is not a code");
+        var sv = code["sealed"]!;
+        var skey = Base64Url.DecodeFromChars(S(sv["key"])); var sid = S(sv["id"]); var sbody = Base64Url.DecodeFromChars(S(sv["sealed"]));
+        Check(LocalWire.Open(skey, sid, "reply", sbody) == S(sv["plain"]) && S(sv["aad"]) == "lbl2|" + sid + "|reply", "1.60: the sealed vector opens under the request's key, AAD lbl2|id|reply");
+        Check(new[] { () => LocalWire.Open(new byte[16], sid, "reply", sbody), () => LocalWire.Open(skey, "AAAAAAAAAAAAAAAAAAAAAA", "reply", sbody), () => LocalWire.Open(skey, sid, "taken", sbody) }.All(f => Outcome(f) == "error:sealed_invalid"),
+            "1.60: the sealed vector does not open under another key, another id or another direction");
+    }
     {
         var made = LocalWire.ParseQr(LocalWire.MakeQr(fid, fkey, [IPAddress.Parse("192.168.1.20"), IPAddress.Parse("fd12:3456:789a::5")], 4321, "cmEC2Iir2IofvEStNOQwW8fHv7RUhokZwRTrzm2Tz50"));
         Check(made.Id == fid && made.Key.SequenceEqual(fkey) && made.Port == 4321 && made.Addresses.Count == 2 && made.Hash is not null, "1.36 local form: a made QR is parsed back as made");
@@ -364,6 +384,99 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             local.SignOutLocal();
             Check(local.PaidUntil() is null && local.SignedInProvider is null && kept.Read() is null, "1.36 local form: sign-out removes what is kept");
             Check(local.KeptSignIn() is null, "1.48 11.10 local form: signed out, no kept sign-in");
+        }
+
+        // 1.60: the join code of a request: its fields are the QR's plus the hello; addressed to parentAppId (else its own app), naming its own app for the return; keyholes add dk and r.
+        {
+            var lan = () => (IReadOnlyList<IPAddress>)[IPAddress.Parse("192.168.1.20")]; // a private address, which the phone's parse takes (loopback is refused by it)
+            var own = config with { AppId = "dev.example.wanting" };
+            using var toParent = await NewLocal(addresses: lan, cfg: own).MakeRequestAsync("google", OpenBrowser, parentAppId: "dev.example.parent");
+            var cd = LocalWire.ParseCode(toParent.Code!); var qd = LocalWire.ParseQr(toParent.Qr);
+            Check(toParent.Code!.StartsWith(LocalWire.JoinPrefix + "dev.example.parent#lbc1:") && cd.WantingAppId == "dev.example.wanting" && cd.DeviceKey is null && cd.Role is null && DesktopLocal.IsLibraryQR(toParent.Code!), "1.60 local form: the code is the join link of parentAppId and names this app for the return");
+            Check(cd.Qr.Id == qd.Id && cd.Qr.Key.SequenceEqual(qd.Key) && cd.Qr.Port == qd.Port && cd.Qr.Addresses.SequenceEqual(qd.Addresses) && qd.Hash == B64(SHA256.HashData(Encoding.UTF8.GetBytes(cd.Token)))
+                && LocalProofs.VerifyIdentityToken(cd.Token, "google", JsonNode.Parse(jwksText)!, [desktopClient], LocalProofs.Nonce("lbl2", cd.Qr.Id), now).Sub == "subject-A", "1.60 local form: the code carries the QR's id, key, addresses and port and the hello's token (the QR's hash is its hash)");
+            using var toSelf = await NewLocal(addresses: lan, cfg: own).MakeRequestAsync("google", OpenBrowser);
+            Check(toSelf.Code!.StartsWith(LocalWire.JoinPrefix + "dev.example.wanting#lbc1:"), "1.60 local form: with no parentAppId the code is addressed to this app's own id");
+            using var noApp = await NewLocal(addresses: lan).MakeRequestAsync("google", OpenBrowser);
+            using var noAppParent = await NewLocal(addresses: lan).MakeRequestAsync("google", OpenBrowser, parentAppId: "dev.example.parent");
+            Check(noApp.Code is null && noAppParent.Code is { } c2 && LocalWire.ParseCode(c2).WantingAppId is null && noApp.Qr.StartsWith("lbq4:"), "1.60 local form: with no app id there is no code; with only a parentAppId the code has no return link (no w)");
+            var keys = new DeviceKeys(new MemoryDeviceKeyStore());
+            foreach (var role in new[] { "child", "parent" })
+            {
+                using var withKeys = await NewLocal(addresses: lan, kh: new LocalKeyholes("dev.example.kh", keys)).MakeRequestAsync("google", OpenBrowser, handOver: role == "parent");
+                var kc = LocalWire.ParseCode(withKeys.Code!);
+                Check(kc.DeviceKey == keys.Pub && kc.Role == role && kc.WantingAppId == "dev.example.kh" && withKeys.Code!.StartsWith(LocalWire.JoinPrefix + "dev.example.kh#lbc1:"), "1.60 local form: with keyholes the code carries the hello's dk and r (" + role + ") and the keyholes' app id");
+            }
+        }
+
+        // 1.60: the return link by TakeAsync: a phone-made link (the reply sealed under the request's key) is taken once, with the LAN's claim and accept's checks.
+        {
+            const string wanting = "dev.example.wanting";
+            var own = config with { AppId = wanting };
+            // What a phone makes: the reply sealed under the one-time key (the body, no length header), in the join link of the wanting app.
+            string ReturnLink(string id, byte[] key, string reply, string app = wanting) => LocalWire.JoinPrefix + app + "#lbr1:" + id + "." + B64(LocalWire.Seal(key, id, "reply", reply)[4..]);
+            string GoogleReply(string id, string sub = "subject-A") => ReplyJson(id, "google", data: play0["data"]!.GetValue<string>(), sig: play0["sig"]!.GetValue<string>(), pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", id), sub));
+            var wantPaid = new LocalPaid("monthly", DateTimeOffset.FromUnixTimeSeconds(nowSec - 60).AddDays(31), "google");
+
+            // The same-phone path: nothing came over the LAN; the link is taken once, the wait answers the same, and the request is used up.
+            var kept = new MemoryPassStore();
+            var local = NewLocal(kept, cfg: own);
+            using var req = await local.MakeRequestAsync("google", OpenBrowser, parentAppId: "dev.example.parent");
+            var (id, key, port, _) = QrOf(req.Qr);
+            var waiting = Wait(req);
+            using var other = await NewLocal(cfg: own).MakeRequestAsync("google", OpenBrowser);
+            var (oid, okey, _, _) = QrOf(other.Qr);
+            Check((await Fails(() => local.TakeAsync("not a link"))).Code == "qr_invalid" && (await Fails(() => local.TakeAsync(req.Code!))).Code == "qr_invalid" && (await Fails(() => local.TakeAsync(req.Qr))).Code == "qr_invalid",
+                "1.60 take: a text that is not a return link (a code and a QR too) is qr_invalid");
+            Check((await Fails(() => local.TakeAsync(ReturnLink(oid, okey, GoogleReply(oid))))).Code == "request_gone", "1.60 take: another request's link (no open request of that id here) is request_gone");
+            Check((await Fails(() => local.TakeAsync(ReturnLink(id, okey, GoogleReply(id))))).Code == "sealed_invalid", "1.60 take: a link sealed under another key is sealed_invalid");
+            Check((await Fails(() => local.TakeAsync(ReturnLink(id, key, "{}")))).Code == "request_invalid" && (await Fails(() => local.TakeAsync(ReturnLink(id, key, "{\"v\":2,\"id\":\"" + id + "\",\"s\":\"google\"}")))).Code == "request_invalid"
+                && (await Fails(() => local.TakeAsync(ReturnLink(id, key, "{\"v\":1,\"id\":\"" + id + "\"}")))).Code == "request_invalid", "1.60 take: a reply that is not version 1 or has no s is request_invalid");
+            Check((await Fails(() => local.TakeAsync(ReturnLink(id, key, GoogleReply(oid))))).Code == "request_gone", "1.60 take: a reply that names another request is request_gone");
+            Check(!req.IsSettled, "1.60 take: none of these refusals used the request up");
+            var link = ReturnLink(id, key, GoogleReply(id));
+            Check(DesktopLocal.IsLibraryQR(link) && await local.TakeAsync(link) == wantPaid && await waiting == wantPaid, "1.60 take: the phone's link is taken and finishes the request as the LAN would (the wait answers the same)");
+            Check(local.PaidUntil() == wantPaid && local.SignedInProvider == "google" && await Refuses(port), "1.60 take: the reply is kept and checked as over the LAN, and the listener is closed");
+            Check((await Fails(() => local.TakeAsync(link))).Code == "request_gone", "1.60 take: a second take of the same link is request_gone");
+
+            // A reply that came first over the LAN uses the request up: the link is request_gone. And the other way round.
+            using var lanFirst = await local.MakeRequestAsync("google", OpenBrowser);
+            var (lid, lkey, _, _) = QrOf(lanFirst.Qr);
+            var lanWait = Wait(lanFirst);
+            var (_, lanBack) = await Phone(lanFirst.Qr, GoogleReply(lid));
+            Check(await lanWait == wantPaid && lanBack == Taken && (await Fails(() => local.TakeAsync(ReturnLink(lid, lkey, GoogleReply(lid))))).Code == "request_gone", "1.60 take: after a reply over the LAN the link is request_gone");
+            using var linkFirst = await local.MakeRequestAsync("google", OpenBrowser);
+            var (kid, kkey, kport, _) = QrOf(linkFirst.Qr);
+            await local.TakeAsync(ReturnLink(kid, kkey, GoogleReply(kid)));
+            Check(await Refuses(kport), "1.60 take: after a link the LAN's listener is gone, so a reply over the LAN finds no one");
+
+            // The refusals of accept, as over the LAN: none is not_paid (also for the wait), another account's pt is other_account; either way the request is used up.
+            using var none = await local.MakeRequestAsync("google", OpenBrowser);
+            var (nid, nkey, _, _) = QrOf(none.Qr);
+            var noneWait = Wait(none);
+            var noneLink = ReturnLink(nid, nkey, ReplyJson(nid, "none", pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", nid), "subject-A")));
+            Check((await Fails(() => local.TakeAsync(noneLink))).Code == "not_paid" && (await Fails(() => noneWait)).Code == "not_paid" && (await Fails(() => local.TakeAsync(noneLink))).Code == "request_gone", "1.60 take: a none reply is not_paid (as awaitPaid), then the request is gone");
+            using var stranger = await local.MakeRequestAsync("google", OpenBrowser);
+            var (sid2, skey2, _, _) = QrOf(stranger.Qr);
+            var strangerWait = Wait(stranger);
+            var strangerLink = ReturnLink(sid2, skey2, GoogleReply(sid2, "subject-B"));
+            Check((await Fails(() => local.TakeAsync(strangerLink))).Code == "other_account" && (await Fails(() => strangerWait)).Code == "other_account" && (await Fails(() => local.TakeAsync(strangerLink))).Code == "request_gone", "1.60 take: another account's pt is other_account, then the request is gone");
+
+            // A closed request, a signed-out device and a request past its lifetime: request_gone.
+            using var closed = await local.MakeRequestAsync("google", OpenBrowser);
+            var (cid, ckey, _, _) = QrOf(closed.Qr);
+            closed.Dispose();
+            Check((await Fails(() => local.TakeAsync(ReturnLink(cid, ckey, GoogleReply(cid))))).Code == "request_gone", "1.60 take: a closed request is request_gone");
+            using var signedOut = await local.MakeRequestAsync("google", OpenBrowser);
+            var (xid, xkey, _, _) = QrOf(signedOut.Qr);
+            local.SignOutLocal();
+            Check((await Fails(() => local.TakeAsync(ReturnLink(xid, xkey, GoogleReply(xid))))).Code == "request_gone" && local.PaidUntil() is null, "1.60 take: after a sign-out the request is gone and nothing is written");
+            var brief = NewLocal(cfg: own);
+            brief.Lifetime = TimeSpan.FromMilliseconds(200);
+            using var late = await brief.MakeRequestAsync("google", OpenBrowser);
+            var (tid, tkey, _, _) = QrOf(late.Qr);
+            await Task.Delay(600);
+            Check((await Fails(() => brief.TakeAsync(ReturnLink(tid, tkey, GoogleReply(tid))))).Code == "request_gone", "1.60 take: past the lifetime is request_gone");
         }
 
         // Apple, from an iPhone to a device that is not Apple's (1.46): the device signed in with Apple itself, its token in the hello and its hash in the QR; pt is the iPhone's, of the same subject; the proof's own end.
