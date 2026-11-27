@@ -447,7 +447,7 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             Check((await Fails(() => local.TakeAsync(ReturnLink(id, key, GoogleReply(oid))))).Code == "request_gone", "1.60 take: a reply that names another request is request_gone");
             Check(!req.IsSettled, "1.60 take: none of these refusals used the request up");
             var link = ReturnLink(id, key, GoogleReply(id));
-            Check(DesktopLocal.IsLibraryQR(link) && await local.TakeAsync(link) == wantPaid && await waiting == wantPaid, "1.60 take: the phone's link is taken and finishes the request as the LAN would (the wait answers the same)");
+            Check(DesktopLocal.IsLibraryQR(link) && (await local.TakeAsync(link)).Paid == wantPaid && await waiting == wantPaid, "1.60 take: the phone's link is taken and finishes the request as the LAN would (the wait answers the same)");
             Check(local.PaidUntil() == wantPaid && local.SignedInProvider == "google" && await Refuses(port), "1.60 take: the reply is kept and checked as over the LAN, and the listener is closed");
             Check((await Fails(() => local.TakeAsync(link))).Code == "request_gone", "1.60 take: a second take of the same link is request_gone");
 
@@ -467,7 +467,7 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             var (nid, nkey, _, _) = QrOf(none.Qr);
             var noneWait = Wait(none);
             var noneLink = ReturnLink(nid, nkey, ReplyJson(nid, "none", pt: Jwt(androidClient, LocalProofs.Nonce("lbp2", nid), "subject-A")));
-            Check((await Fails(() => local.TakeAsync(noneLink))).Code == "not_paid" && (await Fails(() => noneWait)).Code == "not_paid" && (await Fails(() => local.TakeAsync(noneLink))).Code == "request_gone", "1.60 take: a none reply is not_paid (as awaitPaid), then the request is gone");
+            Check(await local.TakeAsync(noneLink) is { Joined: false, Paid: null, Refused: null } && (await Fails(() => noneWait)).Code == "not_paid" && (await Fails(() => local.TakeAsync(noneLink))).Code == "request_gone", "1.60, 1.63 take: a none reply answers an outcome with no purchase (awaitPaid says not_paid), then the request is gone");
             using var stranger = await local.MakeRequestAsync("google", OpenBrowser);
             var (sid2, skey2, _, _) = QrOf(stranger.Qr);
             var strangerWait = Wait(stranger);
@@ -694,6 +694,61 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             // 1.49: the hello asks for child; parent only with handOver (the person's choice), and h covers it
             var handed = await KhRun(kh, false, null, handOver: true);
             Check(handed.Hello["r"]?.GetValue<string>() == "parent" && handed.Hash == Keyholes.HelloHash(handed.Hello["t"]!.GetValue<string>(), myPub, "parent"), "1.49 local form: a hand-over request's hello asks for parent (h covers it)");
+
+            // 1.63: a taken reply answers what it came to (the add, the purchase, the proof's own refusal), over the LAN (AwaitOutcomeAsync) and by TakeAsync.
+            {
+                var app63 = "dev.example.wanting";
+                var addJson = good.ToJson();
+                // kind: apple | google | none; the phone's pt is honest for the add; via: "lan" (the phone connects) or "take" (the return link). Code: the error when no outcome was answered.
+                async Task<(LocalOutcome? Out, string? Code, string? Back, LocalRequest Req)> OutRun(LocalKeyholes? setup, string kind, JsonNode? addNode, LocalConfig? cfg, string via, Func<string, string>? pt = null)
+                {
+                    var local = NewLocal(kh: setup, cfg: (cfg ?? config) with { AppId = app63 });
+                    var req = await local.MakeRequestAsync("google", OpenBrowser);
+                    var (id, key, _, _) = QrOf(req.Qr);
+                    var token = (pt ?? Honest(addNode))(id);
+                    var reply = kind switch
+                    {
+                        "none" => ReplyJson(id, "none", pt: token, add: addNode),
+                        "google" => ReplyJson(id, "google", data: play0["data"]!.GetValue<string>(), sig: play0["sig"]!.GetValue<string>(), pt: token, add: addNode),
+                        _ => ReplyJson(id, "apple", jws: AppleJws(), pt: token, add: addNode),
+                    };
+                    var waiting = req.AwaitOutcomeAsync(new CancellationTokenSource(15000).Token);
+                    Task<LocalOutcome> taking = via == "take" ? local.TakeAsync(LocalWire.JoinPrefix + app63 + "#lbr1:" + id + "." + B64(LocalWire.Seal(key, id, "reply", reply)[4..])) : waiting;
+                    var phone = via == "lan" ? Phone(req.Qr, reply) : Task.FromResult<(string?, string?)>((null, null));
+                    LocalOutcome? o = null;
+                    string? code = null;
+                    try { o = await taking; } catch (LoginBillingException e) { code = e.Code; }
+                    if (via == "take") { try { Check((await waiting).Equals(o), "1.63 local form: the wait answers the outcome the take answered"); } catch (LoginBillingException) { } }
+                    return (o, code, (await phone).Item2, req);
+                }
+                var noRules = config with { Apple = null };
+                var noProducts = config with { Apple = config.Apple! with { Products = [] } };
+                foreach (var via in new[] { "lan", "take" })
+                {
+                    var r1 = await OutRun(kh, "apple", addJson, noRules, via);
+                    Check(r1.Out is { Joined: true, Paid: null, Refused: "not_this_app" } && r1.Out.Add == good && r1.Code is null && (via == "take" || r1.Back == Taken), "1.63 local form (" + via + "): an add taken and a proof refused with not_this_app answers Joined, Add, Refused, no purchase");
+                    var r2 = await OutRun(kh, "apple", addJson, noProducts, via);
+                    Check(r2.Out is { Joined: true, Paid: null, Refused: "product_unknown" } && r2.Out.Add == good && r2.Code is null, "1.63 local form (" + via + "): an add taken and a product the rules do not know answers Joined and Refused product_unknown");
+                    var r3 = await OutRun(kh, "apple", addJson, null, via);
+                    Check(r3.Out is { Joined: true, Refused: null, Paid.ProductId: "monthly" } && r3.Out.Add == good && r3.Req.Add == good, "1.63 local form (" + via + "): a paid reply with an add answers Joined and the purchase");
+                    var r4 = await OutRun(kh, "none", addJson, null, via);
+                    Check(r4.Out is { Joined: true, Paid: null, Refused: null } && r4.Out.Add == good && r4.Code is null, "1.63 local form (" + via + "): a none reply with an add answers Joined, no purchase, no refusal");
+                }
+                var r5 = await OutRun(null, "apple", addJson, null, "lan");
+                Check(r5.Out is { Joined: false, Add: null, Refused: null, Paid.ProductId: "monthly" }, "1.63 local form: a form without keyholes and a paid reply answers not Joined and the purchase");
+                var r5b = await OutRun(kh, "apple", null, noRules, "lan");
+                Check(r5b.Out is { Joined: false, Add: null, Paid: null, Refused: "not_this_app" } && r5b.Back is null, "1.63 local form: a refused proof with no add answers the refusal, not Joined, and the phone hears no taken");
+                // No reply taken: it throws, as AwaitPaidAsync does.
+                var bad = await OutRun(kh, "apple", addJson, noRules, "lan", Honest(addJson, "subject-B"));
+                Check(bad.Out is null && bad.Code == "other_account" && bad.Back is null, "1.63 local form: another account's pt is other_account, not an outcome");
+                var noPt63 = await OutRun(kh, "apple", addJson, noRules, "take", _ => "not.a.token");
+                Check(noPt63.Out is null && noPt63.Code == "request_invalid", "1.63 local form: a take whose pt is not a token is request_invalid, not an outcome");
+                var local63 = NewLocal(kh: kh);
+                using var gone = await local63.MakeRequestAsync("google", OpenBrowser);
+                var goneWait = gone.AwaitOutcomeAsync(new CancellationTokenSource(15000).Token);
+                local63.SignOutLocal();
+                Check((await Fails(() => goneWait)).Code == "request_gone", "1.63 local form: a request closed before any reply is request_gone, not an outcome");
+            }
 
             // 1.48 (11.2): the library binds the key to each sign-in it makes. A request after a sign-in of another account carries the new account's key, and the leave ran once, with the old key still the signer.
             {

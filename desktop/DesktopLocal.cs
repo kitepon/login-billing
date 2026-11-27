@@ -38,6 +38,12 @@ public sealed record LocalKeyholes(string AppId, DeviceKeys Keys, Func<Task>? Le
 /// <summary>What a reply proved: the product, when it ends (null: no end, a one-time purchase) and the store ("apple" or "google").</summary>
 public sealed record LocalPaid(string ProductId, DateTimeOffset? Until, string Store);
 
+/// <summary>
+/// 1.63: what a taken reply came to, whatever its proof: <paramref name="Add"/> the parent's add taken for this device's key (the same value as <see cref="LocalRequest.Add"/>; <see cref="Joined"/> is its presence), <paramref name="Paid"/> the counted purchase
+/// (null for a "none" reply or a refused proof), <paramref name="Refused"/> the store proof's own code when this device's rules refused it (else null).
+/// </summary>
+public sealed record LocalOutcome(Add? Add, LocalPaid? Paid, string? Refused) { public bool Joined => Add is not null; }
+
 /// <summary>1.48 11.10: the kept sign-in: its provider ("google" or "apple") and the account's hash (lowercase hex SHA-256 of "provider:subject", as FreeAccounts), never the subject.</summary>
 public sealed record LocalSignIn(string Provider, string Account);
 
@@ -256,9 +262,9 @@ public sealed class DesktopLocal
 
     /// <summary>
     /// 1.60: takes the phone's reply from a return link (the join link with lbr1:, opened in the product's app or pasted): qr_invalid, request_gone (no open request of that id: another id, closed, past the 10 minutes, or the app was ended meanwhile),
-    /// sealed_invalid, then the one claim shared with the connection and every check of <see cref="Accept"/>; the request then ends as if taken. Answers what <see cref="LocalRequest.AwaitPaidAsync"/> answers and fails with the same refusals.
+    /// sealed_invalid, then the one claim shared with the connection and every check of <see cref="Accept"/>; the request then ends as if taken. Answers what <see cref="LocalRequest.AwaitOutcomeAsync"/> answers and fails with the same refusals.
     /// </summary>
-    public async Task<LocalPaid> TakeAsync(string text)
+    public async Task<LocalOutcome> TakeAsync(string text)
     {
         var ret = LocalWire.ParseReturn(text);
         LocalRequest? request;
@@ -286,7 +292,7 @@ public sealed class DesktopLocal
         try
         {
             var now = Clock();
-            if (reply.Store == "none") { KeepAdd(request, reply, now, ptChecked: false); throw new LoginBillingException("not_paid"); }
+            if (reply.Store == "none") { KeepAdd(request, reply, now, ptChecked: false); request.NoneReply = true; throw new LoginBillingException("not_paid"); }
             if (reply.Store is not ("apple" or "google")) throw new LoginBillingException("request_invalid");
             var provider = request.Provider;
             // 1.46: the phone's token is of the request's own provider and its subject is this device's own, for Google and for Apple.
@@ -298,20 +304,24 @@ public sealed class DesktopLocal
             KeepAdd(request, reply, now, ptChecked: true);
             LocalPaid paid;
             long? iat = null;
-            if (reply.Store == "apple")
+            try // 1.63: an error judging the proof is the outcome's Refused, not a failed join
             {
-                var t = LocalProofs.VerifyAppleTransaction(reply.Jws ?? throw new LoginBillingException("proof_invalid"), config.Apple ?? throw new LoginBillingException("not_this_app"), now);
-                paid = new LocalPaid(t.ProductId, t.Until, "apple");
+                if (reply.Store == "apple")
+                {
+                    var t = LocalProofs.VerifyAppleTransaction(reply.Jws ?? throw new LoginBillingException("proof_invalid"), config.Apple ?? throw new LoginBillingException("not_this_app"), now);
+                    paid = new LocalPaid(t.ProductId, t.Until, "apple");
+                }
+                else
+                {
+                    var p = LocalProofs.VerifyPlayPurchase(reply.Data ?? throw new LoginBillingException("proof_invalid"), reply.Sig ?? throw new LoginBillingException("proof_invalid"), config.Play ?? throw new LoginBillingException("not_this_app"));
+                    // A Play proof states no end: it counts from the time Google signed the phone's token, so it needs a Google request.
+                    if (provider != "google") throw new LoginBillingException("request_invalid");
+                    iat = who.Iat;
+                    paid = new LocalPaid(p.ProductId, DateTimeOffset.FromUnixTimeSeconds(who.Iat).AddDays(config.GoogleDays), "google");
+                    if (paid.Until <= now) throw new LoginBillingException("ended"); // 1.38: refused here, not only by PaidUntil
+                }
             }
-            else
-            {
-                var p = LocalProofs.VerifyPlayPurchase(reply.Data ?? throw new LoginBillingException("proof_invalid"), reply.Sig ?? throw new LoginBillingException("proof_invalid"), config.Play ?? throw new LoginBillingException("not_this_app"));
-                // A Play proof states no end: it counts from the time Google signed the phone's token, so it needs a Google request.
-                if (provider != "google") throw new LoginBillingException("request_invalid");
-                iat = who.Iat;
-                paid = new LocalPaid(p.ProductId, DateTimeOffset.FromUnixTimeSeconds(who.Iat).AddDays(config.GoogleDays), "google");
-                if (paid.Until <= now) throw new LoginBillingException("ended"); // 1.38: refused here, not only by PaidUntil
-            }
+            catch (LoginBillingException e) { request.RefusedCode = e.Code; throw; }
             // F2 (1.38 L3): the check and the claim are one step; a request that ended meanwhile (its 10 minutes, a sign-out ...) writes nothing, and the expiry that comes after the claim finds it taken.
             if (!request.TryClaim()) throw new LoginBillingException("request_gone");
             claimed = true;

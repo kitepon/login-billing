@@ -1,4 +1,4 @@
-# State diagram (library 0.25.3, contract 1.62)
+# State diagram (library 0.26.0, contract 1.63)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -15,9 +15,9 @@ Part names: JVM = JVM core (`android/core`, also used by android and .NET Androi
 | MAKING | `makeRequest`: addresses found and bound, and the provider's sign-in open (token nonce `lbl2|id`): Google's, or Apple's (natively on Apple's devices, else the browser, Apple's web sign-in, the library's return page and 127.0.0.1; 1.46). Not registered yet. |
 | LISTENING | Registered; the QR (`lbq4:`) is shown; at most 8 connections; the 10-minute clock runs. |
 | CHECKING | One reply of this request claimed; accept runs. |
-| TAKEN | Accepted: the record written, `taken` sent, the listener closed. `awaitPaid` answers the period. |
-| NOT_PAID | A `none` reply: `taken` sent, the listener closed, not paid. |
-| REFUSED(code) | accept refused the reply: no `taken`, the listener closed (the phone reports `device_refused`). 1.57: when the reply's add had been taken before the proof was refused, `taken` is sent first and the phone reports sent; `awaitPaid` still ends with the proof's own code. |
+| TAKEN | Accepted: the record written, `taken` sent, the listener closed. `awaitPaid` answers the period; `awaitOutcome` (1.63) answers `{ joined, add, paid, refused: null }`. |
+| NOT_PAID | A `none` reply: `taken` sent, the listener closed, not paid. `awaitOutcome` (1.63) answers `{ joined: add taken, add, paid: null, refused: null }`. |
+| REFUSED(code) | accept refused the reply: no `taken`, the listener closed (the phone reports `device_refused`). 1.57: when the reply's add had been taken before the proof was refused, `taken` is sent first and the phone reports sent; `awaitPaid` still ends with the proof's own code, and `awaitOutcome` and `take` (1.63) answer `{ joined: true, add, paid: null, refused: code }`. A refused proof with no add answers `{ joined: false, add: null, paid: null, refused: code }` there too (no `taken` is sent). Only a refusal before the add was taken is an error. |
 | EXPIRED | 10 minutes passed with no claim: `request_expired`. |
 | CLOSED | The product closed it (`close()`, `Dispose`). |
 | ENDED | A sign-out, or a sign-in that is not the kept account again, ended it: `request_gone`. |
@@ -35,9 +35,9 @@ Part names: JVM = JVM core (`android/core`, also used by android and .NET Androi
 | LISTENING | 10 minutes | `request_expired` | EXPIRED |
 | LISTENING | `close()` / `Dispose` | JVM and Swift `request_gone`; C# ObjectDisposedException | CLOSED |
 | LISTENING, CHECKING | `signOutLocal`, or `signInLocal` of another account or with nothing kept (serialized; JVM and Swift raise an epoch, C# settles the request) | nothing written | ENDED |
-| CHECKING | reply `s: "none"` | `taken`; JVM and C# `awaitPaid` throws `not_paid`, Swift answers nil | NOT_PAID |
+| CHECKING | reply `s: "none"` | `taken`; JVM and C# `awaitPaid` throws `not_paid`, Swift answers nil; `awaitOutcome` answers (1.63) | NOT_PAID |
 | CHECKING | a check fails before the add is taken (token, `pt`, `other_account`, …) | no `taken` | REFUSED |
-| CHECKING | the add was taken (pt verified with this device's subject, the add valid) and the proof is then refused (`not_this_app`, `product_unknown`, `sandbox_refused`, `ended`, …) (1.57) | the add left on the request, `taken` sent, the listener closed; `awaitPaid` throws the proof's code | REFUSED |
+| CHECKING | the add was taken (pt verified with this device's subject, the add valid) and the proof is then refused (`not_this_app`, `product_unknown`, `sandbox_refused`, `ended`, …) (1.57) | the add left on the request, `taken` sent, the listener closed; `awaitPaid` throws the proof's code, `awaitOutcome` answers `refused` (1.63) | REFUSED |
 | CHECKING | the 10 minutes end, a close or a sign-out, before the write step (1.44 F2) | nothing written | EXPIRED / CLOSED / ENDED |
 | CHECKING | every check passes and the request is still open, checked in the same step as the write | sign-in and paid record written, then `taken` | TAKEN |
 

@@ -59,6 +59,15 @@ public struct LocalSignIn: Sendable, Equatable {
     public let account: String
 }
 
+/// 1.63: what a taken reply came to for this device: `add` (the parent's add for this device's key, as `LocalRequest.add`), `paid` (the counted purchase; nil for a none reply or a refused proof)
+/// and `refused` (the store proof's own code when this device's rules refused it, else nil). `joined` is `add != nil`.
+public struct LocalOutcome: Sendable, Equatable {
+    public let add: Add?
+    public let paid: LocalPaid?
+    public let refused: String?
+    public var joined: Bool { add != nil }
+}
+
 /// What an accepted reply says: the product, until when (nil for a one-time purchase) and which store.
 public struct LocalPaid: Sendable, Equatable {
     public let productId: String
@@ -166,6 +175,7 @@ public final class LocalRequest: @unchecked Sendable {
     private let form: LocalForm
     private let lock = NSLock()
     private var kept: Add?
+    private var refusedCode: String?
 
     /// 1.47: the parent phone's add statement for this device's key, set once awaitPaid has taken a reply (also a none reply); nil when the reply had none or it did not check. The product's KeyholeClient sends it.
     public var add: Add? { lock.withLock { kept } }
@@ -180,25 +190,45 @@ public final class LocalRequest: @unchecked Sendable {
     public func keepSignIn() async throws { try await form.keepRequestSignIn(id: id) }
 
     func keep(add: Add?) { lock.withLock { kept = add } }
+    func keep(refused: String) { lock.withLock { refusedCode = refused } }
 
-    public func awaitPaid() async throws -> LocalPaid? {
+    /// 1.63: the outcome of a reply that was taken: nil paid with the stored refusal when `error` is the proof's refusal; nil when it is anything else (no outcome: the error is thrown).
+    func outcome(paid: LocalPaid?, error: Error? = nil) -> LocalOutcome? {
+        lock.withLock {
+            guard let error else { return LocalOutcome(add: kept, paid: paid, refused: nil) }
+            guard let code = refusedCode, (error as? LoginBillingError)?.code == code else { return nil }
+            return LocalOutcome(add: kept, paid: nil, refused: code)
+        }
+    }
+
+    /// 1.63: what the reply came to once it was taken (over the LAN, or by `take`): joined or not, the add, the purchase and the proof's refusal. Throws only when no reply was taken
+    /// (request_gone, request_expired, request_invalid, proof_invalid, other_account and every refusal before the reply), as awaitPaid does.
+    public func awaitOutcome() async throws -> LocalOutcome {
         switch try await server.firstDelivery() {
         case .returned(let result): return try result.get() // 1.60: a reply that came in a return link was checked by take; this answers the same
         case .connection(let reply, let channel): return try await acceptConnection(reply, channel)
         }
     }
 
-    private func acceptConnection(_ reply: LocalReply, _ channel: LocalChannel) async throws -> LocalPaid? {
+    /// The accepted reply's purchase; nil for a none reply. Throws the proof's own code when this device refused it (awaitOutcome answers that as `refused`).
+    public func awaitPaid() async throws -> LocalPaid? {
+        let o = try await awaitOutcome()
+        if let code = o.refused { throw LoginBillingError(code: code) }
+        return o.paid
+    }
+
+    private func acceptConnection(_ reply: LocalReply, _ channel: LocalChannel) async throws -> LocalOutcome {
         defer { channel.cancel() }
         let paid: LocalPaid?
-        do { paid = try await form.acceptChecked(reply) { add in self.keep(add: add) } }
+        do { paid = try await form.acceptChecked(reply, onAdd: { add in self.keep(add: add) }, onRefused: { code in self.keep(refused: code) }) }
         catch {
-            // 1.57: the add was taken and the proof refused: the reply was used and this device is admitted, so the phone is told too; the proof's own code is still thrown.
+            // 1.57: the add was taken and the proof refused: the reply was used and this device is admitted, so the phone is told too.
             if add != nil { try? await channel.send(LocalSeal.seal(JSONEncoder().encode(LocalTaken()), key: key, id: id, direction: "taken")) }
+            if let refused = outcome(paid: nil, error: error) { return refused } // 1.63: a refused proof is an outcome; any other error is thrown
             throw error
         }
         try await channel.send(LocalSeal.seal(JSONEncoder().encode(LocalTaken()), key: key, id: id, direction: "taken"))
-        return paid
+        return outcome(paid: paid)!
     }
 
     public func close() { server.finish(LoginBillingError(code: "request_gone")) }
@@ -336,22 +366,25 @@ public actor LocalForm {
 
     /// 1.60: the wanting device takes the phone's reply from a return link (`text`: the join link with lbr1:, opened in this app or pasted): qr_invalid, request_gone (no open request of that id, closed, past its lifetime, or the app
     /// was ended meanwhile: the request lives in memory), sealed_invalid, then the same single claim as a reply over the LAN (request_invalid, request_gone) and every check of accept. The request then ends as if taken.
-    /// Answers what `LocalRequest.awaitPaid` answers (it answers the same when it waits) and throws the same refusals.
-    public func take(_ text: String) async throws -> LocalPaid? {
+    /// Answers what `LocalRequest.awaitOutcome` answers (it answers the same when it waits); 1.63: a refused store proof is the outcome's `refused`, not a throw. Every other refusal is thrown as before.
+    public func take(_ text: String) async throws -> LocalOutcome {
         let ret = try LocalReturn.parse(text)
         guard let open = book.get(ret.id) else { throw LoginBillingError(code: "request_gone") }
         let reply = try open.server.claimReturn(ret.sealed)
-        let result: Result<LocalPaid?, Error>
-        do { result = .success(try await acceptChecked(reply) { add in open.request.keep(add: add) }) } catch { result = .failure(error) }
+        let result: Result<LocalOutcome, Error>
+        do {
+            let paid = try await acceptChecked(reply, onAdd: { add in open.request.keep(add: add) }, onRefused: { code in open.request.keep(refused: code) })
+            result = .success(open.request.outcome(paid: paid)!)
+        } catch { result = open.request.outcome(paid: nil, error: error).map { .success($0) } ?? .failure(error) }
         open.server.answerReturn(result)
         return try result.get()
     }
 
     /// Checks a reply against its open request, once. nil: the phone holds no purchase.
-    public func accept(_ reply: LocalReply) async throws -> LocalPaid? { try await acceptChecked(reply) { _ in } }
+    public func accept(_ reply: LocalReply) async throws -> LocalPaid? { try await acceptChecked(reply, onAdd: { _ in }) }
 
     /// accept, and the reply's add when it counts, handed to `onAdd` (1.48 K1: behind a pt made with the add's nonce; nil otherwise, never an error). 1.56: the add comes as soon as the pt has verified, before the proof is judged, so a refused proof still leaves it; a reply whose pt fails exposes none.
-    func acceptChecked(_ reply: LocalReply, onAdd: @Sendable (Add?) -> Void) async throws -> LocalPaid? {
+    func acceptChecked(_ reply: LocalReply, onAdd: @Sendable (Add?) -> Void, onRefused: @Sendable (String) -> Void = { _ in }) async throws -> LocalPaid? {
         guard let open = book.take(reply.id) else { throw LoginBillingError(code: "request_gone") }
         // 1.48: a Play proof answers only a Google request
         if reply.s == "google", open.provider != "google" { throw LoginBillingError(code: "request_invalid") }
@@ -362,7 +395,8 @@ public actor LocalForm {
         guard token.sub == open.subject else { throw LoginBillingError(code: "other_account") }
         onAdd(checkedAdd(reply.add, open))
         let kept = Kept(s: reply.s, jws: reply.jws, data: reply.data, sig: reply.sig, since: token.iat.timeIntervalSince1970)
-        let paid = try evaluate(kept, now: seams.now())
+        let paid: LocalPaid
+        do { paid = try evaluate(kept, now: seams.now()) } catch { if let e = error as? LoginBillingError { onRefused(e.code) }; throw error } // 1.63: the store proof's refusal
         // 1.38, L3: a sign-out or an account change while this reply was checked discards it; nothing awaits from here to the writes.
         // The kept sign-in may be another account's: this request's token replaces it (1.37), the other open requests end.
         guard epoch == started else { throw LoginBillingError(code: "request_gone") }

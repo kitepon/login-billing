@@ -131,7 +131,7 @@ final class LocalChannel: @unchecked Sendable {
 /// What ended a request with a reply: one read from a connection (not yet checked), or (1.60) the answer of a return link that take already checked.
 enum LocalDelivery: Sendable {
     case connection(LocalReply, LocalChannel)
-    case returned(Result<LocalPaid?, Error>)
+    case returned(Result<LocalOutcome, Error>)
 }
 
 /// The wanting device's listener for one request: one listener on one port for every interface (0.22.1: macOS refuses a second address-bound NWListener on the same port, so
@@ -298,7 +298,7 @@ final class LocalServer: @unchecked Sendable {
     }
 
     /// 1.60: what take made of the claimed return, for the awaitPaid that waits or comes later: it answers the same.
-    func answerReturn(_ result: Result<LocalPaid?, Error>) {
+    func answerReturn(_ result: Result<LocalOutcome, Error>) {
         let waiting: CheckedContinuation<LocalDelivery, Error>? = lock.withLock {
             outcome = .success(.returned(result))
             defer { waiter = nil }

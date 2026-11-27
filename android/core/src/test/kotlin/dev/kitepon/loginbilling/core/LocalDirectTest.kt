@@ -86,8 +86,8 @@ class LocalDirectTest {
         appleWeb = AppleWeb("dev.example.app", "https://login-billing.example/apple-return"),
     )
 
-    private fun form(clock: Clock = TestClock(now0), addresses: AddressSource = loopback, store: PassStore = MemoryPassStore(), subject: String = "subject-A", days: Long = 31, openMs: Int = 5_000, free: List<String> = emptyList(), appleSubject: String = "apple-subject", keyholes: LocalKeyholes? = null) =
-        LocalForm(config(days, free), GoogleTokenSource { nonce -> google(subject, nonce, clock.instant()) }, AppleTokenSource { nonce -> apple(appleSubject, nonce, clock.instant()) }, store, jwks, addresses, clock, pollMs = 20, openMs = openMs, keyholes = keyholes)
+    private fun form(clock: Clock = TestClock(now0), addresses: AddressSource = loopback, store: PassStore = MemoryPassStore(), subject: String = "subject-A", days: Long = 31, openMs: Int = 5_000, free: List<String> = emptyList(), appleSubject: String = "apple-subject", keyholes: LocalKeyholes? = null, cfg: LocalConfig? = null) =
+        LocalForm(cfg ?: config(days, free), GoogleTokenSource { nonce -> google(subject, nonce, clock.instant()) }, AppleTokenSource { nonce -> apple(appleSubject, nonce, clock.instant()) }, store, jwks, addresses, clock, pollMs = 20, openMs = openMs, keyholes = keyholes)
 
     private fun phone(clock: Clock = TestClock(now0), keyholes: LocalKeyholes? = null) = LocalPhone(listOf(aud, "dev.example.app"), jwks, clock, LocalConnector(connectTimeoutMs = 2_000, readTimeoutMs = 5_000), keyholes)
 
@@ -839,6 +839,74 @@ class LocalDirectTest {
         assertEquals("not_this_app", (paid.await().exceptionOrNull() as LoginBillingException).code)
         val add = req.add!!
         assertTrue(Keyholes.verifyAdd(appId, add)); assertEquals(childKey.pub(), add.key); assertEquals(parentKey.pub(), add.signer)
+    }
+
+    // 1.63: a taken reply's outcome is the library's answer: a product reads joined, never an error code.
+    private fun playRules(products: List<String>?) = config().let { c -> LocalConfig(c.audiences, c.apple, products?.let { PlayRules(c.play!!.packageName, it, c.play!!.publicKey) }, c.googleDays, c.freeAccounts, c.appleWeb) }
+
+    private suspend fun kotlinx.coroutines.CoroutineScope.outcomeOver(f: LocalForm, answer: LocalAnswered, phoneKeys: LocalKeyholes?, reply: (String) -> PhoneReply): Pair<LocalRequest, LocalOutcome> {
+        val req = f.makeRequest("google")
+        val outcome = async { req.awaitOutcome() }
+        assertEquals(answer, phone(keyholes = phoneKeys).answer(readQr(req), own("subject-A"), { true }) { n, _ -> reply(n) })
+        return req to outcome.await()
+    }
+
+    @Test fun aRefusedProofAfterTheAddIsJoinedWithRefusedNotAThrow() = blocking {
+        val childKey = jca(); val parentKey = jca()
+        // not_this_app: another app's purchase; product_unknown: this app's purchase of a product the rules do not list; not_this_app too with no store rules at all
+        for ((cfg, data, code) in listOf(Triple(null, playOther, "not_this_app"), Triple(playRules(listOf("not-monthly")), playOk, "product_unknown"), Triple(playRules(null), playOk, "not_this_app"))) {
+            val (req, o) = outcomeOver(form(keyholes = kh("child", childKey), cfg = cfg), LocalAnswered.Taken, kh("parent", parentKey)) { n -> playReply(n, data = data) }
+            assertTrue(code, o.joined); assertEquals(code, o.refused); assertNull(o.paid)
+            assertTrue(Keyholes.verifyAdd(appId, o.add!!)); assertEquals(childKey.pub(), o.add!!.key); assertEquals(parentKey.pub(), o.add!!.signer)
+            assertEquals(code, (runCatching { req.awaitPaid() }.exceptionOrNull() as LoginBillingException).code) // awaitPaid is unchanged
+        }
+    }
+
+    @Test fun aRefusedProofWithNoAddIsAnAnswerToo() = blocking {
+        val req = form().makeRequest("google")
+        val outcome = async { req.awaitOutcome() }
+        assertEquals("device_refused", failure { phone().answer(readQr(req), own("subject-A"), { true }) { n, _ -> playReply(n, data = playOther) } }.code) // no add: the phone is told nothing
+        val o = outcome.await()
+        assertFalse(o.joined); assertNull(o.add); assertNull(o.paid); assertEquals("not_this_app", o.refused)
+        assertEquals("not_this_app", (runCatching { req.awaitPaid() }.exceptionOrNull() as LoginBillingException).code)
+    }
+
+    @Test fun aPaidReplyWithAnAddIsJoinedAndPaidAndOneWithoutKeyholesIsNotJoined() = blocking {
+        val childKey = jca(); val parentKey = jca()
+        val (_, o) = outcomeOver(form(keyholes = kh("child", childKey)), LocalAnswered.Taken, kh("parent", parentKey)) { n -> playReply(n) }
+        assertTrue(o.joined); assertEquals("monthly", o.paid!!.productId); assertNull(o.refused); assertEquals(parentKey.pub(), o.add!!.signer)
+        for (p in listOf(null, kh("parent", null))) {
+            val (_, plain) = outcomeOver(form(keyholes = kh("child", childKey)), LocalAnswered.Taken, p) { n -> playReply(n) }
+            assertFalse(plain.joined); assertNull(plain.add); assertEquals("monthly", plain.paid!!.productId); assertNull(plain.refused)
+        }
+        val (_, noKeyholes) = outcomeOver(form(), LocalAnswered.Taken, null) { n -> playReply(n) }
+        assertFalse(noKeyholes.joined); assertEquals("monthly", noKeyholes.paid!!.productId)
+    }
+
+    @Test fun aNoneReplyWithAnAddIsJoinedWithNoPurchaseAndNoRefusal() = blocking {
+        val childKey = jca(); val parentKey = jca()
+        val (req, o) = outcomeOver(form(keyholes = kh("child", childKey)), LocalAnswered.NoPurchase, kh("parent", parentKey)) { n -> PhoneReply("none", pt = google("subject-A", n)) }
+        assertTrue(o.joined); assertNull(o.paid); assertNull(o.refused); assertEquals(parentKey.pub(), o.add!!.signer)
+        assertEquals("not_paid", (runCatching { req.awaitPaid() }.exceptionOrNull() as LoginBillingException).code) // unchanged
+        val (_, bare) = outcomeOver(form(), LocalAnswered.NoPurchase, null) { n -> PhoneReply("none", pt = google("subject-A", n)) }
+        assertFalse(bare.joined); assertNull(bare.paid); assertNull(bare.refused)
+    }
+
+    @Test fun noReplyTakenStillThrowsItsErrorFromAwaitOutcome() = blocking {
+        val closed = form(keyholes = kh("child", jca())).makeRequest("google")
+        val waiting = async { runCatching { closed.awaitOutcome() } }
+        closed.close()
+        assertEquals("request_gone", (waiting.await().exceptionOrNull() as LoginBillingException).code)
+        // a pt that is not for this request: nothing was taken, the error stays (and no outcome)
+        val req = form(keyholes = kh("child", jca())).makeRequest("google")
+        val bad = async { runCatching { req.awaitOutcome() } }
+        assertEquals("device_refused", failure { phone(keyholes = kh("parent", jca())).answer(readQr(req), own("subject-A"), { true }) { _, _ -> playReply("not-this-nonce") } }.code)
+        assertEquals("other_request", (bad.await().exceptionOrNull() as LoginBillingException).code)
+        // another account's pt: other_account, nothing taken
+        val other = form(keyholes = kh("child", jca())).makeRequest("google")
+        val otherWait = async { runCatching { other.awaitOutcome() } }
+        assertEquals("device_refused", failure { phone(keyholes = kh("parent", jca())).answer(readQr(other), own("subject-A"), { true }) { n, _ -> playReply(n, sub = "subject-B") } }.code)
+        assertEquals("other_account", (otherWait.await().exceptionOrNull() as LoginBillingException).code)
     }
 
     // A failure before the add was taken (here a pt that is not for this request) sends nothing: the phone ends device_refused.

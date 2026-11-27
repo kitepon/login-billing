@@ -22,6 +22,12 @@ public sealed record LocalKeyholes(string AppId);
 /// <summary>Paid until <paramref name="Until"/> (null for a one-time purchase), in <paramref name="Store"/> ("apple" or "google"; "free" with an empty product id for a listed account, 1.43).</summary>
 public sealed record LocalPaid(string ProductId, DateTimeOffset? Until, string Store);
 
+/// <summary>
+/// 1.63: how a taken reply ended, from <see cref="LocalRequest.AwaitOutcomeAsync"/> and <see cref="LocalForm.TakeAsync"/>. <see cref="Joined"/> is true exactly when the parent's add for this device's key was taken (<see cref="Add"/>): read it, never an error code, to know the device joined.
+/// <see cref="Paid"/> is the counted purchase (null for a none reply or a refused proof). <see cref="Refused"/> is the store proof's own code when this device's rules refused it (not_this_app, product_unknown, sandbox_refused ...), else null: a refused proof is an answer here, never a throw.
+/// </summary>
+public sealed record LocalOutcome(bool Joined, KeyholeAdd? Add, LocalPaid? Paid, string? Refused);
+
 /// <summary>1.48 11.10: the kept sign-in: its provider ("google" or "apple") and the account's hash (lowercase hex SHA-256 of "provider:subject", as FreeAccounts), never the subject.</summary>
 public sealed record LocalSignIn(string Provider, string Account);
 /// <summary>A paid purchase this phone holds; the token and signature stay in the library.</summary>
@@ -76,6 +82,17 @@ public sealed class LocalRequest : IDisposable
     /// <summary>1.52 (11.12): keeps this request's own checked sign-in with no second sheet, then ends the request. Call it when the person chooses "start here", then start. request_gone once the request is no longer open.</summary>
     public async Task KeepSignInAsync() => await Calls.Call(cb => form.KeepSignIn(handle, cb));
 
+    /// <summary>
+    /// 1.63: waits for a reply and answers its <see cref="LocalOutcome"/>; also sets <see cref="Add"/>. A refused store proof is <see cref="LocalOutcome.Refused"/>, not an exception: it throws only when no reply was taken
+    /// (request_gone, request_expired, the checks before the add is taken, other_account, device_refused ...), as <see cref="AwaitPaidAsync"/> does. <see cref="AwaitPaidAsync"/> is unchanged: it still ends with the proof's own code.
+    /// </summary>
+    public async Task<LocalOutcome> AwaitOutcomeAsync()
+    {
+        var o = JsonSerializer.Deserialize((await Calls.Call(cb => form.AwaitOutcome(handle, cb)))!, Wire.Default.LocalOutcome)!;
+        Add = o.Add;
+        return o;
+    }
+
     public async Task<LocalPaid> AwaitPaidAsync()
     {
         try { return JsonSerializer.Deserialize((await Calls.Call(cb => form.AwaitPaid(handle, cb)))!, Wire.Default.LocalPaid)!; }
@@ -116,10 +133,10 @@ public sealed class LocalForm(Context context, string serverClientId, LocalConfi
 
     /// <summary>
     /// 1.60: takes the phone's reply from a return link (the join link whose fragment is lbr1:, opened in this app or pasted): qr_invalid, request_gone (no open request of that id, or it ended), sealed_invalid, then
-    /// every check of the reply over the LAN; the request ends as if taken. Answers what <see cref="LocalRequest.AwaitPaidAsync"/> answers and throws the same refusals.
+    /// every check of the reply over the LAN; the request ends as if taken. Answers what <see cref="LocalRequest.AwaitOutcomeAsync"/> answers (1.63: a refused store proof is <see cref="LocalOutcome.Refused"/>, not an exception) and throws the checks before the reply was taken.
     /// </summary>
-    public async Task<LocalPaid> TakeAsync(string text) =>
-        JsonSerializer.Deserialize((await Calls.Call(cb => lf.Take(text, cb)))!, Wire.Default.LocalPaid)!;
+    public async Task<LocalOutcome> TakeAsync(string text) =>
+        JsonSerializer.Deserialize((await Calls.Call(cb => lf.Take(text, cb)))!, Wire.Default.LocalOutcome)!;
 
     /// <summary>The kept reply checked again against now (call at every app opening); null when none or ended: make a new request.</summary>
     public LocalPaid? PaidUntil() => lf.PaidUntilJson() is { } json ? JsonSerializer.Deserialize(json, Wire.Default.LocalPaid) : null;

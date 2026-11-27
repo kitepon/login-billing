@@ -66,9 +66,19 @@ class JoinCodeTest {
         play = PlayRules(playCfg["packageName"]!!.jsonPrimitive.content, playCfg["products"]!!.jsonArray.map { it.jsonPrimitive.content }, playCfg["publicKey"]!!.jsonPrimitive.content),
         appId = appId,
     )
-    private fun form(addresses: AddressSource = loopback, subject: String = "subject-A", appId: String? = "dev.example.wanting", store: PassStore = MemoryPassStore()) =
-        LocalForm(config(appId), GoogleTokenSource { n -> google(subject, n) }, null, store, jwks, addresses, TestClock(now0), pollMs = 20, connector = quick)
-    private fun phone(connector: LocalConnector = quick) = LocalPhone(listOf(aud, "dev.example.app"), jwks, TestClock(now0), connector)
+    private fun form(addresses: AddressSource = loopback, subject: String = "subject-A", appId: String? = "dev.example.wanting", store: PassStore = MemoryPassStore(), keyholes: LocalKeyholes? = null) =
+        LocalForm(config(appId), GoogleTokenSource { n -> google(subject, n) }, null, store, jwks, addresses, TestClock(now0), pollMs = 20, connector = quick, keyholes = keyholes)
+    private fun phone(connector: LocalConnector = quick, keyholes: LocalKeyholes? = null) = LocalPhone(listOf(aud, "dev.example.app"), jwks, TestClock(now0), connector, keyholes)
+    private class FixedKeys(private val key: DeviceKey) : DeviceKeys {
+        override fun current() = key
+        override fun keptFor(provider: String, subject: String) = key
+        override fun keyFor(provider: String, subject: String) = key
+        override suspend fun switchTo(provider: String, subject: String, leave: suspend (DeviceKey) -> Unit) = key
+        override fun deleteKey() {}
+    }
+    private fun jca() = Keyholes.newSoftwareKey().let { (priv, pub) -> JcaDeviceKey(priv, pub) }
+    private fun kh(key: DeviceKey) = LocalKeyholes("dev.example.app.keys", FixedKeys(key))
+    private val playOther = local["play"]!!.jsonObject["cases"]!!.jsonArray.first { it.jsonObject["name"]!!.jsonPrimitive.content == "another app" }.jsonObject
     private fun own(sub: String?): () -> Pair<String, String>? = { sub?.let { "google" to it } }
     private fun paid(nonce: String, sub: String = "subject-A") =
         PhoneReply("google", data = playOk["data"]!!.jsonPrimitive.content, sig = playOk["sig"]!!.jsonPrimitive.content, pt = google(sub, nonce))
@@ -150,7 +160,7 @@ class JoinCodeTest {
         val own = LocalConnector(connectTimeoutMs = 300, readTimeoutMs = 5_000, quickMs = 400, networks = PhoneNetworks { listOf(InetAddress.getByName("127.0.0.1") to 8) })
         val answered = phone(own).answerCode(withPort(c, deadPort()), own("subject-A"), { true }) { nonce, _ -> paid(nonce) } as LocalAnswered.ReturnLink
         assertTrue(answered.link.startsWith("https://login-billing.kitepon.dev/join/dev.example.hosted#lbr1:"))
-        assertEquals("monthly", f.take(answered.link).productId)
+        assertEquals("monthly", f.take(answered.link).paid!!.productId)
         // absent: as 0.25.2 (the product's own app); with no app id at all, still no w
         assertEquals("dev.example.wanting", codeOf(form().makeRequest("google", parentAppId = "dev.example.parent")).wantingAppId)
         assertNull(codeOf(form(appId = null).makeRequest("google", parentAppId = "dev.example.parent")).wantingAppId)
@@ -192,7 +202,7 @@ class JoinCodeTest {
         val link = (answered as LocalAnswered.ReturnLink).link
         assertEquals("not_answering", answered.cause) // 1.61: the address is in the phone's own network and nothing answered
         assertTrue(link.startsWith("https://login-billing.kitepon.dev/join/dev.example.wanting#lbr1:") && isReturnQR(link) && isLibraryQR(link))
-        assertEquals("monthly", f.take(link).productId)
+        assertEquals("monthly", f.take(link).paid!!.productId)
         assertEquals("monthly", paid.await().productId) // awaitPaid answers the same
         assertEquals("monthly", f.paidUntil()!!.productId)
         assertEquals("request_gone", failure { f.take(link) }.code) // a second take
@@ -205,7 +215,7 @@ class JoinCodeTest {
         val started = System.nanoTime()
         val answered = silent.use { phone().answerCode(withPort(codeOf(req), it.localPort), own("subject-A"), { true }) { nonce, _ -> paid(nonce) } }
         assertTrue("waited about quickMs, not the 60 s read timeout", (System.nanoTime() - started) / 1_000_000 < 5_000)
-        assertEquals("monthly", f.take((answered as LocalAnswered.ReturnLink).link).productId)
+        assertEquals("monthly", f.take((answered as LocalAnswered.ReturnLink).link).paid!!.productId)
         assertEquals("not_answering", answered.cause)
     }
 
@@ -237,7 +247,7 @@ class JoinCodeTest {
         }
         assertTrue("no wait for a hello", (System.nanoTime() - started) / 1_000_000 < 3_000)
         assertNull((answered as LocalAnswered.ReturnLink).cause)
-        assertEquals("monthly", f.take(answered.link).productId)
+        assertEquals("monthly", f.take(answered.link).paid!!.productId)
         // no way back: nothing to give
         val noW = form(appId = null).makeRequest("google", parentAppId = "dev.example.parent")
         assertEquals("qr_invalid", failure { phone(own).answerCode(withPort(codeOf(noW), deadPort(), ), own("subject-A"), { true }) { nonce, _ -> paid(nonce) } }.code)
@@ -291,8 +301,29 @@ class JoinCodeTest {
         val req = f.makeRequest("google")
         val c = codeOf(req)
         val link = (phone().answerCode(withPort(c, deadPort()), own("subject-A"), { true }) { nonce, _ -> PhoneReply("none", pt = google("subject-A", nonce)) } as LocalAnswered.ReturnLink).link
-        assertEquals("not_paid", failure { f.take(link) }.code) // the same refusal awaitPaid gives
-        assertEquals("not_paid", failure { req.awaitPaid().let {} }.code)
+        val o = f.take(link) // 1.63: a none reply is an outcome of take, not a throw
+        assertTrue(!o.joined && o.paid == null && o.refused == null)
+        assertEquals("not_paid", failure { req.awaitPaid().let {} }.code) // awaitPaid is unchanged
+    }
+
+    // 1.63: take answers the same outcome as awaitOutcome: a refused proof after the add is joined with refused, never a throw
+    @Test fun takeAnswersTheSameOutcomeAsAwaitOutcome() = blocking {
+        val childKey = jca(); val parentKey = jca()
+        for (case in listOf("refused", "paid", "none")) {
+            val f = form(keyholes = kh(childKey)); val req = f.makeRequest("google")
+            val reply: (String) -> PhoneReply = when (case) {
+                "refused" -> { n -> paid(n).let { PhoneReply("google", data = playOther["data"]!!.jsonPrimitive.content, sig = playOther["sig"]!!.jsonPrimitive.content, pt = it.pt) } }
+                "paid" -> { n -> paid(n) }
+                else -> { n -> PhoneReply("none", pt = google("subject-A", n)) }
+            }
+            val link = (phone(keyholes = kh(parentKey)).answerCode(withPort(codeOf(req), deadPort()), own("subject-A"), { true }) { n, _ -> reply(n) } as LocalAnswered.ReturnLink).link
+            val o = f.take(link)
+            assertTrue(case, o.joined); assertEquals(case, parentKey.pub(), o.add!!.signer)
+            assertEquals(case, if (case == "refused") "not_this_app" else null, o.refused)
+            assertEquals(case, if (case == "paid") "monthly" else null, o.paid?.productId)
+            val again = req.awaitOutcome() // the same answer, also after take
+            assertEquals(case, o.refused, again.refused); assertEquals(case, o.paid?.productId, again.paid?.productId); assertEquals(case, o.joined, again.joined)
+        }
     }
 
     // ---- take's refusals
@@ -348,7 +379,7 @@ class JoinCodeTest {
         val answered = phoneForm.answer(req.code!!, { true }) { nonce, _ -> paid(nonce) }
         val link = (answered as LocalAnswered.ReturnLink).link // 192.168.1.20 does not answer here
         assertEquals("qr_invalid", failure { phoneForm.answer(link, { true }) { _, _ -> error("not asked") } }.code) // a return link is take's, never answer's
-        assertEquals("monthly", f.take(link).productId)
+        assertEquals("monthly", f.take(link).paid!!.productId)
         assertEquals("monthly", paid.await().productId)
     }
 }
