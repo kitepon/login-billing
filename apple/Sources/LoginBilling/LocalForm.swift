@@ -67,7 +67,8 @@ public struct LocalPaid: Sendable, Equatable {
 }
 
 /// What answer did on the phone.
-public enum LocalAnswer: Sendable, Equatable { case sent, noPurchase, declined }
+/// 1.60: `returnLink` answers a join code the LAN did not end in taken: the product shows the link as a button that opens the wanting app and a copy button, and the wanting device gives it to `take`.
+public enum LocalAnswer: Sendable, Equatable { case sent, noPurchase, declined, returnLink(String) }
 
 /// Everything outside the process, so tests can stand in for the sheets, the store, the clock and the address list.
 struct LocalSeams: Sendable {
@@ -85,6 +86,8 @@ struct LocalSeams: Sendable {
     /// How long the phone waits for the hello, and for the wanting device's "taken" after its reply.
     var helloWait: TimeInterval = 10
     var takenWait: TimeInterval = 20
+    /// 1.60: how long the phone waits for the hello, and then for "taken", when it answers a join code (the LAN is only tried first there).
+    var codeWait: TimeInterval = 5
     /// 1.58: opens Apple's address for the web sign-in (a Mac's system browser; any other platform: not_supported). Tests stand in for the person's browser.
     var openBrowser: @Sendable (URL) async throws -> Void = { try await AppleWeb.openSystemBrowser($0) }
     /// 1.58: how long the web sign-in waits for Apple's return.
@@ -122,11 +125,12 @@ actor JWKSCache {
 /// The wanting device's open requests: a reply is taken against one of these, once.
 final class RequestBook: @unchecked Sendable {
     /// k and r: the key and role this request's hello carried (nil: none).
-    struct Open { let provider: String; let subject: String; let server: LocalServer; var k: String? = nil; var r: KeyholeRole? = nil }
+    struct Open { let provider: String; let subject: String; let server: LocalServer; let request: LocalRequest; var k: String? = nil; var r: KeyholeRole? = nil }
     private let lock = NSLock()
     private var open: [String: Open] = [:]
     func add(_ id: String, _ o: Open) { lock.withLock { open[id] = o } }
     func remove(_ id: String) { lock.withLock { open[id] = nil } }
+    func get(_ id: String) -> Open? { lock.withLock { open[id] } }
     func take(_ id: String) -> Open? { lock.withLock { open.removeValue(forKey: id) } }
     /// Forgets every open request and hands back their listeners to finish (1.38, L3).
     func dropAll() -> [LocalServer] { lock.withLock { defer { open = [:] }; return open.values.map(\.server) } }
@@ -136,6 +140,9 @@ final class RequestBook: @unchecked Sendable {
 public final class LocalRequest: @unchecked Sendable {
     public let qr: String
     public let expiresAt: Date
+    /// 1.60: the join code (docs/local-form.md): the join link to the parent app that carries the QR's fields and the hello; show it as text beside the QR with a copy button (a phone also an "open" button).
+    /// nil when there is no app id to address it to.
+    public let code: String?
     private let id: String
     private let key: Data
     private let server: LocalServer
@@ -146,8 +153,8 @@ public final class LocalRequest: @unchecked Sendable {
     /// 1.47: the parent phone's add statement for this device's key, set once awaitPaid has taken a reply (also a none reply); nil when the reply had none or it did not check. The product's KeyholeClient sends it.
     public var add: Add? { lock.withLock { kept } }
 
-    init(qr: String, expiresAt: Date, id: String, key: Data, server: LocalServer, form: LocalForm) {
-        self.qr = qr; self.expiresAt = expiresAt; self.id = id; self.key = key; self.server = server; self.form = form
+    init(qr: String, expiresAt: Date, code: String? = nil, id: String, key: Data, server: LocalServer, form: LocalForm) {
+        self.qr = qr; self.expiresAt = expiresAt; self.code = code; self.id = id; self.key = key; self.server = server; self.form = form
     }
 
     /// The accepted reply's period; nil when the phone holds no purchase. Throws what accept throws, request_expired after the lifetime and request_gone once closed.
@@ -155,11 +162,19 @@ public final class LocalRequest: @unchecked Sendable {
     /// (the key was switched when the request was made), then ends the request. Call it when the person chooses "start here", then start. request_gone once the request is no longer open.
     public func keepSignIn() async throws { try await form.keepRequestSignIn(id: id) }
 
+    func keep(add: Add?) { lock.withLock { kept = add } }
+
     public func awaitPaid() async throws -> LocalPaid? {
-        let (reply, channel) = try await server.firstReply()
+        switch try await server.firstDelivery() {
+        case .returned(let result): return try result.get() // 1.60: a reply that came in a return link was checked by take; this answers the same
+        case .connection(let reply, let channel): return try await acceptConnection(reply, channel)
+        }
+    }
+
+    private func acceptConnection(_ reply: LocalReply, _ channel: LocalChannel) async throws -> LocalPaid? {
         defer { channel.cancel() }
         let paid: LocalPaid?
-        do { paid = try await form.acceptChecked(reply) { add in self.lock.withLock { self.kept = add } } }
+        do { paid = try await form.acceptChecked(reply) { add in self.keep(add: add) } }
         catch {
             // 1.57: the add was taken and the proof refused: the reply was used and this device is admitted, so the phone is told too; the proof's own code is still thrown.
             if add != nil { try? await channel.send(LocalSeal.seal(JSONEncoder().encode(LocalTaken()), key: key, id: id, direction: "taken")) }
@@ -268,7 +283,8 @@ public actor LocalForm {
     // MARK: wanting device
 
     /// A new request: signs in (the sheet), listens on this device's private addresses, and returns the QR to show. No private address: unreachable_same_wifi at once.
-    public func makeRequest(provider: String, handOver: Bool = false) async throws -> LocalRequest {
+    /// 1.60: `code` is the join link for `parentAppId` (the app that will answer; else this app's own id) with the QR's fields and the hello, and names this app's id for the return link.
+    public func makeRequest(provider: String, handOver: Bool = false, parentAppId: String? = nil) async throws -> LocalRequest {
         guard provider == "apple" || provider == "google" else { throw LoginBillingError(code: "bad_request") }
         let all = seams.addresses()
         guard !all.isEmpty else { throw LoginBillingError(code: "unreachable_same_wifi") }
@@ -287,12 +303,29 @@ public actor LocalForm {
         let (port, bound) = try await server.start(addresses: addresses, lifetime: seams.lifetime)
         // Signed out, or the account changed, while the sheet and the listener ran: no request (1.38, L3).
         guard epoch == started else { server.finish(LoginBillingError(code: "request_gone"), notify: false); throw LoginBillingError(code: "request_gone") }
-        book.add(id, .init(provider: provider, subject: own.subject, server: server, k: ownKey, r: ownRole))
         // 1.48 K2: h covers token | k | r when the hello has a key
         let hash = Keyholes.helloHash(t: own.token, k: ownKey, r: ownRole?.rawValue)!
         // 1.49: the join link of the product's app id (rules, else the keyholes' one), the lbq4 text in its fragment
-        let qr = LocalQR.link(appId: rules.appId ?? keyholes?.appId, LocalQR(id: id, key: key, addresses: Array(bound.prefix(4)), port: port, hash: hash).encoded())
-        return LocalRequest(qr: qr, expiresAt: seams.now().addingTimeInterval(seams.lifetime), id: id, key: key, server: server, form: self)
+        let ownAppId = rules.appId ?? keyholes?.appId
+        let shown = Array(bound.prefix(4))
+        let qr = LocalQR.link(appId: ownAppId, LocalQR(id: id, key: key, addresses: shown, port: port, hash: hash).encoded())
+        let code = LocalCode.make(parentAppId: parentAppId ?? ownAppId, id: id, key: key, addresses: shown, port: port, token: own.token, deviceKey: ownKey, role: ownRole?.rawValue, wantingAppId: ownAppId)
+        let request = LocalRequest(qr: qr, expiresAt: seams.now().addingTimeInterval(seams.lifetime), code: code, id: id, key: key, server: server, form: self)
+        book.add(id, .init(provider: provider, subject: own.subject, server: server, request: request, k: ownKey, r: ownRole))
+        return request
+    }
+
+    /// 1.60: the wanting device takes the phone's reply from a return link (`text`: the join link with lbr1:, opened in this app or pasted): qr_invalid, request_gone (no open request of that id, closed, past its lifetime, or the app
+    /// was ended meanwhile: the request lives in memory), sealed_invalid, then the same single claim as a reply over the LAN (request_invalid, request_gone) and every check of accept. The request then ends as if taken.
+    /// Answers what `LocalRequest.awaitPaid` answers (it answers the same when it waits) and throws the same refusals.
+    public func take(_ text: String) async throws -> LocalPaid? {
+        let ret = try LocalReturn.parse(text)
+        guard let open = book.get(ret.id) else { throw LoginBillingError(code: "request_gone") }
+        let reply = try open.server.claimReturn(ret.sealed)
+        let result: Result<LocalPaid?, Error>
+        do { result = .success(try await acceptChecked(reply) { add in open.request.keep(add: add) }) } catch { result = .failure(error) }
+        open.server.answerReturn(result)
+        return try result.get()
     }
 
     /// Checks a reply against its open request, once. nil: the phone holds no purchase.
@@ -393,6 +426,7 @@ public actor LocalForm {
     /// nil when the hello carried none. The product's confirm screen can then tell a hand-over from an ordinary add. Nothing else differs.
     public func answer(qr: String, confirm: @Sendable (KeyholeRole?) async -> Bool) async throws -> LocalAnswer {
         if BrowserQR.accepts(qr) { return try await answerBrowser(qr: qr, confirm: { await confirm(.child) }) } // 1.57: a browser's QR; its role is always child
+        if let code = try? LocalCode.parse(qr, allow: seams.allow) { return try await answerCode(code, confirm: confirm) } // 1.60: a join code
         let q = try LocalQR.parse(qr, allow: seams.allow)
         let channel = try await connect(q)
         defer { channel.cancel() }
@@ -408,21 +442,34 @@ public actor LocalForm {
         guard let t = hello.t, let qrHash = q.hash else { throw LoginBillingError(code: "request_invalid") }
         // 1.48 K2: h covers token | k | r; checked over the hello as received, whether or not this phone will sign, and a hello with only one of k and r is no request.
         guard Keyholes.helloHash(t: t, k: hello.k, r: hello.r) == qrHash else { throw LoginBillingError(code: "request_invalid") }
+        guard let reply = try await prepareReply(id: q.id, t: t, k: hello.k, r: hello.r, confirm: confirm) else { return .declined }
+        try await channel.send(LocalSeal.seal(JSONEncoder().encode(reply), key: q.key, id: q.id, direction: "reply"))
+
+        let late = channel.deadline(seams.takenWait)
+        defer { late.cancel() }
+        guard let plain = try? LocalSeal.open(body: try await channel.readFrame(), key: q.key, id: q.id, direction: "taken"),
+              (try? JSONDecoder().decode(LocalTaken.self, from: plain))?.taken == true else { throw LoginBillingError(code: "device_refused") }
+        return reply.s == "none" ? .noPurchase : .sent
+    }
+
+    /// The steps an answer to a QR and an answer to a code share, from the wanting device's token `t` and its key `k` and role `r` (the hello's, already checked together; the QR's hash for a QR, the code's own fields for a code):
+    /// the token against this phone's own sign-in, `confirm`, the sign-in again, then the reply. nil: the person declined, nothing is sent.
+    private func prepareReply(id: String, t: String, k: String?, r: String?, confirm: @Sendable (KeyholeRole?) async -> Bool) async throws -> LocalReply? {
         guard let provider = Self.provider(of: t) else { throw LoginBillingError(code: "request_invalid") }
-        let sub = try await verify(t, provider: provider, nonce: localNonce(prefix: "lbl2", id: q.id)).sub
+        let sub = try await verify(t, provider: provider, nonce: localNonce(prefix: "lbl2", id: id)).sub
         // 1.44 F7: no sign-in is signin_required (no sheet opens here); another provider's or subject's is other_account.
         guard let me = signedIn else { throw LoginBillingError(code: "signin_required") }
         guard me.provider == provider, me.subject == sub else { throw LoginBillingError(code: "other_account") }
         // 1.47/1.48: a parent phone whose kept key belongs to its own sign-in's account signs the wanting device's key after the confirm; a hello whose k is no point (or has no known role) is no request.
         // Any other phone (no keyholes, a child, no key of this account) ignores k and r beyond the hash.
         var signer: (keyholes: LocalKeyholes, key: String, role: KeyholeRole)?
-        if let kh = keyholes, (try? kh.keys.privateKey(provider: provider, subject: sub)) != nil, let k = hello.k { // 1.49: any phone of this account signs; the server takes it only from the parent
+        if let kh = keyholes, (try? kh.keys.privateKey(provider: provider, subject: sub)) != nil, let k { // 1.49: any phone of this account signs; the server takes it only from the parent
             guard let point = Binding.fromCanonicalB64u(k), point.count == 65, (try? P256.Signing.PublicKey(x963Representation: point)) != nil,
-                  let role = hello.r.flatMap(KeyholeRole.init(rawValue:)) else { throw LoginBillingError(code: "request_invalid") }
+                  let role = r.flatMap(KeyholeRole.init(rawValue:)) else { throw LoginBillingError(code: "request_invalid") }
             signer = (kh, k, role)
         }
 
-        guard await confirm(hello.r.flatMap(KeyholeRole.init(rawValue:))) else { return .declined }
+        guard await confirm(r.flatMap(KeyholeRole.init(rawValue:))) else { return nil }
 
         // 1.48: the sign-in is read again after the confirm: signed out meanwhile, or another account, sends nothing.
         guard let still = signedIn else { throw LoginBillingError(code: "signin_required") }
@@ -430,7 +477,7 @@ public actor LocalForm {
 
         let now = seams.now()
         let own = await seams.purchases().first { (try? verifyAppleTransaction($0.jws, rules: rules.apple, now: now)) != nil }
-        var reply = LocalReply(id: q.id, s: "none")
+        var reply = LocalReply(id: id, s: "none")
         // The signer key is the kept key of this account only; none (a key changed meanwhile) signs nothing.
         if let signer, let key = try? signer.keyholes.keys.privateKey(provider: provider, subject: sub) {
             reply.add = try? Keyholes.signAdd(appId: signer.keyholes.appId, key: signer.key, role: signer.role, issued: Int64(now.timeIntervalSince1970 * 1000), signer: key)
@@ -438,17 +485,42 @@ public actor LocalForm {
         if let own { reply.s = "apple"; reply.jws = own.jws }
         if own != nil || reply.add != nil {
             // The phone's own fresh token of the hello's provider; the wanting device checks its subject is its own (1.46). 1.48 K1: an add binds it to the signer's key.
-            let nonce = reply.add.flatMap { Binding.fromCanonicalB64u($0.signer) }.map { Keyholes.addNonce(id: q.id, signer: $0) } ?? localNonce(prefix: "lbp2", id: q.id)
+            let nonce = reply.add.flatMap { Binding.fromCanonicalB64u($0.signer) }.map { Keyholes.addNonce(id: id, signer: $0) } ?? localNonce(prefix: "lbp2", id: id)
             do { reply.pt = try await seams.identity(provider, nonce) }
             catch where own == nil { reply.add = nil } // a none reply stays a plain none when the sheet gives no token
         }
-        try await channel.send(LocalSeal.seal(JSONEncoder().encode(reply), key: q.key, id: q.id, direction: "reply"))
+        return reply
+    }
 
-        let late = channel.deadline(seams.takenWait)
-        defer { late.cancel() }
-        guard let plain = try? LocalSeal.open(body: try await channel.readFrame(), key: q.key, id: q.id, direction: "taken"),
-              (try? JSONDecoder().decode(LocalTaken.self, from: plain))?.taken == true else { throw LoginBillingError(code: "device_refused") }
-        return own == nil ? .noPurchase : .sent
+    /// 1.60: the phone's answer to a join code, checked as a QR plus its hello (the code carries the hello): the same checks, confirm, store, pt and add (`prepareReply`), then the LAN first, then the return link.
+    /// A refused connection, no answer or a refused local-network permission is no error here. `taken` ends it as `answer` does; a wanting device that closed with no taken is device_refused; otherwise the link,
+    /// or unreachable_same_wifi when the code names no wanting app. The phone keeps nothing.
+    private func answerCode(_ code: LocalCode, confirm: @Sendable (KeyholeRole?) async -> Bool) async throws -> LocalAnswer {
+        guard let reply = try await prepareReply(id: code.qr.id, t: code.token, k: code.deviceKey, r: code.role, confirm: confirm) else { return .declined }
+        let plain = try JSONEncoder().encode(reply)
+        switch await sendQuick(plain, to: code.qr) {
+        case true?: return reply.s == "none" ? .noPurchase : .sent
+        case false?: throw LoginBillingError(code: "device_refused")
+        case nil:
+            guard let w = code.wantingAppId else { throw LoginBillingError(code: "unreachable_same_wifi") }
+            return .returnLink(try LocalReturn.link(wantingAppId: w, id: code.qr.id, key: code.qr.key, reply: plain))
+        }
+    }
+
+    /// 1.60: the reply over the LAN when the wanting device answers at once: the first address that connects, its hello (at most `codeWait`), the reply, then `taken` (at most `codeWait`).
+    /// true: taken; false: the wanting device closed or refused after the reply; nil: nothing listens, nothing in time, or any failure before the reply was sent.
+    private func sendQuick(_ reply: Data, to q: LocalQR) async -> Bool? {
+        var found: LocalChannel?
+        for address in q.addresses where found == nil { found = try? await LocalChannel.connect(address, port: q.port, timeout: seams.connectTimeout) }
+        guard let channel = found else { return nil }
+        defer { channel.cancel() }
+        guard (try? await channel.send(LocalSeal.seal(JSONEncoder().encode(LocalOpen()), key: q.key, id: q.id, direction: "open"))) != nil,
+              let hello = try? await channel.readFrame(within: seams.codeWait), (try? LocalSeal.open(body: hello, key: q.key, id: q.id, direction: "hello")) != nil,
+              (try? await channel.send(LocalSeal.seal(reply, key: q.key, id: q.id, direction: "reply"))) != nil else { return nil }
+        let frame: Data?
+        do { frame = try await channel.readFrame(within: seams.codeWait) } catch { return false }
+        guard let frame else { return nil }
+        return (try? LocalSeal.open(body: frame, key: q.key, id: q.id, direction: "taken")).flatMap { try? JSONDecoder().decode(LocalTaken.self, from: $0) }?.taken == true
     }
 
     /// 1.57: admits a browser as a child through the product's server. Checks the QR's token as a wanting device's own (provider's keys, issuer, audience, expiry, nonce bound to the browser's key and id)

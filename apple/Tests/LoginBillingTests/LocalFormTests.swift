@@ -45,12 +45,12 @@ enum LF {
     /// One device. The provider's token carries `sub` (a box, so a test can change account between two sheets).
     static func device(sub: Locked<String> = Locked("acct-1"), store: PassStore = InMemoryPassStore(), purchases: [OwnPurchase] = [], addresses: [String] = ["127.0.0.1"],
                        clock: Locked<Date> = Locked(now), lifetime: TimeInterval = 600, openWait: TimeInterval = 5, freeAccounts: [String] = [],
-                       keyholes: LocalKeyholes? = nil, log: (@Sendable (String) -> Void)? = nil, apple: AppleRules = LocalVectors.appleRules(sandbox: false),
+                       keyholes: LocalKeyholes? = nil, log: (@Sendable (String) -> Void)? = nil, appId: String? = nil, codeWait: TimeInterval = 5, apple: AppleRules = LocalVectors.appleRules(sandbox: false),
                        audiences: [String] = ["ios-client.apps.googleusercontent.com", "dev.example.app"], appleWeb: AppleWebRules? = nil,
                        browser: @escaping @Sendable (URL) async throws -> Void = { _ in }, returnTimeout: TimeInterval = 10, jwks: @escaping @Sendable (String) async throws -> Data = { _ in idp.jwks }, sheet: @escaping @Sendable (String) -> Void = { _ in }) -> LocalForm {
-        let rules = LocalRules(apple: apple, play: LocalVectors.playRules(), audiences: audiences, freeAccounts: freeAccounts, appleWeb: appleWeb)
+        let rules = LocalRules(apple: apple, play: LocalVectors.playRules(), audiences: audiences, freeAccounts: freeAccounts, appId: appId, appleWeb: appleWeb)
         let seams = LocalSeams(jwks: jwks, identity: { provider, nonce in sheet(provider); return idp.token(provider, sub: sub.value, nonce: nonce, now: clock.value) },
-                               now: { clock.value }, addresses: { addresses }, allow: { allow($0) }, purchases: { purchases }, lifetime: lifetime, connectTimeout: 2, openWait: openWait, helloWait: 5, takenWait: 5, openBrowser: browser, returnTimeout: returnTimeout)
+                               now: { clock.value }, addresses: { addresses }, allow: { allow($0) }, purchases: { purchases }, lifetime: lifetime, connectTimeout: 2, openWait: openWait, helloWait: 5, takenWait: 5, codeWait: codeWait, openBrowser: browser, returnTimeout: returnTimeout)
         return LocalForm(rules: rules, store: store, seams: seams, keyholes: keyholes, log: log)
     }
 
