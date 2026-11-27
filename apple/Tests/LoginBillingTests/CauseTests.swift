@@ -55,6 +55,9 @@ import Testing
         let codes = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appending(path: "vectors/words.json"))) as? [String: Any])["codes"] as! [String: [String: String]]
         #expect(Set(codes.keys) == ["local_network_denied", "not_answering", "unreachable_same_wifi"])
         for (code, v) in codes { #expect(LocalWords.ja(code) == v["ja"], Comment(rawValue: code)) }
+        // 0.25.2: the Owner's ruling of 2026-11-24, 「Wi-Fiという表現は間違っていますね」: a wired PC on the same LAN qualifies, so no text says Wi-Fi
+        for code in codes.keys { #expect(!(LocalWords.ja(code) ?? "").localizedCaseInsensitiveContains("Wi-Fi") && !(LocalWords.ja(code) ?? "").localizedCaseInsensitiveContains("WiFi"), Comment(rawValue: code)) }
+        #expect(LocalWords.ja("unreachable_same_wifi") == "QRを出している端末と、同じネットワーク（同じLAN）につながっていません。両方を同じネットワークにつないでから、新しいQRを出して、もう一度読んでください。")
         #expect(LocalWords.ja("request_gone") == nil)
     }
 
