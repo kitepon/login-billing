@@ -1,0 +1,212 @@
+package dev.kitepon.loginbilling.core
+
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+import java.io.File
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneId
+
+/**
+ * r39b: the Kotlin TeamClient against the REAL team server (js/e2e/team-server.mjs: createTeams on MemoryTeamStore, keyWindow, a test JWKS for the provider path),
+ * launched by each test. Skipped when node or js/dist is missing (a machine that has built the JS part runs it: \`cd js && npm run build\`; set LB_NODE for a node that is not on the PATH).
+ */
+class TeamServerE2ETest {
+    private val appId = "dev.example.app"
+    private val password = "correct horse battery"
+    private var proc: Process? = null
+    private lateinit var base: String
+    private val http = HttpClient.newHttpClient()
+    private val clock = SkewClock()
+
+    private class SkewClock : Clock() {
+        @Volatile var offset = 0L
+        override fun getZone(): ZoneId = ZoneId.of("UTC")
+        override fun withZone(zone: ZoneId?): Clock = this
+        override fun instant(): Instant = Instant.now().plusMillis(offset)
+    }
+
+    private fun root(): File { var d: File? = File("").absoluteFile; while (d != null && !File(d, "js/e2e/team-server.mjs").exists()) d = d.parentFile; return d!! }
+
+    @Before fun start() {
+        val node = System.getenv("LB_NODE") ?: "node"
+        assumeTrue("node is needed", try { ProcessBuilder(node, "-v").redirectErrorStream(true).start().waitFor() == 0 } catch (_: Exception) { false })
+        assumeTrue("js/dist is not built", File(root(), "js/dist/server/index.js").exists())
+        val p = ProcessBuilder(node, File(root(), "js/e2e/team-server.mjs").path).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+        proc = p
+        val line = p.inputStream.bufferedReader().readLine() ?: error("the test server did not start")
+        base = Json.parseToJsonElement(line).jsonObject["origin"]!!.jsonPrimitive.content
+    }
+
+    @After fun stop() { proc?.let { it.outputStream.close(); it.destroy(); it.waitFor() } }
+
+    // ---- the test server's own routes (never the product's)
+
+    private fun rawPost(path: String, body: String): Pair<Int, JsonObject> {
+        val r = http.send(HttpRequest.newBuilder(URI(base + path)).POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString())
+        return r.statusCode() to (Json.parseToJsonElement(r.body()) as JsonObject)
+    }
+    private fun obj(vararg kv: Pair<String, String>) = buildJsonObject { kv.forEach { (k, v) -> put(k, v) } }.toString()
+    private fun token(sub: String, nonce: String, provider: String = "google") = rawPost("/test/token", obj("provider" to provider, "sub" to sub, "nonce" to nonce)).second["token"]!!.jsonPrimitive.content
+    private fun advance(ms: Long) { rawPost("/test/clock", """{"advanceMs":$ms}"""); clock.offset += ms }
+    private fun count(prefix: String) = http.send(HttpRequest.newBuilder(URI("$base/test/count?prefix=$prefix")).build(), HttpResponse.BodyHandlers.ofString()).body().let { (Json.parseToJsonElement(it) as JsonObject)["n"]!!.jsonPrimitive.content.toInt() }
+    private fun unsignedQr(team: String, secret: String) = rawPost("/p/team/qr", obj("team" to team, "invite" to secret))
+
+    private class Device(val client: TeamClient, val keys: MemoryTeamKeys)
+    private fun device() = MemoryTeamKeys().let { k -> Device(TeamClient(base, appId, k, WireClient("$base/p/"), clock), k) }
+    private fun google(sub: String) = TeamProof.Provider("google") { nonce -> token(sub, nonce) }
+    private fun linkOf(team: String, q: String) = "https://login-billing.kitepon.dev/join/$appId#lbt1:$team.$q"
+    private fun code(block: suspend () -> Unit): String = try { runBlocking { block() }; "none" } catch (e: LoginBillingException) { e.code }
+
+    /** A paid team with the representative and one invite URL. */
+    private fun paidTeam(): Triple<Device, String, TeamInvite> = runBlocking {
+        val alice = device()
+        val team = alice.client.create("Alice", TeamProof.Password(password)).team
+        val inv = alice.client.invite(team)
+        assertTrue(alice.client.writeUntilIfDue(team, clock.millis() + 31 * 86_400_000L))
+        Triple(alice, team, inv)
+    }
+    private fun qrLink(team: String, inv: TeamInvite): String { val (s, b) = unsignedQr(team, inv.secret); assertEquals(b.toString(), 200, s); return linkOf(team, b["q"]!!.jsonPrimitive.content) }
+
+    @Test fun createInviteAndQrThenJoinByTheQrAndByTheSamePhoneLink() = runBlocking {
+        val alice = device()
+        val created = alice.client.create("Alice", TeamProof.Password(password))
+        val team = created.team
+        assertEquals("representative", created.role)
+        assertFalse(alice.client.me(team).writable)
+        val inv = alice.client.invite(team)
+        assertEquals("no QR while unpaid", "team_not_paid", unsignedQr(team, inv.secret).second["error"]!!.jsonPrimitive.content)
+        assertTrue(alice.client.writeUntilIfDue(team, clock.millis() + 31 * 86_400_000L))
+        val me = alice.client.me(team)
+        assertTrue(me.writable); assertTrue(me.until != null); assertTrue(alice.client.verifyUntil(team, me))
+        // by the QR: a password; by the same-phone link (the same text, made from another q): a provider token
+        val bob = device()
+        assertEquals("member", bob.client.join(qrLink(team, inv), "Bob", TeamProof.Password("another long password")).role)
+        val carol = device()
+        assertEquals("member", carol.client.join(qrLink(team, inv), "Carol", google("sub-carol")).role)
+        assertEquals("member", bob.client.me(team).role)
+        assertEquals(1, alice.client.listInvites(team).size) // alice's one invite; the members made none
+        // refused joins: the same name, a QR past its 10 minutes, an unknown invite
+        assertEquals("name_taken", code { device().client.join(qrLink(team, inv), "bob", TeamProof.Password("another long password")) })
+        val old = qrLink(team, inv)
+        advance(601_000)
+        assertEquals("qr_expired", code { device().client.join(old, "Dave", TeamProof.Password("another long password")) })
+    }
+
+    @Test fun recoverByPasswordAndByProviderTokenAndAWrongProofIsRefused() = runBlocking {
+        val (alice, team, inv) = paidTeam()
+        val bob = device(); bob.client.join(qrLink(team, inv), "Bob", TeamProof.Password("another long password"))
+        val carol = device(); carol.client.join(qrLink(team, inv), "Carol", google("sub-carol"))
+        val bob2 = device()
+        assertEquals(team, bob2.client.recover(qrLink(team, inv), "Bob", TeamProof.Password("another long password")).team)
+        assertEquals("member", bob2.client.me(team).role)
+        val carol2 = device()
+        carol2.client.recover(qrLink(team, inv), "Carol", google("sub-carol"))
+        assertEquals("member", carol2.client.me(team).role)
+        assertEquals("recover_failed", code { device().client.recover(qrLink(team, inv), "Bob", TeamProof.Password("wrong password!!")) })
+        assertEquals("recover_failed", code { device().client.recover(qrLink(team, inv), "Carol", google("another-sub")) })
+        assertEquals("recover_failed", code { device().client.recover(qrLink(team, inv), "Nobody", TeamProof.Password("another long password")) })
+        assertEquals("representative", alice.client.me(team).role)
+    }
+
+    @Test fun cancelRecoveryByTheOlderKeyRemovesTheRecoveredDevice() = runBlocking {
+        val (alice, team, inv) = paidTeam()
+        val bob = device(); bob.client.join(qrLink(team, inv), "Bob", TeamProof.Password("another long password"))
+        // a thief who knows the password recovers on a new device; the older device cancels, the recovered one cannot
+        val thief = device()
+        thief.client.recover(qrLink(team, inv), "Bob", TeamProof.Password("another long password"))
+        assertEquals("member", thief.client.me(team).role)
+        assertEquals("not_allowed", code { thief.client.cancelRecovery(team, TeamProof.Password("a thief's password")) })
+        bob.client.cancelRecovery(team, TeamProof.Password("a new long password"))
+        assertEquals("not_signed_in", code { thief.client.me(team) })
+        assertEquals("member", bob.client.me(team).role)
+        // the new password is the one that recovers now; the old one does not
+        assertEquals("recover_failed", code { device().client.recover(qrLink(team, inv), "Bob", TeamProof.Password("another long password")) })
+        assertEquals("member", device().also { it.client.recover(qrLink(team, inv), "Bob", TeamProof.Password("a new long password")) }.client.me(team).role)
+        // rekey from the older device keeps working too
+        bob.client.rekey(team, TeamProof.Password("yet another long one"))
+        assertEquals("recover_failed", code { device().client.recover(qrLink(team, inv), "Bob", TeamProof.Password("a new long password")) })
+        assertEquals("representative", alice.client.me(team).role)
+    }
+
+    @Test fun untilIsWrittenByTheRepresentativeAndRefusedFromAMember() = runBlocking {
+        val (alice, team, inv) = paidTeam()
+        val bob = device(); bob.client.join(qrLink(team, inv), "Bob", TeamProof.Password("another long password"))
+        assertFalse("a member's device does not even try", bob.client.writeUntilIfDue(team, clock.millis() + 40 * 86_400_000L))
+        // the server refuses a member's signed statement all the same
+        val key = bob.keys.keyOf(team)!!
+        val issued = clock.millis(); val until = issued + 40 * 86_400_000L
+        val signer = key.pub()
+        val s = key.sign(TeamCodec.untilText(appId, team, until, issued, signer))
+        val caller = SignedCaller(base, appId, WireClient("$base/p/"), clock)
+        val refused = try { caller.post("team/until", { buildJsonObject { put("until", until); put("issued", issued); put("signer", signer); put("s", s) } }, key); "none" } catch (e: LoginBillingException) { e.code }
+        assertEquals("until_signer", refused)
+        // a lower date from the representative changes nothing
+        val before = alice.client.me(team).writableUntil!!
+        assertFalse(alice.client.writeUntilIfDue(team, before - 86_400_000L))
+        assertEquals(before, alice.client.me(team).writableUntil)
+        assertTrue(alice.client.writeUntilIfDue(team, before + 5 * 86_400_000L))
+        assertTrue(alice.client.me(team).writableUntil!! > before)
+    }
+
+    @Test fun aRecordSealedByOneOpensAtTheServerAndAtTheOtherClients() = runBlocking {
+        val (alice, team, inv) = paidTeam()
+        val bob = device(); bob.client.join(qrLink(team, inv), "Bob", TeamProof.Password("another long password"))
+        assertEquals(listOf(1), alice.client.dataKeys(team)); assertEquals(listOf(1), bob.client.dataKeys(team))
+        val rec = alice.client.seal(team, "row-1", "from alice".toByteArray())
+        assertEquals("from alice", String(bob.client.open(team, "row-1", rec)))
+        val atServer = rawPost("/test/open", obj("team" to team, "context" to "row-1", "record" to rec)).second["plain"]!!.jsonPrimitive.content
+        assertEquals("from alice", String(java.util.Base64.getUrlDecoder().decode(atServer)))
+        val fromServer = rawPost("/test/seal", obj("team" to team, "context" to "row-2", "plain" to java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("from the server".toByteArray()))).second["record"]!!.jsonPrimitive.content
+        assertEquals("from the server", String(alice.client.open(team, "row-2", fromServer)))
+        assertEquals("from the server", String(bob.client.open(team, "row-2", fromServer)))
+        assertEquals("record_invalid", code { bob.client.open(team, "another context", rec) })
+    }
+
+    @Test fun removeRotatesTheKeyReSealMovesARecordAndLeaveAndDeleteEndTheTeam() = runBlocking {
+        val (alice, team, inv) = paidTeam()
+        val bob = device(); val bobIn = bob.client.join(qrLink(team, inv), "Bob", TeamProof.Password("another long password"))
+        val carol = device(); val carolIn = carol.client.join(qrLink(team, inv), "Carol", TeamProof.Password("a third long password"))
+        alice.client.dataKeys(team)
+        val old = alice.client.seal(team, "row", "kept".toByteArray())
+        // roles, then removal of a member: the data key rotates and the removed device is out
+        alice.client.setRole(team, carolIn.entry, "administrator")
+        alice.client.setRole(team, carolIn.entry, "member")
+        alice.client.remove(team, bobIn.entry)
+        assertEquals("not_signed_in", code { bob.client.me(team) })
+        assertEquals(listOf(1, 2), alice.client.dataKeys(team))
+        assertEquals(listOf(1, 2), carol.client.dataKeys(team))
+        val moved = alice.client.reseal(team, "row", old)
+        assertNotEquals(old, moved)
+        assertEquals("kept", String(carol.client.open(team, "row", moved)))
+        // a member leaves; the representative cannot leave while a member remains
+        assertEquals("last_representative", code { alice.client.leave(team) })
+        assertTrue(carol.client.leave(team).not())
+        assertEquals("the device forgot its key", "not_member", code { carol.client.me(team) })
+        // the last member's leave ends the team; so does the representative's delete
+        assertTrue(alice.client.leave(team))
+        assertEquals(0, count("team:")); assertEquals(0, count("member:")); assertEquals(0, count("invite:"))
+        val solo = device()
+        val t2 = solo.client.create("Solo", TeamProof.Password(password)).team
+        assertTrue(solo.client.deleteTeam(t2))
+        assertEquals(0, count("team:")); assertEquals(0, count("name:"))
+        assertEquals("the device forgot its key", "not_member", code { solo.client.me(t2) })
+    }
+}
