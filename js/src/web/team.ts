@@ -86,10 +86,16 @@ async function newSecret(appId: string, team: string, kenc: Uint8Array, key: str
   } finally { scalar.fill(0); }
 }
 
-/** The recovered R: opened from the blob, one add for `key` signed, the scalar zeroed. */
-async function openedAdd(appId: string, team: string, kenc: Uint8Array, rpub: string, rblob: Uint8Array, key: string) {
+/** The recovered R: opened from the blob, one add for `key` signed, then `more` may use R (as a signing pair) before the scalar is zeroed. */
+async function withOpenedR<T>(appId: string, team: string, kenc: Uint8Array, rpub: string, rblob: Uint8Array, key: string, then: (add: Awaited<ReturnType<typeof signAdd>>, r: () => Promise<CryptoKeyPair>) => Promise<T>): Promise<T> {
   const scalar = await gcmOpen(kenc, rAad(appId, team, rpub), rblob);
-  try { return await signAdd(appId, scalar, rpub, key, Date.now()); } finally { scalar.fill(0); }
+  try {
+    const p = fromB64u(rpub);
+    return await then(await signAdd(appId, scalar, rpub, key, Date.now()), async () => ({
+      privateKey: await crypto.subtle.importKey("jwk", { kty: "EC", crv: "P-256", d: b64u(scalar), x: b64u(p.subarray(1, 33)), y: b64u(p.subarray(33)), ext: false }, EC, false, ["sign"]),
+      publicKey: await crypto.subtle.importKey("raw", buf(p), EC, true, ["verify"]),
+    }));
+  } finally { scalar.fill(0); }
 }
 
 // ---- the data record (lbd1) and the until statement
@@ -287,7 +293,11 @@ export class TeamDevice {
   }
 
   /** recover/begin, recover, then R opened from the blob signs the add of a fresh D, keys/accept is called by D, and R is wiped. */
-  async recover(link: string, name: string, proof: TeamProof): Promise<{ team: string; entry: string }> {
+  /**
+   * A new device of an existing member. 12.3 (0.27.1): with `removeOthers` R also signs keys/others before it is wiped (a lost device): the server holds it for recoveryHoldHours
+   * after this recovery, an older device can cancel it, and the device recovered here stays. The device is in already when keys/others is refused, so that refusal is thrown after the recovery stands.
+   */
+  async recover(link: string, name: string, proof: TeamProof, removeOthers = false): Promise<{ team: string; entry: string }> {
     const l = parseTeamLink(link);
     if (!l) throw new BrowserError("link_invalid");
     const nameHash = await nameHashOf(this.appId, l.team, await this.checked(name, proof));
@@ -300,9 +310,11 @@ export class TeamDevice {
         const a = await this.post(url + "recover", pair, { team: l.team, q: l.q, nameHash, ...p.secret });
         const rpub = a.rpub, rblob = canon(a.rblob, 60);
         if (typeof a.entry !== "string" || !canon(rpub, 65) || !rblob) throw new BrowserError("request_failed");
-        const add = await openedAdd(this.appId, l.team, p.kenc, rpub as string, rblob, key);
-        await this.post(this.options.keysUrl + "accept", pair, { add });
-        await adopt(a.entry);
+        await withOpenedR(this.appId, l.team, p.kenc, rpub as string, rblob, key, async (add, r) => {
+          await this.post(this.options.keysUrl + "accept", pair, { add });
+          await adopt(a.entry as string);
+          if (removeOthers) await this.post(this.options.keysUrl + "others", await r(), {});
+        });
         return { team: l.team, entry: a.entry };
       } finally { p.kenc.fill(0); }
     });

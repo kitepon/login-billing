@@ -207,7 +207,7 @@ final class TeamKeys: @unchecked Sendable {
 
     func key(_ team: String) throws -> (key: P256.Signing.PrivateKey, membership: Membership) {
         guard let m = try membership(team), let raw = try store.read(item(team, m.entry)), let key = try? P256.Signing.PrivateKey(rawRepresentation: raw) else {
-            throw LoginBillingError(code: "key_missing")
+            throw LoginBillingError(code: "not_member") // no key of this membership on the device (as the web and Kotlin parts say)
         }
         return (key, m)
     }
@@ -280,7 +280,8 @@ public final class TeamClient: @unchecked Sendable {
     }
 
     /// A new device of an existing member: the name and the proof open R, which signs this device's key in. Answers the team and the member's entry.
-    public func recover(_ link: String, name: String, proof: TeamProof) async throws -> TeamEntry {
+    /// 12.3 (0.27.1): with `removeOthers` R also signs keys/others before it is wiped (a lost device): the server holds it for recoveryHoldHours after this recovery, an older device can cancel it, and the device recovered here stays.
+    public func recover(_ link: String, name: String, proof: TeamProof, removeOthers: Bool = false) async throws -> TeamEntry {
         let l = try TeamLink.parse(link), nameHash = try TeamCrypto.nameHash(appId: appId, team: l.team, name: name)
         try Self.check(proof)
         let d = try keys.makePending(), pub = Keyholes.publicKey(of: d)
@@ -296,11 +297,15 @@ public final class TeamClient: @unchecked Sendable {
         struct Proof: Encodable { let team: String, q: String, nameHash: String; var kauth: String?, token: String? }
         let opened: Opened = try await post("team/recover", Proof(team: l.team, q: l.q, nameHash: nameHash, kauth: proved.kauth, token: proved.token), key: d)
         // R comes out of the blob, signs one add for this device's key and is wiped
-        let add = try openR(opened.rblob, kenc: proved.kenc, team: l.team, rpub: opened.rpub) { try Keyholes.signAdd(appId: appId, key: pub, role: .child, issued: now(), signer: $0) }
-        let accepted: KeyholeEntry = try await post("keys/accept", ["add": add], key: d)
-        guard accepted.entry == opened.entry else { throw LoginBillingError(code: "bad_response") }
-        try keys.adopt(d, team: l.team, entry: opened.entry, nameHash: nameHash)
-        adopted = true
+        try await openR(opened.rblob, kenc: proved.kenc, team: l.team, rpub: opened.rpub) { (r: P256.Signing.PrivateKey) async throws -> Void in
+            let add = try Keyholes.signAdd(appId: appId, key: pub, role: .child, issued: now(), signer: r)
+            let accepted: KeyholeEntry = try await post("keys/accept", ["add": add], key: d)
+            guard accepted.entry == opened.entry else { throw LoginBillingError(code: "bad_response") }
+            try keys.adopt(d, team: l.team, entry: opened.entry, nameHash: nameHash)
+            adopted = true
+            // the device is in already, so a refusal here is thrown after the recovery stands
+            if removeOthers { _ = try await post("keys/others", Empty(), key: r) as Empty }
+        }
         return TeamEntry(team: l.team, entry: opened.entry)
     }
 
@@ -484,14 +489,26 @@ public final class TeamClient: @unchecked Sendable {
 
     /// Opens R from its blob, hands it to sign (one add), then zeroes the scalar.
     private func openR<T>(_ rblob: String, kenc: Data, team: String, rpub: String, _ sign: (P256.Signing.PrivateKey) throws -> T) throws -> T {
+        let (r, scalar) = try unlockR(rblob, kenc: kenc, team: team, rpub: rpub)
+        defer { scalar.wipe() }
+        return try sign(r)
+    }
+
+    /// 0.27.1: the same with an async body (R signs the add and then keys/others, one after the other, and is wiped after the last).
+    private func openR<T>(_ rblob: String, kenc: Data, team: String, rpub: String, _ body: (P256.Signing.PrivateKey) async throws -> T) async throws -> T {
+        let (r, scalar) = try unlockR(rblob, kenc: kenc, team: team, rpub: rpub)
+        defer { scalar.wipe() }
+        return try await body(r)
+    }
+
+    private func unlockR(_ rblob: String, kenc: Data, team: String, rpub: String) throws -> (P256.Signing.PrivateKey, TeamSecret) {
         guard let blob = Binding.fromCanonicalB64u(rblob), blob.count == 60, let plain = TeamCrypto.open(blob, key: kenc, aad: "lbt1/r|" + appId + "|" + team + "|" + rpub) else {
             throw LoginBillingError(code: "recover_failed")
         }
         let scalar = TeamSecret(Array(plain))
         onSecret?(scalar)
-        defer { scalar.wipe() }
-        guard let r = try? P256.Signing.PrivateKey(rawRepresentation: Data(scalar.bytes)), Keyholes.publicKey(of: r) == rpub else { throw LoginBillingError(code: "bad_response") }
-        return try sign(r)
+        guard let r = try? P256.Signing.PrivateKey(rawRepresentation: Data(scalar.bytes)), Keyholes.publicKey(of: r) == rpub else { scalar.wipe(); throw LoginBillingError(code: "bad_response") }
+        return (r, scalar)
     }
 
     /// v, the proof and a fresh R for one enrolment; signer is the key that signs the request and key the one the add names.

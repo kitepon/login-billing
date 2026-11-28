@@ -424,8 +424,8 @@ func add(of s: Stub.Seen) throws -> Add { try JSONDecoder().decode(Add.self, fro
 
     @Test func aTeamTheDeviceIsNotInSignsNothing() async throws {
         let env = try makeEnv { _ in .init(body: "{}") }
-        await #expect(throws: LoginBillingError(code: "key_missing")) { _ = try await env.client.rekey(TV.team, proof: .password(TV.password)) }
-        await #expect(throws: LoginBillingError(code: "key_missing")) { _ = try await env.client.me(TV.team) }
+        await #expect(throws: LoginBillingError(code: "not_member")) { _ = try await env.client.rekey(TV.team, proof: .password(TV.password)) }
+        await #expect(throws: LoginBillingError(code: "not_member")) { _ = try await env.client.me(TV.team) }
         #expect(env.stub.seen.isEmpty)
     }
 }

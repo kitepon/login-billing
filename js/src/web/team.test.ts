@@ -37,6 +37,7 @@ function server(o: { dk?: { n: number; key: string }[]; until?: J | null; reps?:
   const log: Call[] = [];
   const refuse = new Map<string, { status: number; error: string }>();
   const dk = { list: o.dk ?? [{ n: 1, key: b64u(new Uint8Array(32).fill(7)) }] };
+  const asked: string[] = []; // entries whose R signed keys/others
   const respond = (status: number, v: J) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
   const fail = (status: number, error: string) => { throw { status, error }; };
   const checkOf = (b: J, op: string, k: string, n: string, kind: string, v: string) => {
@@ -83,6 +84,7 @@ function server(o: { dk?: { n: number; key: string }[]; until?: J | null; reps?:
       byKey.set(k, m);
       return { entry: m.entry, role: "child" };
     },
+    others: (_b, k) => { const m = [...members.values()].find((x) => x.rpub === k) ?? fail(403, "not_parent"); asked.push(m.entry); return { removed: 0, pending: true }; },
     "cancel-recovery": (b, k, n) => reKey("cancel", b, k, n),
     rekey: (b, k, n) => reKey("rekey", b, k, n),
     invite: (_b, k) => ({ id: "i1", team: member(k).team, secret: "s" }),
@@ -512,4 +514,22 @@ test("IndexedDbTeamKeyStore: database login-billing-team:<appId>, one record per
     assert.equal(await st.find("t1"), undefined);
     assert.equal(await st.get("nope"), undefined);
   } finally { delete (globalThis as J).indexedDB; }
+});
+
+test("recover with removeOthers: after keys/accept (signed by D) the fresh R signs keys/others; without it nothing is asked; the device is in either way", async () => {
+  const a = device();
+  const { team, entry } = await a.dev.create("alice", PW);
+  const link = openIn(a.srv, team);
+  const plain = device(a.srv);
+  await plain.dev.recover(link, "alice", PW);
+  assert.deepEqual(a.srv.routes().slice(1), ["recover/begin", "recover", "accept"]);
+  const b = device(a.srv);
+  assert.deepEqual(await b.dev.recover(link, "alice", PW, true), { team, entry });
+  assert.deepEqual(a.srv.routes().slice(-4), ["recover/begin", "recover", "accept", "others"]);
+  const [, , acc, oth] = a.srv.log.slice(-4);
+  const rpub = [...a.srv.members.values()][0]!.rpub;
+  assert.equal(oth!.k, rpub, "keys/others is signed by R, not by D");
+  assert.notEqual(oth!.k, acc!.k);
+  assert.ok(b.store.kept.has(await deviceLabel(APP, team, entry)), "adopted");
+  assert.equal((await b.dev.me(team)).entry, entry);
 });

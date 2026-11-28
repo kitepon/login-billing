@@ -161,6 +161,29 @@ struct TeamServerE2ETests {
         #expect(try await alice.client.me(team).role == .representative)
     }
 
+    @Test func recoverWithRemoveOthersHoldsTheLostDeviceForTheHoldAndThenRemovesItUnlessCancelled() async throws {
+        let w = try World(); defer { w.stop() }
+        let (_, team, inv) = try await w.paidTeam()
+        let lost = try w.device(); _ = try await lost.client.join(try await w.link(team, inv), name: "Bob", proof: .password(E2E.pw2))
+        let fresh = try w.device()
+        _ = try await fresh.client.recover(try await w.link(team, inv), name: "Bob", proof: .password(E2E.pw2), removeOthers: true)
+        #expect(try await fresh.client.me(team).role == .member)
+        #expect(try await lost.client.me(team).role == .member, "the lost device is still in during the hold")
+        try await w.advance(71 * 3_600_000)
+        #expect(try await lost.client.me(team).role == .member)
+        try await w.advance(2 * 3_600_000) // 73 hours after the recovery
+        #expect(await errorCode { _ = try await lost.client.me(team) } == "not_signed_in", "the hold has passed: the lost device is out")
+        #expect(try await fresh.client.me(team).role == .member, "the device that asked stays")
+        // a recovery with removeOthers that the older device cancels first: nothing is removed, the recovered key goes
+        let lost2 = try w.device(); _ = try await lost2.client.join(try await w.link(team, inv), name: "Carol", proof: .password("a third long password"))
+        let thief = try w.device()
+        _ = try await thief.client.recover(try await w.link(team, inv), name: "Carol", proof: .password("a third long password"), removeOthers: true)
+        _ = try await lost2.client.cancelRecovery(team, proof: .password("a new long password"))
+        try await w.advance(80 * 3_600_000)
+        #expect(try await lost2.client.me(team).role == .member, "the older device kept its place")
+        #expect(await errorCode { _ = try await thief.client.me(team) } == "not_signed_in", "the recovered key was removed by the cancel")
+    }
+
     @Test func untilIsWrittenByTheRepresentativeAndRefusedFromAMember() async throws {
         let w = try World(); defer { w.stop() }
         let (alice, team, inv) = try await w.paidTeam()
@@ -219,13 +242,13 @@ struct TeamServerE2ETests {
         #expect(String(decoding: try carol.client.open(team, context: "row", record: moved), as: UTF8.self) == "kept")
         #expect(await errorCode { _ = try await alice.client.leave(team) } == "last_representative")
         #expect(try await carol.client.leave(team) == false)
-        #expect(await errorCode { _ = try await carol.client.me(team) } == "key_missing", "the device forgot its key (Swift's existing code for no key; the web and Kotlin parts say not_member)")
+        #expect(await errorCode { _ = try await carol.client.me(team) } == "not_member", "the device forgot its key")
         #expect(try await alice.client.leave(team) == true)
         #expect(try await w.count("team:") == 0); #expect(try await w.count("member:") == 0); #expect(try await w.count("invite:") == 0)
         let solo = try w.device()
         let t2 = try await solo.client.create("Solo", proof: .password(E2E.pw)).team
         #expect(try await solo.client.deleteTeam(t2) == true)
         #expect(try await w.count("team:") == 0); #expect(try await w.count("name:") == 0)
-        #expect(await errorCode { _ = try await solo.client.me(t2) } == "key_missing")
+        #expect(await errorCode { _ = try await solo.client.me(t2) } == "not_member")
     }
 }

@@ -146,6 +146,28 @@ class TeamServerE2ETest {
         assertEquals("representative", alice.client.me(team).role)
     }
 
+    @Test fun recoverWithRemoveOthersHoldsTheLostDeviceForTheHoldAndThenRemovesItUnlessCancelled() = runBlocking {
+        val (_, team, inv) = paidTeam()
+        val lost = device(); lost.client.join(qrLink(team, inv), "Bob", TeamProof.Password("another long password"))
+        val fresh = device()
+        fresh.client.recover(qrLink(team, inv), "Bob", TeamProof.Password("another long password"), removeOthers = true)
+        assertEquals("member", fresh.client.me(team).role)
+        assertEquals("the lost device is still in during the hold", "member", lost.client.me(team).role)
+        advance(71 * 3_600_000L)
+        assertEquals("member", lost.client.me(team).role)
+        advance(2 * 3_600_000L) // 73 hours after the recovery
+        assertEquals("the hold has passed: the lost device is out", "not_signed_in", code { lost.client.me(team) })
+        assertEquals("the device that asked stays", "member", fresh.client.me(team).role)
+        // a recovery with removeOthers that the older device cancels first: nothing is removed, the recovered key goes
+        val lost2 = device(); lost2.client.join(qrLink(team, inv), "Carol", TeamProof.Password("a third long password"))
+        val thief = device()
+        thief.client.recover(qrLink(team, inv), "Carol", TeamProof.Password("a third long password"), removeOthers = true)
+        lost2.client.cancelRecovery(team, TeamProof.Password("a new long password"))
+        advance(80 * 3_600_000L)
+        assertEquals("the older device kept its place", "member", lost2.client.me(team).role)
+        assertEquals("the recovered key was removed by the cancel", "not_signed_in", code { thief.client.me(team) })
+    }
+
     @Test fun untilIsWrittenByTheRepresentativeAndRefusedFromAMember() = runBlocking {
         val (alice, team, inv) = paidTeam()
         val bob = device(); bob.client.join(qrLink(team, inv), "Bob", TeamProof.Password("another long password"))

@@ -156,7 +156,7 @@ export function createTeams(config: TeamsConfig): Teams {
     const member = await get<MemberRec>("member:" + s.hole.entry);
     if (!member) return refuse("not_member");
     const team = (await get<TeamRec>("team:" + member.team)) ?? refuse("not_member");
-    await runDue(member.team);
+    if ((await runDue(member.team)) > 0 && !(await store.keyhole(s.key))) return refuse("not_signed_in"); // this very device was removed by the hold that just ended
     await touch(member.team);
     return { key: s.key, entry: s.hole.entry, member, team: (await get<TeamRec>("team:" + member.team)) ?? team, nonce: s.nonce };
   }
@@ -166,7 +166,7 @@ export function createTeams(config: TeamsConfig): Teams {
     let executed = 0;
     for (const [k, note] of await list<NoteRec>(`note:${teamId}:`)) {
       if (!note.pendingOthers || note.pendingOthers.at + holdMs > now()) continue;
-      const gone = (await store.keys(note.entry)).filter((h) => h.role !== "parent");
+      const gone = (await store.keys(note.entry)).filter((h) => h.role !== "parent" && h.key !== note.newKey); // the recovered device is the one that asked: it stays
       const rest = { ...note }; delete rest.pendingOthers;
       await store.write({ set: [], delete: gone.map((h) => h.key), put: [[k, rest]] });
       await emit({ type: "recovered", team: teamId, member: note.entry, keys: gone.map((h) => h.key) });
