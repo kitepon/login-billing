@@ -46,6 +46,32 @@ try {
   assert.deepEqual(await post(browser, "me"), [200, { entry: started.entry, role: "child" }]);
   assert.deepEqual(await post(parent, "others"), [200, { removed: 1 }]);
   assert.deepEqual(await post(browser, "me"), [401, { error: "not_signed_in" }]);
+  // the team model (1.64): create, until, invite, qr, join, key, under workerd with WebCrypto only
+  const tpost = async (d, route, body, path = "/t/team/" + route) => {
+    const text = JSON.stringify(body), t = Date.now(), n = randomBytes(16).toString("base64url");
+    const signed = ["lbk1", "req", APP, d.pub, "POST", path, createHash("sha256").update(text).digest("base64url"), "https://x", t, n].join("\n");
+    const res = await mf.dispatchFetch("https://x" + path, { method: "POST", headers: { "login-billing-key": `v1 k=${d.pub} t=${t} n=${n} s=${sig(d, signed)}` }, body: text });
+    return [res.status, await res.json()];
+  };
+  const addFor = (R, d, at) => { const a = { key: d.pub, role: "child", issued: at, signer: R.pub }; a.s = sig(R, ["lbk1", "add", APP, a.key, a.role, at, a.signer].join("\n")); return a; };
+  const b = (s) => createHash("sha256").update(s).digest("base64url");
+  const fields = (name) => ({ nameHash: b(name), kind: "password", v: randomBytes(32).toString("base64url"), kauth: randomBytes(32).toString("base64url"), rblob: randomBytes(60).toString("base64url") });
+  const rep = device(), R1 = device();
+  const [cs, created] = await tpost(rep, "create", { team: randomBytes(16).toString("base64url"), add: addFor(R1, rep, Date.now()), ...fields("alice") });
+  assert.equal(cs, 200); assert.equal(created.role, "representative");
+  const until = Date.now() + 31 * 86400000, at = Date.now();
+  const [us] = await tpost(rep, "until", { until, issued: at, signer: rep.pub, s: sig(rep, ["lbk1", "until", APP, created.team, until, at, rep.pub].join("\n")) });
+  assert.equal(us, 200);
+  const [is, inv] = await tpost(rep, "invite", {});
+  assert.equal(is, 200);
+  const qres = await mf.dispatchFetch("https://x/t/team/qr", { method: "POST", body: JSON.stringify({ team: inv.team, invite: inv.secret }) });
+  const q = await qres.json();
+  assert.equal(qres.status, 200);
+  const joiner = device(), R2 = device();
+  const [js, joined] = await tpost(joiner, "join", { team: inv.team, q: q.q, add: addFor(R2, joiner, Date.now()), ...fields("bob") });
+  assert.equal(js, 200); assert.equal(joined.role, "member");
+  const [ks, keys] = await tpost(joiner, "key", {});
+  assert.equal(ks, 200); assert.equal(keys.keys.length, 1);
   console.log("workerd smoke: ok");
 } finally {
   await mf.dispose();

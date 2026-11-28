@@ -1,8 +1,8 @@
-# Function diagram (library 0.26.0, contract 1.63)
+# Function diagram (library 0.27.0, contract 1.64)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
-Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.63; library 0.26.0). This file is the library's own diagram; code follows it. 0.23.0 removed the operator form (server sign-in, pass, check, store verification, web sign-in, handoff) and the self-hosted form (the home part); 0.22.x keeps them for products that have not moved.
+Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.64; library 0.27.0). This file is the library's own diagram; code follows it. 0.23.0 removed the operator form (server sign-in, pass, check, store verification, web sign-in, handoff) and the self-hosted form (the home part); 0.22.x keeps them for products that have not moved.
 
 ## Parts
 | Part | Runs in | Owns | Never |
@@ -117,3 +117,16 @@ The join outcome (1.63): every part answers a taken reply as `LocalOutcome { joi
 | apple | the same names in Swift: the networks seam over getifaddrs, `insideNetwork`, the connect's path reason `localNetworkDenied` as `local_network_denied`, `LocalWords.ja`, `LocalAnswer.returnLink(_, cause:)` | as core |
 | desktop .NET | none (no phone role): its own failures stay `unreachable_same_wifi` | - |
 | every part with a phone role | `vectors/words.json`: the three texts word for word | - |
+
+## The team model (contract 1.64 section 12, library 0.27.0; wire in docs/team.md)
+| Part | Functions | Reads / writes |
+|---|---|---|
+| JS server (`js/src/server/team.ts`, `teamstore.ts`, `token.ts`, `window.ts`; `keyholes.ts` gains the additive `check()` only) | `createTeams({ appId, origin, store: TeamStore, keyholes, window, audiences, rules, onEvent })` -> `handle` (the team/* routes, and keys/accept, keys/admit, keys/others with the team-entry rules), `verify`, `withDataKey`, `seal`, `open`, `reseal`, `rotate`, `retire`, `rewrapAll`, `sweep` (also deletes inactive teams, `rules.inactiveDays` required); team/delete and the last member's team/leave end a team; `MemoryTeamStore`; `checkIdentityToken` (RS256, WebCrypto + fetch); `keyWindow` | the product's TeamStore (keyholes, team, member, name, invite, q, note, rate records); the master key only through the window; nothing is logged |
+| window-broker (`js/src/window-broker/index.ts`, own export, Node only) | `brokerWindow({ socket, name })` (one JSON line each way over the unix socket) | the product's caller socket |
+| web (`js/src/web/team.ts`) | `InvitePage` (team/qr every 5 minutes, SVG, same-device link), `TeamDevice` (create, join, recover, cancelRecovery, rekey, invite, revokeInvite, listInvites, setRole, remove, leave, me, dataKeys, seal/open/reseal, verifyUntil), `parseInvite`, `teamLink` | IndexedDB (a key per membership label), the page's signInGoogle / signInApple |
+| Kotlin core, android | `TeamClient` (the same calls), `TeamKeys` (a key per label; android: Keystore aliases), `writeUntilIfDue(untilFromStore)`, `isLibraryQR` / `QrScanner` accept lbt1 | the product's WireClient, DeviceKeys of the part, vectors/team |
+| apple | `TeamClient` (the same calls), `TeamKeys` (Keychain items per label), PBKDF2 through CommonCrypto, `writeUntilIfDue` from StoreKit entitlements, `isLibraryQR` / `scannerAccepts` accept lbt1 | as above |
+| .NET Android, desktop | not in 0.27.0 (the next release, from the same vectors) | - |
+| every part | the cases of `vectors/team/cases.json`: name normalization, PBKDF2 to M/Kenc/Kauth, the R blob, R's scalar to its public key, the add signed by R, the until text, lbd1, the window blob, lbt1/lbi1 links, token nonces | - |
+
+Product-to-product connections: none (a product mounts `teams.handle` beside its own routes and supplies the TeamStore and the window; the window's far side, Rai's auth module, is the product's deploy layer).

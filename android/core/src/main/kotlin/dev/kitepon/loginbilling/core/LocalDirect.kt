@@ -167,11 +167,11 @@ fun makeQr(id: String, key: ByteArray, addresses: List<String>, port: Int, hash:
 }
 
 /**
- * 1.53 (11.12, 1.55, 1.57): true for exactly what the library's own scanners accept: the join link of a browser (lbw1), the join link and the bare lbq4 text.
+ * 1.53 (11.12, 1.55, 1.57, 1.64): true for exactly what the library's own scanners accept: the join link of a browser (lbw1), the join link and the bare lbq4 text, the team's join link (lbt1; a product hands it to the TeamClient, not to answer).
  * An in-app reader hands every scanned text here first and, when true, to answer; it never matches the library's forms itself. The scanners use this very function.
  */
 fun isLibraryQR(text: String): Boolean =
-    isBrowserQR(text) || isCodeQR(text) || isReturnQR(text) || ((text.startsWith("lbq4:") || text.startsWith(JOIN_PREFIX)) && runCatching { parseQr(text) }.isSuccess)
+    isBrowserQR(text) || isCodeQR(text) || isReturnQR(text) || isTeamQR(text) || ((text.startsWith("lbq4:") || text.startsWith(JOIN_PREFIX)) && runCatching { parseQr(text) }.isSuccess)
 
 /** 1.57: true for a browser's join link that [parseBrowserQr] takes (the bare lbw1 text is not one). */
 fun isBrowserQR(text: String): Boolean = text.startsWith(JOIN_PREFIX) && runCatching { parseBrowserQr(text) }.isSuccess

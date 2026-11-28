@@ -1,6 +1,6 @@
 {
   "name": "@kitepon/login-billing",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "private": true,
   "type": "module",
   "description": "Shared login and billing library: the server part of the keyholes (WebCrypto only) and the browser part.",
@@ -15,11 +15,16 @@
     "./web": {
       "types": "./dist/web/index.d.ts",
       "default": "./dist/web/index.js"
+    },
+    "./window-broker": {
+      "types": "./dist/window-broker/index.d.ts",
+      "default": "./dist/window-broker/index.js"
     }
   },
   "files": [
     "dist/server",
     "dist/web",
+    "dist/window-broker",
     "!dist/**/*.test.*"
   ],
   "scripts": {

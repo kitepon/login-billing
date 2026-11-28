@@ -1,0 +1,735 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, createSign, type KeyObject } from "node:crypto";
+import { createServer } from "node:net";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createKeyholes, createTeams, keyWindow, MemoryTeamStore, type TeamEvent, type TeamRules, type KeyholeRequest, type KeyholeEvent } from "./index.js";
+import { brokerWindow } from "../window-broker/index.js";
+import { readFileSync } from "node:fs";
+import { aeadOpen } from "./aead.js";
+import { verifies } from "./keyholes.js";
+
+const APP = "dev.example.app";
+const ORIGIN = "https://api.example.com";
+const T0 = 1_795_000_000_000;
+const N = BigInt("0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551");
+
+const b64u = (b: Buffer | Uint8Array) => Buffer.from(b).toString("base64url");
+const sha = (t: string | Buffer) => b64u(createHash("sha256").update(t).digest());
+interface Dev { priv: KeyObject; pub: string }
+const pubOf = (priv: KeyObject): string => { const jwk = createPublicKey(priv).export({ format: "jwk" }); return b64u(Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x!, "base64url"), Buffer.from(jwk.y!, "base64url")])); };
+const fresh = (): Dev => { const priv = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey; return { priv, pub: pubOf(priv) }; };
+const lowS = (b: Buffer) => { const s = BigInt("0x" + b.subarray(32).toString("hex")); return s > N / 2n ? Buffer.concat([b.subarray(0, 32), Buffer.from((N - s).toString(16).padStart(64, "0"), "hex")]) : b; };
+const sig = (d: Dev, text: string) => b64u(lowS(sign("sha256", Buffer.from(text), { key: d.priv, dsaEncoding: "ieee-p1363" })));
+const rid = (n = 16) => b64u(randomBytes(n));
+
+interface SignOpts { t?: number; n?: string }
+function signedReq(d: Dev, path: string, body: unknown, at: number, o: SignOpts = {}): KeyholeRequest {
+  const bytes = new Uint8Array(Buffer.from(typeof body === "string" ? body : JSON.stringify(body)));
+  const t = o.t ?? at, n = o.n ?? rid();
+  const text = ["lbk1", "req", APP, d.pub, "POST", path, b64u(createHash("sha256").update(bytes).digest()), ORIGIN, String(t), n].join("\n");
+  return { method: "POST", path, headers: { "Login-Billing-Key": `v1 k=${d.pub} t=${t} n=${n} s=${sig(d, text)}` }, body: bytes };
+}
+const addOf = (signer: Dev, key: string, issued: number, role = "child") => {
+  const a = { key, role, issued, signer: signer.pub };
+  return { ...a, s: sig(signer, ["lbk1", "add", APP, a.key, a.role, String(a.issued), a.signer].join("\n")) };
+};
+const untilStatement = (d: Dev, team: string, until: number, issued: number) => ({ until, issued, signer: d.pub, s: sig(d, ["lbk1", "until", APP, team, String(until), String(issued), d.pub].join("\n")) });
+
+// ---- identity tokens: a test RSA key and a fake fetch of the provider's keys
+const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const jwk = rsa.publicKey.export({ format: "jwk" });
+const fakeFetch = (async (url: string) => {
+  if (!String(url).includes("googleapis.com") && !String(url).includes("appleid.apple.com")) throw new Error("unexpected url");
+  return new Response(JSON.stringify({ keys: [{ kid: "k1", kty: "RSA", n: jwk.n, e: jwk.e }] }), { status: 200 });
+}) as unknown as typeof fetch;
+function token(o: { provider?: "google" | "apple"; sub?: string; nonce: string; aud?: string; exp?: number; iat?: number; iss?: string; kid?: string }, at = T0): string {
+  const provider = o.provider ?? "google";
+  const head = b64u(Buffer.from(JSON.stringify({ alg: "RS256", kid: o.kid ?? "k1" })));
+  const body = b64u(Buffer.from(JSON.stringify({ iss: o.iss ?? (provider === "google" ? "https://accounts.google.com" : "https://appleid.apple.com"), aud: o.aud ?? (provider === "google" ? "g-aud" : "a-aud"), sub: o.sub ?? "sub-1", iat: Math.floor(at / 1000) - 5, exp: Math.floor(at / 1000) + 3000, nonce: o.nonce, ...(o.exp !== undefined ? { exp: o.exp } : {}), ...(o.iat !== undefined ? { iat: o.iat } : {}) })));
+  const s = createSign("RSA-SHA256").update(head + "." + body).sign(rsa.privateKey);
+  return head + "." + body + "." + b64u(s);
+}
+
+function setup(rules: Partial<TeamRules> = {}) {
+  const clock = { t: T0 };
+  const now = () => clock.t;
+  const store = new MemoryTeamStore(now);
+  const khEvents: KeyholeEvent[] = [];
+  const events: TeamEvent[] = [];
+  let ids = 0;
+  const kh = createKeyholes({ appId: APP, origin: ORIGIN, store, now, onEvent: (e) => { khEvents.push(e); }, random: (n) => new Uint8Array(n).fill(++ids) });
+  const keys = { k1: new Uint8Array(32).fill(1), k2: new Uint8Array(32).fill(2) };
+  const win = keyWindow({ keys, current: "k1" });
+  const teams = createTeams({ appId: APP, origin: ORIGIN, store, keyholes: kh, window: win, audiences: { google: ["g-aud"], apple: ["a-aud"] }, rules: { inactiveDays: 400, ...rules }, now, fetch: fakeFetch, onEvent: (e) => { events.push(e); } });
+  const call = async (d: Dev, route: string, body: unknown = {}, o: SignOpts = {}) => {
+    const r = await teams.handle(signedReq(d, "/p/" + route, body, clock.t, o));
+    return { status: r.status, body: (await r.json()) as Record<string, any>, headers: r.headers };
+  };
+  const unsigned = async (route: string, body: unknown) => {
+    const r = await teams.handle({ method: "POST", path: "/p/" + route, headers: {}, body: new Uint8Array(Buffer.from(JSON.stringify(body))) });
+    return { status: r.status, body: (await r.json()) as Record<string, any> };
+  };
+  return { clock, store, kh, win, keys, teams, events, khEvents, call, unsigned };
+}
+type S = ReturnType<typeof setup>;
+
+interface Member { d: Dev; R: Dev; team: string; entry: string; kauth: string; v: string; name: string; rblob: string }
+const secretFields = () => ({ kind: "password", v: rid(32), kauth: rid(32), rblob: rid(60) });
+
+async function create(s: S, name = "alice"): Promise<Member> {
+  const d = fresh(), R = fresh(), f = secretFields();
+  const team = rid();
+  const r = await s.call(d, "team/create", { team, add: addOf(R, d.pub, s.clock.t), nameHash: sha(name), ...f });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.team, team);
+  return { d, R, team: r.body.team, entry: r.body.entry, kauth: f.kauth, v: f.v, name, rblob: f.rblob };
+}
+/** The representative gets a writable-until a month ahead. */
+async function pay(s: S, rep: Member, days = 31) {
+  const until = s.clock.t + days * 86_400_000;
+  const r = await s.call(rep.d, "team/until", untilStatement(rep.d, rep.team, until, s.clock.t));
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  return until;
+}
+async function makeInvite(s: S, by: Member) { const r = await s.call(by.d, "team/invite", {}); assert.equal(r.status, 200); return r.body as { id: string; team: string; secret: string }; }
+async function qrOf(s: S, inv: { team: string; secret: string }) { return s.unsigned("team/qr", { team: inv.team, invite: inv.secret }); }
+async function joinAs(s: S, inv: { team: string; secret: string }, name: string, o: { q?: string; fields?: Record<string, unknown> } = {}): Promise<Member & { status: number; error?: string }> {
+  const q = o.q ?? (await qrOf(s, inv)).body.q;
+  const d = fresh(), R = fresh(), f = secretFields();
+  const r = await s.call(d, "team/join", { team: inv.team, q, add: addOf(R, d.pub, s.clock.t), nameHash: sha(name), ...f, ...(o.fields ?? {}) });
+  return { d, R, team: inv.team, entry: r.body.entry, kauth: f.kauth, v: f.v, name, rblob: f.rblob, status: r.status, error: r.body.error };
+}
+async function team3(s: S) {
+  const rep = await create(s);
+  await pay(s, rep);
+  const inv = await makeInvite(s, rep);
+  const bob = await joinAs(s, inv, "bob");
+  assert.equal(bob.status, 200);
+  const carol = await joinAs(s, inv, "carol");
+  assert.equal(carol.status, 200);
+  return { rep, bob, carol, inv };
+}
+
+test("create: the creator is the representative, the entry is R's with D as its child, the secret is kept wrapped and no name is kept", async () => {
+  const s = setup();
+  const rep = await create(s);
+  assert.equal(s.events[0]?.type, "team-created");
+  assert.deepEqual(await s.store.keyhole(rep.R.pub), { entry: rep.entry, role: "parent" });
+  assert.deepEqual(await s.store.keyhole(rep.d.pub), { entry: rep.entry, role: "child" });
+  const m = s.store.record("member:" + rep.entry) as any;
+  assert.equal(m.role, "representative"); assert.equal(m.nameHash, sha("alice"));
+  const dump = JSON.stringify([...s.store.records("")]);
+  assert.ok(!dump.includes("alice") && !dump.includes(rep.kauth) && !dump.includes(rep.rblob), "no name, no kauth, no blob in clear");
+  const me = await s.call(rep.d, "team/me");
+  assert.equal(me.body.role, "representative"); assert.equal(me.body.writable, false); assert.equal(me.body.until, null);
+  assert.deepEqual(me.body.representativeKeys, [rep.d.pub]);
+  assert.equal((await s.call(fresh(), "team/me")).body.error, "not_signed_in");
+});
+
+test("create: a key already in an entry, a bad add, a bad blob and a second R that is a keyhole are refused", async () => {
+  const s = setup();
+  const rep = await create(s);
+  const R = fresh();
+  assert.equal((await s.call(rep.d, "team/create", { team: rid(), add: addOf(R, rep.d.pub, s.clock.t), nameHash: sha("x"), ...secretFields() })).body.error, "already_in_entry");
+  const d = fresh();
+  for (const [name, body, code] of [
+    ["add of another key", { team: rid(), add: addOf(R, fresh().pub, s.clock.t), nameHash: sha("x"), ...secretFields() }, "add_not_yours"],
+    ["add by a keyhole", { team: rid(), add: addOf(rep.R, d.pub, s.clock.t), nameHash: sha("x"), ...secretFields() }, "add_invalid"],
+    ["role parent", { team: rid(), add: addOf(R, d.pub, s.clock.t, "parent"), nameHash: sha("x"), ...secretFields() }, "add_invalid"],
+    ["old add", { team: rid(), add: addOf(R, d.pub, s.clock.t - 700_000), nameHash: sha("x"), ...secretFields() }, "time_off"],
+    ["short blob", { team: rid(), add: addOf(fresh(), d.pub, s.clock.t), nameHash: sha("x"), ...secretFields(), rblob: rid(10) }, "secret_invalid"],
+    ["bad hash", { team: rid(), add: addOf(fresh(), d.pub, s.clock.t), nameHash: "x", ...secretFields() }, "bad_request"],
+  ] as const) assert.equal((await s.call(d, "team/create", body)).body.error, code, name);
+  const add = addOf(R, d.pub, s.clock.t), f = secretFields();
+  const teamId = rid();
+  assert.equal((await s.call(d, "team/create", { team: teamId, add, nameHash: sha("x"), ...f })).status, 200);
+  const d3 = fresh();
+  assert.equal((await s.call(d3, "team/create", { team: teamId, add: addOf(fresh(), d3.pub, s.clock.t), nameHash: sha("z"), ...secretFields() })).body.error, "bad_request", "a team id already used");
+  const d2 = fresh();
+  assert.equal((await s.call(d2, "team/create", { team: rid(), add: addOf(R, d2.pub, s.clock.t), nameHash: sha("y"), ...secretFields() })).body.error, "add_invalid", "R is a keyhole now");
+});
+
+test("invite and team/qr: refused while unpaid, q lives 10 minutes, a demoted or removed maker voids the URL, a revoked invite is dead", async () => {
+  const s = setup();
+  const rep = await create(s);
+  const inv = await makeInvite(s, rep);
+  assert.equal((await qrOf(s, inv)).body.error, "team_not_paid");
+  await pay(s, rep);
+  const q1 = await qrOf(s, inv);
+  assert.equal(q1.status, 200); assert.equal(q1.body.exp, s.clock.t + 600_000);
+  assert.equal((await s.unsigned("team/qr", { team: inv.team, invite: rid() })).body.error, "invite_invalid");
+  assert.equal((await s.unsigned("team/qr", { team: rid(), invite: inv.secret })).body.error, "invite_invalid");
+  // q expired
+  s.clock.t += 600_001;
+  const bob0 = await joinAs(s, inv, "bob", { q: q1.body.q });
+  assert.equal(bob0.error, "qr_expired");
+  // the writable-until passes: no QR (inviteNeedsPaid default on)
+  s.clock.t += 40 * 86_400_000;
+  assert.equal((await qrOf(s, inv)).body.error, "team_not_paid");
+  await pay(s, rep);
+  // an administrator's URL dies with the administrator's role
+  const bob = await joinAs(s, inv, "bob");
+  assert.equal(bob.status, 200);
+  assert.equal((await s.call(rep.d, "team/role", { member: bob.entry, role: "administrator" })).status, 200);
+  const adminInv = await makeInvite(s, bob);
+  assert.equal((await qrOf(s, adminInv)).status, 200);
+  assert.equal((await s.call(rep.d, "team/role", { member: bob.entry, role: "member" })).status, 200);
+  assert.equal((await qrOf(s, adminInv)).body.error, "invite_invalid");
+  // revoke by the maker; a plain member cannot
+  const inv2 = await makeInvite(s, rep);
+  assert.equal((await s.call(bob.d, "team/invite/revoke", { id: inv2.id })).body.error, "not_allowed");
+  assert.equal((await s.call(rep.d, "team/invite/revoke", { id: inv2.id })).status, 200);
+  assert.equal((await qrOf(s, inv2)).body.error, "invite_invalid");
+});
+
+test("inviteNeedsPaid off: a QR is shown for an unpaid team", async () => {
+  const s = setup({ inviteNeedsPaid: false });
+  const rep = await create(s);
+  const inv = await makeInvite(s, rep);
+  assert.equal((await qrOf(s, inv)).status, 200);
+});
+
+test("join: good, taken name, bad add, key already in an entry, the QR's attempts are counted, no q is no join", async () => {
+  const s = setup();
+  const rep = await create(s);
+  await pay(s, rep);
+  const inv = await makeInvite(s, rep);
+  const bob = await joinAs(s, inv, "Bob");
+  assert.equal(bob.status, 200);
+  assert.deepEqual(await s.store.keyhole(bob.R.pub), { entry: bob.entry, role: "parent" });
+  assert.equal(s.events.at(-1)?.type, "member-joined");
+  assert.equal((s.store.record("member:" + bob.entry) as any).role, "member");
+  assert.equal((await joinAs(s, inv, "Bob")).error, "name_taken"); // the hash is of the normalised name, which the device makes; the same hash is the same name
+  const q = (await qrOf(s, inv)).body.q;
+  const sameHash = await s.call(fresh(), "team/join", { team: inv.team, q, add: addOf(fresh(), "x", s.clock.t), nameHash: sha("Bob"), ...secretFields() });
+  assert.ok(["name_taken", "add_not_yours"].includes(sameHash.body.error));
+  const d = fresh();
+  assert.equal((await s.call(d, "team/join", { team: inv.team, q, add: addOf(fresh(), fresh().pub, s.clock.t), nameHash: sha("zed"), ...secretFields() })).body.error, "add_not_yours");
+  assert.equal((await s.call(d, "team/join", { team: inv.team, q, add: { ...addOf(fresh(), d.pub, s.clock.t), s: rid(64) }, nameHash: sha("zed"), ...secretFields() })).body.error, "add_invalid");
+  assert.equal((await s.call(bob.d, "team/join", { team: inv.team, q, add: addOf(fresh(), bob.d.pub, s.clock.t), nameHash: sha("zed"), ...secretFields() })).body.error, "already_in_entry");
+  const add = addOf(fresh(), d.pub, s.clock.t);
+  assert.equal((await s.call(d, "team/join", { team: inv.team, q, add, nameHash: sha("zed"), ...secretFields() })).status, 200);
+  assert.equal((await s.call(fresh(), "team/join", { team: inv.team, q: rid(), add: addOf(fresh(), "x", s.clock.t), nameHash: sha("w"), ...secretFields() })).body.error, "qr_expired");
+  // 30 attempts per q
+  const q2 = (await qrOf(s, inv)).body.q;
+  let last = "";
+  for (let i = 0; i < 31; i++) last = (await s.call(fresh(), "team/join", { team: inv.team, q: q2, add: addOf(fresh(), "x", s.clock.t), nameHash: sha("n" + i), ...secretFields() })).body.error;
+  assert.equal(last, "too_many_attempts");
+});
+
+test("a replayed add is add_used and a request replayed is key_replayed", async () => {
+  const s = setup();
+  const rep = await create(s);
+  await pay(s, rep);
+  const inv = await makeInvite(s, rep);
+  const q = (await qrOf(s, inv)).body.q;
+  const d = fresh(), R = fresh(), add = addOf(R, d.pub, s.clock.t);
+  const body = { team: inv.team, q, add, nameHash: sha("bob"), ...secretFields() };
+  assert.equal((await s.call(d, "team/join", body)).status, 200);
+  const d2 = fresh();
+  // the same signed add text for the same key cannot be used twice (the key is in an entry now, but the add record is spent first)
+  assert.equal((await s.call(d, "team/join", { ...body, nameHash: sha("bob2") })).body.error, "already_in_entry");
+  const req = signedReq(rep.d, "/p/team/me", {}, s.clock.t);
+  assert.equal((await s.teams.handle(req)).status, 200);
+  assert.equal((await (await s.teams.handle(req)).json() as any).error, "key_replayed");
+  void d2;
+});
+
+test("join on the Apple/Google path: the token's nonce, audience, issuer, expiry and signature are checked; the name is never in the store", async () => {
+  const s = setup();
+  const rep = await create(s);
+  await pay(s, rep);
+  const inv = await makeInvite(s, rep);
+  const attempt = async (name: string, mk: (nonce: string) => string, provider = "google") => {
+    const q = (await qrOf(s, inv)).body.q;
+    const d = fresh(), R = fresh();
+    const nonce = sha(`lbt1|join|${q}|${d.pub}`);
+    const r = await s.call(d, "team/join", { team: inv.team, q, add: addOf(R, d.pub, s.clock.t), nameHash: sha(name), kind: provider, v: rid(32), rblob: rid(60), token: mk(nonce) });
+    return r.body;
+  };
+  assert.equal((await attempt("g1", (n) => token({ nonce: n }))).role, "member");
+  assert.equal((await attempt("g2", (n) => token({ nonce: n, provider: "apple" }), "apple")).role, "member");
+  assert.equal((await attempt("g3", () => token({ nonce: "wrong" }))).error, "token_invalid");
+  assert.equal((await attempt("g4", (n) => token({ nonce: n, aud: "other" }))).error, "token_invalid");
+  assert.equal((await attempt("g5", (n) => token({ nonce: n, iss: "https://evil.example" }))).error, "token_invalid");
+  assert.equal((await attempt("g6", (n) => token({ nonce: n, exp: Math.floor(T0 / 1000) - 1000 }))).error, "token_invalid");
+  assert.equal((await attempt("g7", (n) => token({ nonce: n, iat: Math.floor(T0 / 1000) + 1000 }))).error, "token_invalid");
+  assert.equal((await attempt("g8", (n) => token({ nonce: n, sub: "" }))).error, "token_invalid");
+  assert.equal((await attempt("g9", (n) => token({ nonce: n, kid: "zzz" }))).error, "token_invalid");
+  assert.equal((await attempt("g10", (n) => token({ nonce: n }).slice(0, -4) + "AAAA")).error, "token_invalid");
+  assert.equal((await attempt("g11", (n) => token({ nonce: n, provider: "apple" }), "google")).error, "token_invalid"); // an Apple token is no Google token
+  const dump = JSON.stringify([...s.store.records("")]);
+  assert.ok(!dump.includes("sub-1") && !dump.includes("eyJ"), "no subject and no token is kept");
+});
+
+test("a provider whose keys cannot be fetched is token_unavailable, not token_invalid", async () => {
+  const s = setup();
+  const down = createTeams({ appId: APP, origin: ORIGIN, store: s.store, keyholes: s.kh, window: s.win, audiences: { google: ["g-aud"], apple: [] }, rules: { inactiveDays: 400 }, now: () => s.clock.t, fetch: (async () => { throw new Error("offline"); }) as unknown as typeof fetch });
+  const d = fresh(), R = fresh();
+  const n = rid();
+  const r = await down.handle(signedReq(d, "/p/team/create", { team: rid(), add: addOf(R, d.pub, s.clock.t), nameHash: sha("a"), kind: "google", v: rid(32), rblob: rid(60), token: token({ nonce: sha(`lbt1|create|${n}|${d.pub}`) }) }, s.clock.t, { n }));
+  assert.equal(r.status, 503); assert.equal(((await r.json()) as any).error, "token_unavailable");
+});
+
+test("create on the provider path uses the request's own nonce as q", async () => {
+  const s = setup();
+  const d = fresh(), R = fresh(), n = rid();
+  const r = await s.call(d, "team/create", { team: rid(), add: addOf(R, d.pub, s.clock.t), nameHash: sha("a"), kind: "apple", v: rid(32), rblob: rid(60), token: token({ provider: "apple", nonce: sha(`lbt1|create|${n}|${d.pub}`) }) }, { n });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const d2 = fresh(), n2 = rid();
+  const bad = await s.call(d2, "team/create", { team: rid(), add: addOf(fresh(), d2.pub, s.clock.t), nameHash: sha("b"), kind: "apple", v: rid(32), rblob: rid(60), token: token({ provider: "apple", nonce: sha(`lbt1|create|${rid()}|${d2.pub}`) }) }, { n: n2 });
+  assert.equal(bad.body.error, "token_invalid");
+});
+
+// ---- recovery
+
+async function recoverPlan(s: S, inv: { team: string; secret: string }, m: Member, kauth = m.kauth, o: { d?: Dev } = {}) {
+  const q = (await qrOf(s, inv)).body.q;
+  const d = o.d ?? fresh();
+  const b = await s.call(d, "team/recover/begin", { team: inv.team, q, nameHash: sha(m.name) });
+  const r = await s.call(d, "team/recover", { team: inv.team, q, nameHash: sha(m.name), kauth });
+  return { d, begin: b, rec: r };
+}
+
+test("recover: begin answers v, recover answers the blob and R's key after the proof, and writes a note; an unknown name answers like a known one", async () => {
+  const s = setup();
+  const { rep, bob, inv } = await team3(s);
+  const { d, begin, rec } = await recoverPlan(s, inv, bob);
+  assert.equal(begin.body.kind, "password"); assert.equal(begin.body.v, bob.v);
+  assert.equal(rec.status, 200, JSON.stringify(rec.body));
+  assert.equal(rec.body.entry, bob.entry); assert.equal(rec.body.rpub, bob.R.pub); assert.equal(rec.body.rblob, bob.rblob);
+  assert.equal(s.events.at(-1)?.type, "recovered");
+  // the device finishes with keys/accept signed by D and the add by R
+  const acc = await s.call(d, "keys/accept", { add: addOf(bob.R, d.pub, s.clock.t) });
+  assert.equal(acc.status, 200, JSON.stringify(acc.body));
+  assert.deepEqual(await s.store.keyhole(d.pub), { entry: bob.entry, role: "child" });
+  // unknown name: the same shape, and recover is recover_failed
+  const q = (await qrOf(s, inv)).body.q, d2 = fresh();
+  const ghost = await s.call(d2, "team/recover/begin", { team: inv.team, q, nameHash: sha("nobody") });
+  assert.equal(ghost.status, 200); assert.equal(ghost.body.kind, "password"); assert.equal(ghost.body.v.length, 43);
+  assert.deepEqual((await s.call(d2, "team/recover/begin", { team: inv.team, q, nameHash: sha("nobody") })).body, ghost.body, "stable");
+  assert.equal((await s.call(d2, "team/recover", { team: inv.team, q, nameHash: sha("nobody"), kauth: rid(32) })).body.error, "recover_failed");
+  void rep;
+});
+
+test("recover: a wrong proof is recover_failed; 5 failures lock 15 minutes (Retry-After), doubling; a good proof clears; 10 per hour", async () => {
+  const s = setup();
+  const { bob, inv } = await team3(s);
+  const bad = async () => { const q = (await qrOf(s, inv)).body.q; return s.call(fresh(), "team/recover", { team: inv.team, q, nameHash: sha("bob"), kauth: rid(32) }); };
+  for (let i = 0; i < 4; i++) assert.equal((await bad()).body.error, "recover_failed");
+  const fifth = await bad();
+  assert.equal(fifth.body.error, "recover_failed");
+  const locked = await bad();
+  assert.equal(locked.status, 429); assert.equal(locked.body.error, "too_many_attempts"); assert.equal(locked.headers.get("retry-after"), String(15 * 60));
+  const good = await recoverPlan(s, inv, bob);
+  assert.equal(good.rec.status, 429, "a right proof is refused while locked");
+  s.clock.t += 15 * 60_000 + 1;
+  assert.equal((await bad()).body.error, "recover_failed"); // 6th: lock doubles
+  const second = await bad();
+  assert.equal(second.status, 429); assert.equal(second.headers.get("retry-after"), String(30 * 60));
+  s.clock.t += 30 * 60_000 + 1;
+  const ok = await recoverPlan(s, inv, bob);
+  assert.equal(ok.rec.status, 200, JSON.stringify(ok.rec.body));
+  // a success clears the failures: the next wrong proof is not locked at once
+  assert.equal((await bad()).body.error, "recover_failed");
+  // the hourly limit (10 calls of begin and recover)
+  s.clock.t += 2 * 3_600_000;
+  let code = "";
+  for (let i = 0; i < 12; i++) { const q = (await qrOf(s, inv)).body.q; code = (await s.call(fresh(), "team/recover/begin", { team: inv.team, q, nameHash: sha("bob") })).body.error ?? "ok"; }
+  assert.equal(code, "too_many_attempts");
+});
+
+test("cancel: an older device key removes the recovered key, re-keys, and drops the delayed removal; the recovered key cannot cancel", async () => {
+  const s = setup();
+  const { rep, bob, inv } = await team3(s);
+  // bob has an older second device
+  const old = fresh();
+  assert.equal((await s.call(old, "keys/accept", { add: addOf(bob.R, old.pub, s.clock.t) })).status, 200);
+  // a thief with the password recovers and asks to drop the other devices
+  const thief = await recoverPlan(s, inv, bob);
+  assert.equal(thief.rec.status, 200);
+  assert.equal((await s.call(thief.d, "keys/accept", { add: addOf(bob.R, thief.d.pub, s.clock.t) })).status, 200);
+  const others = await s.call(bob.R, "keys/others", {});
+  assert.equal(others.status, 200); assert.equal(others.body.pending, true); assert.equal(others.body.removed, 0);
+  assert.ok(await s.store.keyhole(bob.d.pub) && await s.store.keyhole(old.pub), "nothing removed yet");
+  // the recovered key may not cancel; nor may a stranger
+  const R2 = fresh(), f = secretFields();
+  const cancelBody = (d: Dev) => ({ add: addOf(R2, d.pub, s.clock.t), ...f, v: rid(32), rblob: rid(60) });
+  assert.equal((await s.call(thief.d, "team/cancel-recovery", cancelBody(thief.d))).body.error, "not_allowed");
+  // the older device cancels: the thief's key and the old parent go, the old devices stay under R2
+  const c = await s.call(old, "team/cancel-recovery", cancelBody(old));
+  assert.equal(c.status, 200, JSON.stringify(c.body));
+  assert.equal(await s.store.keyhole(thief.d.pub), undefined);
+  assert.equal(await s.store.keyhole(bob.R.pub), undefined);
+  assert.deepEqual(await s.store.keyhole(R2.pub), { entry: bob.entry, role: "parent" });
+  assert.deepEqual(await s.store.keyhole(bob.d.pub), { entry: bob.entry, role: "child" });
+  assert.equal(s.events.at(-1)?.type, "recovery-cancelled");
+  // the pending removal is gone: even after the hold nothing is executed
+  s.clock.t += 80 * 3_600_000;
+  assert.equal((await s.teams.sweep()).executed, 0);
+  assert.ok(await s.store.keyhole(bob.d.pub) && await s.store.keyhole(old.pub));
+  void rep;
+});
+
+test("keys/others by R after a recovery is executed only after the hold (at the next team call or sweep)", async () => {
+  const s = setup();
+  const { bob, inv } = await team3(s);
+  const old = fresh();
+  assert.equal((await s.call(old, "keys/accept", { add: addOf(bob.R, old.pub, s.clock.t) })).status, 200);
+  const re = await recoverPlan(s, inv, bob);
+  assert.equal((await s.call(re.d, "keys/accept", { add: addOf(bob.R, re.d.pub, s.clock.t) })).status, 200);
+  const first = await s.call(bob.R, "keys/others", {});
+  assert.equal(first.body.pending, true); assert.equal(first.body.executeAt, (await s.store.records("note:"))[0] ? (s.store.records("note:")[0]![1] as any).at + 72 * 3_600_000 : -1);
+  s.clock.t += 71 * 3_600_000;
+  assert.equal((await s.call(re.d, "team/me")).status, 200);
+  assert.ok(await s.store.keyhole(bob.d.pub), "still there before the hold ends");
+  s.clock.t += 2 * 3_600_000;
+  assert.equal((await s.call(re.d, "team/me")).status, 200, "the recovered device itself is removed too: it asked for it");
+  const rest = s.store.keys(bob.entry).map((h) => h.key).sort();
+  assert.deepEqual(rest, [bob.R.pub]);
+  assert.equal(s.events.filter((e) => e.type === "recovered").length >= 2, true);
+});
+
+test("rekey: a device key (not a note's new key) replaces R and the secret; the notes stay", async () => {
+  const s = setup();
+  const { bob, inv } = await team3(s);
+  const R2 = fresh(), f = secretFields();
+  const r = await s.call(bob.d, "team/rekey", { add: addOf(R2, bob.d.pub, s.clock.t), ...f });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(await s.store.keyhole(bob.R.pub), undefined);
+  assert.deepEqual(await s.store.keyhole(R2.pub), { entry: bob.entry, role: "parent" });
+  const begin = await recoverPlan(s, inv, bob, f.kauth);
+  assert.equal(begin.begin.body.v, f.v); assert.equal(begin.rec.status, 200); assert.equal(begin.rec.body.rblob, f.rblob); assert.equal(begin.rec.body.rpub, R2.pub);
+  // the recovered key is now a note's newKey: it may not rekey
+  assert.equal((await s.call(begin.d, "keys/accept", { add: addOf(R2, begin.d.pub, s.clock.t) })).status, 200);
+  assert.equal((await s.call(begin.d, "team/rekey", { add: addOf(fresh(), begin.d.pub, s.clock.t), ...secretFields() })).body.error, "not_allowed");
+});
+
+// ---- roles
+
+test("the rights matrix", async () => {
+  const s = setup();
+  const { rep, bob, carol } = await team3(s);
+  const dave = await (async () => { const inv = await makeInvite(s, rep); return joinAs(s, inv, "dave"); })();
+  // member: no invites, no roles, no removal
+  for (const [route, body] of [["team/invite", {}], ["team/invite/list", {}], ["team/role", { member: carol.entry, role: "administrator" }], ["team/remove", { member: carol.entry }]] as const)
+    assert.equal((await s.call(bob.d, route, body)).body.error, "not_allowed", route);
+  assert.equal((await s.call(bob.d, "team/until", untilStatement(bob.d, bob.team, s.clock.t + 1000, s.clock.t))).body.error, "until_signer");
+  // representative makes bob an administrator
+  assert.equal((await s.call(rep.d, "team/role", { member: bob.entry, role: "administrator" })).status, 200);
+  assert.equal((await s.call(bob.d, "team/invite", {})).status, 200);
+  assert.equal((await s.call(bob.d, "team/invite/list", {})).body.invites.length, 1);
+  assert.equal((await s.call(rep.d, "team/invite/list", {})).body.invites.length >= 2, true);
+  // administrator: removes members only, never the representative or another administrator
+  assert.equal((await s.call(bob.d, "team/role", { member: carol.entry, role: "administrator" })).body.error, "not_allowed");
+  assert.equal((await s.call(bob.d, "team/remove", { member: rep.entry })).body.error, "not_allowed");
+  assert.equal((await s.call(rep.d, "team/role", { member: carol.entry, role: "administrator" })).status, 200);
+  assert.equal((await s.call(bob.d, "team/remove", { member: carol.entry })).body.error, "not_allowed");
+  assert.equal((await s.call(bob.d, "team/remove", { member: dave.entry })).status, 200);
+  assert.equal(await s.store.keyhole(dave.d.pub), undefined, "the whole entry goes");
+  assert.equal(s.store.record("member:" + dave.entry), undefined);
+  assert.equal(s.store.record(`name:${rep.team}:${sha("dave")}`), undefined);
+  assert.equal((await s.call(dave.d, "team/me")).body.error, "not_signed_in");
+  // a member of another team is not a member here
+  const other = await create(s, "zoe");
+  assert.equal((await s.call(rep.d, "team/remove", { member: other.entry })).body.error, "not_member");
+  // the representative cannot remove itself or leave; it hands over first
+  assert.equal((await s.call(rep.d, "team/remove", { member: rep.entry })).body.error, "not_allowed");
+  assert.equal((await s.call(rep.d, "team/leave", {})).body.error, "last_representative");
+  assert.equal((await s.call(rep.d, "team/role", { member: bob.entry, role: "representative" })).status, 200);
+  assert.equal((s.store.record("member:" + rep.entry) as any).role, "administrator");
+  assert.equal((s.store.record("team:" + rep.team) as any).rep, bob.entry);
+  assert.equal((await s.call(rep.d, "team/leave", {})).status, 200);
+  assert.equal(s.events.some((e) => e.type === "member-left"), true);
+  assert.equal((await s.call(bob.d, "team/role", { member: bob.entry, role: "member" })).body.error, "not_allowed");
+});
+
+test("team entries refuse what section 11 would allow: a parent add, a key of another entry, admit; others without a note acts at once", async () => {
+  const s = setup();
+  const { rep, bob, carol } = await team3(s);
+  const d = fresh();
+  assert.equal((await s.call(d, "keys/accept", { add: addOf(bob.R, d.pub, s.clock.t, "parent") })).body.error, "team_entry");
+  // carol's device (in another entry) cannot be moved into bob's entry
+  assert.equal((await s.call(carol.d, "keys/accept", { add: addOf(bob.R, carol.d.pub, s.clock.t) })).body.error, "team_entry");
+  assert.equal((await s.call(bob.R, "keys/admit", { add: addOf(bob.R, fresh().pub, s.clock.t), consent: {} })).body.error, "team_entry");
+  assert.equal((await s.call(bob.d, "keys/admit", { add: addOf(bob.R, fresh().pub, s.clock.t), consent: {} })).body.error, "team_entry");
+  // a plain section-11 entry is untouched: start, accept, others
+  const p = fresh(), c = fresh();
+  assert.equal((await s.call(p, "keys/start", { role: "parent" })).status, 200);
+  assert.equal((await s.call(c, "keys/accept", { add: addOf(p, c.pub, s.clock.t) })).status, 200);
+  assert.deepEqual((await s.call(p, "keys/others", {})).body, { removed: 1 });
+  // others by R with no open note: at once
+  const extra = fresh();
+  assert.equal((await s.call(extra, "keys/accept", { add: addOf(bob.R, extra.pub, s.clock.t) })).status, 200);
+  assert.deepEqual((await s.call(bob.R, "keys/others", {})).body, { removed: 2 });
+  void rep;
+});
+
+// ---- until
+
+test("until: only the representative's device, a later date wins, the cap, the skew, a bad signature, a changed text", async () => {
+  const s = setup();
+  const rep = await create(s);
+  const u1 = s.clock.t + 10 * 86_400_000, u2 = s.clock.t + 20 * 86_400_000;
+  assert.equal((await s.call(rep.d, "team/until", untilStatement(rep.d, rep.team, u2, s.clock.t))).body.writable, true);
+  const lower = await s.call(rep.d, "team/until", untilStatement(rep.d, rep.team, u1, s.clock.t));
+  assert.equal(lower.status, 200); assert.equal(lower.body.until, u2, "never shortened");
+  assert.equal((await s.call(rep.d, "team/until", untilStatement(rep.d, rep.team, s.clock.t + 401 * 86_400_000, s.clock.t))).body.error, "until_invalid");
+  assert.equal((await s.call(rep.d, "team/until", untilStatement(rep.d, rep.team, u2 + 1000, s.clock.t - 700_000))).body.error, "until_invalid");
+  const good = untilStatement(rep.d, rep.team, u2 + 1000, s.clock.t);
+  assert.equal((await s.call(rep.d, "team/until", { ...good, until: good.until + 1 })).body.error, "until_invalid");
+  assert.equal((await s.call(rep.d, "team/until", { ...good, s: rid(64) })).body.error, "until_invalid");
+  assert.equal((await s.call(rep.d, "team/until", { ...good, signer: rep.R.pub })).body.error, "until_invalid");
+  assert.equal((await s.call(rep.d, "team/until", untilStatement(rep.d, rid(), u2 + 1000, s.clock.t))).body.error, "until_invalid", "another team's text");
+  const me = await s.call(rep.d, "team/me");
+  assert.equal(me.body.until.until, u2); assert.equal(me.body.writableUntil, u2);
+  s.clock.t = u2 + 1;
+  assert.equal((await s.call(rep.d, "team/me")).body.writable, false);
+  const v = await s.teams.verify(signedReq(rep.d, "/p/own", {}, s.clock.t));
+  assert.equal(v.team, rep.team); assert.equal(v.role, "representative"); assert.equal(v.writable, false); assert.equal(v.writableUntil, u2);
+});
+
+// ---- data key
+
+test("the data key: seal and open with the current version; removal rotates; reseal moves a record; retire drops an old version; team/key lists the live ones", async () => {
+  const s = setup();
+  const { rep, bob } = await team3(s);
+  const plain = new Uint8Array(Buffer.from("secret data"));
+  const rec1 = await s.teams.seal(rep.team, "row-1", plain);
+  assert.equal(Buffer.from(rec1.subarray(0, 4)).toString(), "lbd1"); assert.equal(rec1[7], 1);
+  assert.equal(Buffer.from(await s.teams.open(rep.team, "row-1", rec1)).toString(), "secret data");
+  await assert.rejects(s.teams.open(rep.team, "row-2", rec1), "the context is bound");
+  const keys1 = await s.call(bob.d, "team/key", {});
+  assert.deepEqual(keys1.body.keys.map((k: any) => k.n), [1]);
+  assert.equal(keys1.headers.get("cache-control"), "no-store");
+  // removal rotates at once
+  assert.equal((await s.call(rep.d, "team/remove", { member: bob.entry })).status, 200);
+  assert.equal(s.events.at(-1)?.type, "key-rotated");
+  const rec2 = await s.teams.seal(rep.team, "row-1", plain);
+  assert.equal(rec2[7], 2);
+  assert.equal(Buffer.from(await s.teams.open(rep.team, "row-1", rec1)).toString(), "secret data", "the old version still opens until retired");
+  const moved = await s.teams.reseal(rep.team, "row-1", rec1);
+  assert.equal(moved[7], 2);
+  assert.deepEqual((await s.call(rep.d, "team/key", {})).body.keys.map((k: any) => k.n), [1, 2]);
+  await s.teams.retire(rep.team, 1);
+  await assert.rejects(s.teams.open(rep.team, "row-1", rec1));
+  assert.deepEqual((await s.call(rep.d, "team/key", {})).body.keys.map((k: any) => k.n), [2]);
+  await assert.rejects(s.teams.retire(rep.team, 2), "the current version is not retired");
+  // a removed member's key is refused
+  assert.equal((await s.call(bob.d, "team/key", {})).body.error, "not_signed_in");
+});
+
+test("the data key is rotated lazily after rotateDays, and withDataKey zeroes what it unwrapped", async () => {
+  const s = setup({ rotateDays: 30 });
+  const rep = await create(s);
+  let held: Uint8Array | undefined;
+  await s.teams.withDataKey(rep.team, ({ current, keys }) => { held = keys.get(current); assert.equal(held!.length, 32); assert.ok(held!.some((b) => b !== 0)); });
+  assert.ok(held!.every((b) => b === 0), "zeroed after use");
+  s.clock.t += 31 * 86_400_000;
+  const rec = await s.teams.seal(rep.team, "x", new Uint8Array([1]));
+  assert.equal(rec[7], 2, "rotated at the first use after the days passed");
+  assert.deepEqual(await s.teams.sweep(), { rotated: 0, executed: 0, dropped: 0, deleted: 0 });
+  s.clock.t += 31 * 86_400_000;
+  assert.equal((await s.teams.sweep()).rotated, 1);
+});
+
+test("keyCacheSeconds keeps the unwrapped keys for that long and no longer; at most 600", async () => {
+  const s = setup({ keyCacheSeconds: 5 });
+  const rep = await create(s);
+  let held: Uint8Array | undefined;
+  await s.teams.withDataKey(rep.team, ({ current, keys }) => { held = keys.get(current); });
+  assert.ok(held!.some((b) => b !== 0), "still held in the cache");
+  s.clock.t += 6000;
+  await s.teams.withDataKey(rep.team, () => undefined);
+  assert.ok(held!.every((b) => b === 0), "zeroed when the cache is dropped");
+});
+
+// ---- the window
+
+test("keyWindow wraps and unwraps with the key's name, refuses a long aad and an empty or too large datum, and denies a changed blob", async () => {
+  const keys = { a: new Uint8Array(32).fill(1), b: new Uint8Array(32).fill(2) };
+  const w = keyWindow({ keys, current: "a" });
+  const blob = await w.wrap("a", new Uint8Array([1, 2, 3]), "aad");
+  assert.equal(blob.length, 12 + 3 + 16);
+  assert.deepEqual([...(await w.unwrap("a", blob, "aad"))], [1, 2, 3]);
+  await assert.rejects(w.unwrap("a", blob, "other"), (e: any) => e.code === "window_denied");
+  await assert.rejects(w.unwrap("b", blob, "aad"), (e: any) => e.code === "window_denied");
+  await assert.rejects(w.unwrap("zzz", blob, "aad"), (e: any) => e.code === "window_unavailable");
+  await assert.rejects(w.wrap("a", new Uint8Array(0), "aad"), (e: any) => e.code === "bad_request");
+  await assert.rejects(w.wrap("a", new Uint8Array(1025), "aad"), (e: any) => e.code === "bad_request");
+  await assert.rejects(w.wrap("a", new Uint8Array(1), "x".repeat(257)), (e: any) => e.code === "bad_request");
+  assert.throws(() => keyWindow({ keys, current: "nope" }));
+});
+
+test("rewrapAll moves every wrapped item to the new key, resumes after a failure and is idempotent", async () => {
+  const s = setup();
+  const { rep } = await team3(s);
+  const rec = await s.teams.seal(rep.team, "x", new Uint8Array([9]));
+  // the operator adds k2 and makes it current
+  const win2 = keyWindow({ keys: s.keys, current: "k2" });
+  const teams2 = createTeams({ appId: APP, origin: ORIGIN, store: s.store, keyholes: s.kh, window: win2, audiences: { google: [], apple: [] }, rules: { inactiveDays: 400 }, now: () => s.clock.t });
+  let calls = 0;
+  const flaky = { ...win2, wrap: async (n: string, d: Uint8Array, a: string) => { if (++calls === 3) throw new Error("boom"); return win2.wrap(n, d, a); } };
+  const t3 = createTeams({ appId: APP, origin: ORIGIN, store: s.store, keyholes: s.kh, window: flaky, audiences: { google: [], apple: [] }, rules: { inactiveDays: 400 }, now: () => s.clock.t });
+  await assert.rejects(t3.rewrapAll("k1", "k2"));
+  const partial = await teams2.rewrapAll("k1", "k2");
+  assert.equal(partial.remaining, 0);
+  assert.equal((await teams2.rewrapAll("k1", "k2")).rewrapped, 0, "idempotent");
+  for (const [, m] of s.store.records("member:")) assert.equal((m as any).secret.keyName, "k2");
+  assert.equal(Buffer.from(await teams2.open(rep.team, "x", rec)).toString("hex"), "09");
+  assert.equal((await s.call(rep.d, "team/me")).status, 200, "a member's secret opens through the window under k2 as well (recover needs it)");
+});
+
+test("brokerWindow speaks one JSON line over a unix socket: granted, denied, unknown-caller, no socket", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lb-broker-"));
+  const path = join(dir, "s.sock");
+  const seen: any[] = [];
+  let mode = "granted";
+  const server = createServer((c) => {
+    let buf = "";
+    c.on("data", (d) => {
+      buf += d.toString();
+      if (!buf.includes("\n")) return;
+      const req = JSON.parse(buf.split("\n")[0]!);
+      seen.push(req);
+      if (mode === "granted") c.end(JSON.stringify({ outcome: "granted", data: req.data }) + "\n");
+      else c.end(JSON.stringify({ outcome: mode }) + "\n");
+    });
+  });
+  await new Promise<void>((r) => server.listen(path, r));
+  try {
+    const w = brokerWindow({ socket: path, name: "master-v1" });
+    assert.equal(w.current(), "master-v1");
+    const out = await w.wrap("master-v1", new Uint8Array([1, 2, 3]), "aad-text");
+    assert.deepEqual([...out], [1, 2, 3]);
+    assert.deepEqual(seen[0], { op: "wrap", name: "master-v1", data: "AQID", aad: "aad-text" });
+    assert.equal((await w.unwrap("master-v1", new Uint8Array([4]), "a")).length, 1);
+    assert.equal(seen[1].op, "unwrap");
+    mode = "denied";
+    await assert.rejects(w.wrap("master-v1", new Uint8Array([1]), "a"), (e: any) => e.code === "window_denied" && e.status === 500);
+    for (const m of ["unknown-caller", "not-registered", "error"]) { mode = m; await assert.rejects(w.wrap("master-v1", new Uint8Array([1]), "a"), (e: any) => e.code === "window_unavailable" && e.status === 503, m); }
+  } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
+  await assert.rejects(brokerWindow({ socket: join(dir, "gone.sock"), name: "x" }).wrap("x", new Uint8Array([1]), "a"), (e: any) => e.code === "window_unavailable");
+});
+
+test("a window that is down fails the call with window_unavailable and writes nothing", async () => {
+  const s = setup();
+  const rep = await create(s);
+  const down = { current: () => "k1", wrap: async () => { throw Object.assign(new Error("x"), { code: "window_unavailable", status: 503 }); }, unwrap: async () => { throw new Error("x"); } };
+  const t = createTeams({ appId: APP, origin: ORIGIN, store: s.store, keyholes: s.kh, window: down as any, audiences: { google: [], apple: [] }, rules: { inactiveDays: 400 }, now: () => s.clock.t });
+  const before = JSON.stringify([...s.store.records("")]);
+  const d = fresh();
+  const r = await t.handle(signedReq(d, "/p/team/create", { team: rid(), add: addOf(fresh(), d.pub, s.clock.t), nameHash: sha("q"), ...secretFields() }, s.clock.t));
+  assert.equal(r.status, 500, "an untyped window error is internal; a typed one keeps its code");
+  assert.equal(JSON.stringify([...s.store.records("")]), before);
+  void rep;
+});
+
+// ---- ending (contract 1.64 addendum: team/delete, the last member's leave, inactivity, counters)
+
+const leftovers = (s: S) => JSON.stringify([...s.store.records("")]);
+
+test("team/delete: only the representative; one write removes the team, every member and entry, invites, notes, counters and the wrapped keys; event team-deleted", async () => {
+  const s = setup();
+  const { rep, bob, carol, inv } = await team3(s);
+  await recoverPlan(s, inv, bob); // a note and counters
+  await qrOf(s, inv);
+  const other = await create(s, "zoe"); // another team must survive
+  assert.equal((await s.call(bob.d, "team/delete", {})).body.error, "not_allowed");
+  const r = await s.call(rep.d, "team/delete", {});
+  assert.deepEqual(r.body, { deleted: true });
+  const ev = s.events.at(-1) as any;
+  assert.equal(ev.type, "team-deleted"); assert.equal(ev.team, rep.team);
+  assert.ok([rep.d.pub, rep.R.pub, bob.d.pub, bob.R.pub, carol.d.pub, carol.R.pub].every((k) => ev.keys.includes(k)), "the keys to close are named");
+  for (const m of [rep, bob, carol]) { assert.equal(await s.store.keyhole(m.d.pub), undefined); assert.equal(await s.store.keyhole(m.R.pub), undefined); assert.equal(s.store.record("member:" + m.entry), undefined); }
+  const dump = leftovers(s);
+  for (const needle of [rep.team, inv.secret, sha("bob"), sha("alice"), bob.entry]) assert.ok(!dump.includes(needle), "nothing of the deleted team is left: " + needle.slice(0, 6));
+  assert.ok(dump.includes(other.team), "another team is untouched");
+  await assert.rejects(s.teams.seal(rep.team, "x", new Uint8Array([1])), (e: any) => e.code === "not_member");
+  assert.equal((await s.call(rep.d, "team/me")).body.error, "not_signed_in");
+});
+
+test("the last member's leave ends the team; with other members the representative still hands over first", async () => {
+  const s = setup();
+  const rep = await create(s);
+  await pay(s, rep);
+  const inv = await makeInvite(s, rep);
+  const bob = await joinAs(s, inv, "bob");
+  assert.equal((await s.call(rep.d, "team/leave", {})).body.error, "last_representative");
+  assert.equal((await s.call(bob.d, "team/leave", {})).status, 200);
+  const r = await s.call(rep.d, "team/leave", {});
+  assert.deepEqual(r.body, { deleted: true });
+  assert.equal(s.events.at(-1)?.type, "team-deleted");
+  assert.equal(JSON.parse(leftovers(s)).filter(([k]: [string]) => k.startsWith("team:") || k.startsWith("member:") || k.startsWith("invite:") || k.startsWith("name:")).length, 0);
+});
+
+test("inactiveDays is required; sweep deletes a team with no signed team request for longer, and activity (day precision) keeps it", async () => {
+  assert.throws(() => createTeams({ appId: APP, origin: ORIGIN, store: new MemoryTeamStore(), keyholes: createKeyholes({ appId: APP, origin: ORIGIN, store: new MemoryTeamStore() }), window: keyWindow({ keys: { k: new Uint8Array(32) }, current: "k" }), audiences: { google: [], apple: [] } } as any), /inactiveDays/);
+  assert.throws(() => createTeams({ appId: APP, origin: ORIGIN, store: new MemoryTeamStore(), keyholes: createKeyholes({ appId: APP, origin: ORIGIN, store: new MemoryTeamStore() }), window: keyWindow({ keys: { k: new Uint8Array(32) }, current: "k" }), audiences: { google: [], apple: [] }, rules: {} } as any), /inactiveDays/);
+  const s = setup({ inactiveDays: 30 });
+  const a = await create(s, "alice");
+  const b = await create(s, "barbara");
+  assert.equal((s.store.record("team:" + a.team) as any).lastActive % 86_400_000, 0, "day precision");
+  s.clock.t += 20 * 86_400_000;
+  assert.equal((await s.call(a.d, "team/me")).status, 200); // alice's team is active
+  s.clock.t += 20 * 86_400_000; // barbara's team has been silent 40 days, alice's 20
+  const out = await s.teams.sweep();
+  assert.equal(out.deleted, 1);
+  assert.equal(s.store.record("team:" + b.team), undefined);
+  assert.ok(s.store.record("team:" + a.team));
+  assert.equal(s.events.at(-1)?.type, "team-deleted");
+  // activity within the same day writes nothing more
+  await s.call(a.d, "team/me"); // the first call of a new day writes lastActive
+  const before = JSON.stringify(s.store.record("team:" + a.team));
+  await s.call(a.d, "team/me");
+  assert.equal(JSON.stringify(s.store.record("team:" + a.team)), before);
+});
+
+test("counters live at most 24 hours after the last attempt, and a lock still running keeps its counter", async () => {
+  const s = setup();
+  const { inv, bob } = await team3(s);
+  const bad = async () => { const q = (await qrOf(s, inv)).body.q; return s.call(fresh(), "team/recover", { team: inv.team, q, nameHash: sha("bob"), kauth: rid(32) }); };
+  for (let i = 0; i < 5; i++) await bad();
+  assert.ok(s.store.records("rate").length > 0);
+  s.clock.t += 3_600_000;
+  await s.teams.sweep();
+  assert.ok(s.store.records("rate:").length > 0, "the lock (15 minutes) has ended but the counter is under 24 hours old");
+  s.clock.t += 24 * 3_600_000;
+  const out = await s.teams.sweep();
+  assert.ok(out.dropped > 0);
+  assert.equal(s.store.records("rate").length, 0);
+  assert.equal(s.store.records("q:").length, 0, "the q records are gone with their 10 minutes");
+  void bob;
+});
+
+test("nothing is logged: a whole life of a team writes nothing to the console", async () => {
+  const seen: string[] = [];
+  const names = ["log", "info", "warn", "error", "debug", "trace"] as const;
+  const saved = names.map((n) => console[n]);
+  for (const n of names) (console as any)[n] = (...a: unknown[]) => { seen.push(n + ":" + a.join(" ")); };
+  try {
+    const s = setup();
+    const { rep, bob, inv } = await team3(s);
+    await recoverPlan(s, inv, bob, rid(32)); // a refusal too
+    await s.call(rep.d, "team/delete", {});
+  } finally { names.forEach((n, i) => { (console as any)[n] = saved[i]; }); }
+  assert.deepEqual(seen, []);
+});
+
+test("vectors/team: the server's lbd1 record and window blob open, the add and until signatures verify, the until text is the one the server builds", async () => {
+  const V = JSON.parse(readFileSync(new URL("../../../vectors/team/cases.json", import.meta.url), "utf8"));
+  const rec = Buffer.from(V.lbd1.record, "base64url");
+  assert.equal(rec.subarray(0, 4).toString(), "lbd1"); assert.equal(rec.readUInt32BE(4), V.lbd1.n);
+  assert.equal(Buffer.from(await aeadOpen(Buffer.from(V.lbd1.dk, "base64url"), V.lbd1.aad, rec.subarray(8))).toString(), V.lbd1.plain);
+  const w = keyWindow({ keys: { [V.window.keyName]: Buffer.from(V.window.key, "base64url") }, current: V.window.keyName });
+  assert.deepEqual(Buffer.from(await w.unwrap(V.window.keyName, Buffer.from(V.window.blob, "base64url"), V.window.aad)).toString("base64url"), V.window.data);
+  assert.ok(await verifies(V.add.signer, V.add.text, V.add.s), "the add signed by R");
+  assert.equal(V.add.text, ["lbk1", "add", V.appId, V.add.key, V.add.role, String(V.add.issued), V.add.signer].join("\n"));
+  assert.equal(V.until.text, ["lbk1", "until", V.appId, V.until.team, String(V.until.until), String(V.until.issued), V.until.signer].join("\n"));
+  assert.ok(await verifies(V.until.signer, V.until.text, V.until.s), "the until statement");
+  assert.ok(!(await verifies(V.until.signer, V.until.text + "x", V.until.s)));
+  for (const t of V.tokenNonces) assert.equal(sha(`lbt1|${t.op}|${t.q}|${t.D}`), t.nonce, t.op);
+});

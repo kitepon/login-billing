@@ -8,28 +8,30 @@ export type Provider = "google" | "apple";
 export type Role = "parent" | "child";
 
 export const KEY_HEADER = "Login-Billing-Key";
-const JOIN = "https://login-billing.kitepon.dev/join/";
+export const JOIN = "https://login-billing.kitepon.dev/join/";
 const APP_ID = /^[A-Za-z0-9._-]{1,128}$/;
 // 1.59: how long the browser's own consent for a phone's admit lasts.
 const CONSENT_MS = 600_000;
-const EC = { name: "ECDSA", namedCurve: "P-256" } as const;
+export const EC = { name: "ECDSA", namedCurve: "P-256" } as const;
 // Half the order of P-256: the library takes only the signature with the low s (docs/keyholes.md 11.8).
 const N = BigInt("0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551");
 
-const buf = (b: Uint8Array): ArrayBuffer => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+export const buf = (b: Uint8Array): ArrayBuffer => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
 const num = (b: Uint8Array): bigint => b.reduce((n, x) => (n << 8n) | BigInt(x), 0n);
 
-function lowS(sig: Uint8Array): Uint8Array {
+export function lowS(sig: Uint8Array): Uint8Array {
   const s = num(sig.subarray(32));
   if (s <= N / 2n) return sig;
   const out = sig.slice();
   out.set(hex32(N - s), 32);
   return out;
 }
+/** True when s is at most half the order (the only form the library takes). */
+export const isLowS = (sig: Uint8Array): boolean => num(sig.subarray(32)) <= N / 2n;
 const hex32 = (v: bigint): Uint8Array => Uint8Array.from(v.toString(16).padStart(64, "0").match(/../g)!, (h) => parseInt(h, 16));
 
 /** The claims of a JWT, read without a check (the phone checks the token); undefined when it is not three parts of base64url and a JSON object. */
-function claims(token: string): Record<string, unknown> | undefined {
+export function claims(token: string): Record<string, unknown> | undefined {
   try {
     const parts = token.split(".");
     if (parts.length !== 3) return undefined;
@@ -42,6 +44,18 @@ function claims(token: string): Record<string, unknown> | undefined {
 
 /** The account a key was made for: a hash, so the browser keeps no subject. */
 const accountOf = async (provider: Provider, sub: string): Promise<string> => b64u(await sha256(utf8(provider + "|" + sub)));
+
+/** A public key as the 65-byte point, b64u. */
+export const rawPub = async (key: CryptoKey): Promise<string> => b64u(new Uint8Array(await crypto.subtle.exportKey("raw", key)));
+
+/** The value of the Login-Billing-Key header (docs/keyholes.md, signed request); `n` is the request nonce, chosen by the caller when something else must commit to it first (the team provider nonce). */
+export async function signedHeader(appId: string, pair: CryptoKeyPair, method: string, url: string, body: Uint8Array, n: string = b64u(randomBytes(16))): Promise<string> {
+  const u = new URL(url);
+  const k = await rawPub(pair.publicKey), t = String(Date.now());
+  const text = ["lbk1", "req", appId, k, method.toUpperCase(), u.pathname + u.search, b64u(await sha256(body)), u.origin, t, n].join("\n");
+  const sig = lowS(new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, buf(utf8(text)))));
+  return `v1 k=${k} t=${t} n=${n} s=${b64u(sig)}`;
+}
 
 export interface BrowserDeviceOptions {
   /** The product's keys routes up to and including the slash (for example https://api.example.com/p/keys/); me() and leave() post to <keysUrl>me and <keysUrl>leave. */
@@ -64,7 +78,7 @@ export class BrowserDevice {
     this.doFetch = options.fetch ?? ((input, init) => fetch(input, init));
   }
 
-  private async rawPub(key: CryptoKey): Promise<string> { return b64u(new Uint8Array(await crypto.subtle.exportKey("raw", key))); }
+  private rawPub(key: CryptoKey): Promise<string> { return rawPub(key); }
 
   /** The kept key's public point (65 bytes, b64u), or undefined when the browser keeps none. */
   async pub(): Promise<string | undefined> {
@@ -94,13 +108,7 @@ export class BrowserDevice {
     return { exp, s: b64u(lowS(new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, buf(utf8(text)))))) };
   }
 
-  private async sign(kept: StoredKey, method: string, url: string, body: Uint8Array): Promise<string> {
-    const u = new URL(url);
-    const k = await this.rawPub(kept.pair.publicKey), t = String(Date.now()), n = b64u(randomBytes(16));
-    const text = ["lbk1", "req", this.appId, k, method.toUpperCase(), u.pathname + u.search, b64u(await sha256(body)), u.origin, t, n].join("\n");
-    const sig = lowS(new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, kept.pair.privateKey, buf(utf8(text)))));
-    return `v1 k=${k} t=${t} n=${n} s=${b64u(sig)}`;
-  }
+  private sign(kept: StoredKey, method: string, url: string, body: Uint8Array): Promise<string> { return signedHeader(this.appId, kept.pair, method, url, body); }
 
   private async post(route: "me" | "leave"): Promise<Response> {
     const url = this.options.keysUrl + route;

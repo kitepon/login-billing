@@ -69,6 +69,8 @@ export interface Keyholes {
   verify(request: KeyholeRequest): Promise<{ entry: string; key: string; role: KeyholeRole }>;
   /** keys/start, keys/accept, keys/admit, keys/others, keys/leave, keys/me (matched on the end of the path). */
   handle(request: KeyholeRequest): Promise<Response>;
+  /** The signed-request check alone (0.27.0, for the team routes): the key, its keyhole if it has one, and the request's nonce. A key in no entry is no error here. */
+  signed(request: KeyholeRequest): Promise<{ key: string; hole: Keyhole | undefined; nonce: string }>;
 }
 
 const STATUS = {
@@ -118,13 +120,13 @@ const utf8Strict = new TextDecoder("utf-8", { fatal: true });
 const buf = (b: Uint8Array): ArrayBuffer => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
 
 /** 1.48: a base64url text is taken only in its canonical form (encoding its bytes again gives the same text). */
-const canonical = (text: string): boolean => { try { return b64u(fromB64u(text)) === text; } catch { return false; } };
+export const canonical = (text: string): boolean => { try { return b64u(fromB64u(text)) === text; } catch { return false; } };
 // Half the order of P-256 (1.48 K3: a signature with a higher s is the twin of a low one and is refused).
 const HALF_N = BigInt("0x7FFFFFFF800000007FFFFFFFFFFFFFFFDE737D56D38BCF4279DCE5617E3192A8");
 const lowS = (sig: Uint8Array): boolean => { let s = 0n; for (const b of sig.subarray(32)) s = (s << 8n) | BigInt(b); return s <= HALF_N; };
 
 /** A public key taken only as a canonical b64u of a 65-byte uncompressed P-256 point that is on the curve; otherwise undefined. */
-async function importPub(pub: string): Promise<CryptoKey | undefined> {
+export async function importPub(pub: string): Promise<CryptoKey | undefined> {
   try {
     if (!PUB.test(pub) || !canonical(pub)) return undefined;
     const raw = fromB64u(pub);
@@ -136,7 +138,7 @@ async function importPub(pub: string): Promise<CryptoKey | undefined> {
 }
 
 /** ECDSA P-256 / SHA-256 over `text`, the public key a 65-byte point and the signature 64-byte r||s with low s, both canonical b64u. Any malformed input is `false`. */
-async function verifies(pub: string, text: string, sig: string): Promise<boolean> {
+export async function verifies(pub: string, text: string, sig: string): Promise<boolean> {
   try {
     if (!SIG.test(sig) || !canonical(sig)) return false;
     const rs = fromB64u(sig);
@@ -157,11 +159,11 @@ function headerValue(h: KeyholeRequest["headers"], name: string): string | undef
   return undefined;
 }
 
-type Add = { key: string; role: KeyholeRole; issued: number; signer: string; s: string };
+export type Add = { key: string; role: KeyholeRole; issued: number; signer: string; s: string };
 type Signed = { entry: string; key: string; role: KeyholeRole };
 const isRole = (r: unknown): r is KeyholeRole => r === "parent" || r === "child";
 
-function readAdd(body: Record<string, unknown>): Add {
+export function readAdd(body: Record<string, unknown>): Add {
   const add = body.add as Record<string, unknown> | null | undefined;
   if (typeof add !== "object" || add === null || Array.isArray(add)) return fail("bad_request");
   const { key, role, issued, signer, s } = add;
@@ -178,7 +180,7 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
   const origin = new URL(config.origin).origin; // lower case, default port dropped, no trailing slash
 
   /** The signed-request check, in the order of docs/keyholes.md. `hole` is undefined for a key in no entry. */
-  async function check(req: KeyholeRequest): Promise<{ key: string; hole: Keyhole | undefined }> {
+  async function check(req: KeyholeRequest): Promise<{ key: string; hole: Keyhole | undefined; nonce: string }> {
     const m = HEADER.exec(headerValue(req.headers, "login-billing-key") ?? "");
     if (!m) return fail("key_invalid");
     const [, k, t, n, s] = m as unknown as [string, string, string, string, string];
@@ -188,7 +190,7 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
     const at = now();
     if (Math.abs(Number(t) - at) > SKEW_MS) return fail("time_off", at);
     if (!(await store.useOnce(`n:${k}:${n}`, Number(t) + SKEW_MS))) return fail("key_replayed");
-    return { key: k, hole: await store.keyhole(k) };
+    return { key: k, hole: await store.keyhole(k), nonce: n };
   }
 
   async function verify(req: KeyholeRequest) {
@@ -322,10 +324,10 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
     }
   }
 
-  return { verify, handle };
+  return { verify, handle, signed: check };
 }
 
-function parseBody(req: KeyholeRequest): Record<string, unknown> {
+export function parseBody(req: KeyholeRequest): Record<string, unknown> {
   try {
     const v: unknown = JSON.parse(utf8Strict.decode(req.body));
     if (typeof v === "object" && v !== null && !Array.isArray(v)) return v as Record<string, unknown>;
