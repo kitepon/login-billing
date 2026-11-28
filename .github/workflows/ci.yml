@@ -28,6 +28,11 @@ jobs:
         working-directory: android
     steps:
       - uses: actions/checkout@v5
+      # r39b: the Kotlin TeamClient is tested against the real team server (js/e2e), which needs node and the built JS part
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: cd js && npm ci && npm run build
       - uses: actions/setup-java@v5
         with:
           distribution: temurin

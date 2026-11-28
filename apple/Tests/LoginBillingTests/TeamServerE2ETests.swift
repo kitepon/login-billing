@@ -1,0 +1,231 @@
+import CryptoKit
+import Foundation
+import Testing
+@testable import LoginBilling
+
+/// r39b: the Swift TeamClient against the REAL team server (js/e2e/team-server.mjs: createTeams on MemoryTeamStore, keyWindow, a test JWKS for the provider path),
+/// launched by each test with node. Runs only where node and js/dist exist (`cd js && npm run build`; LB_NODE names a node that is not on the PATH; on the Mac:
+/// ~/purika/tools/node-dl/node-v22.12.0-darwin-arm64/bin/node). Loopback only: the Local Network permission is not involved.
+enum E2E {
+    static let appId = "dev.example.app"
+    static let root: URL = {
+        var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        while dir.path != "/", !FileManager.default.fileExists(atPath: dir.appending(path: "js/e2e/team-server.mjs").path) { dir.deleteLastPathComponent() }
+        return dir
+    }()
+    static let node: String? = {
+        let candidates = [ProcessInfo.processInfo.environment["LB_NODE"], NSHomeDirectory() + "/purika/tools/node-dl/node-v22.12.0-darwin-arm64/bin/node", "/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]
+        return candidates.compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }()
+    static var available: Bool { node != nil && FileManager.default.fileExists(atPath: root.appending(path: "js/dist/server/index.js").path) }
+}
+
+final class SkewClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var offset: Int64 = 0
+    func now() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) + lock.withLock { offset } }
+    func advance(_ ms: Int64) { lock.withLock { offset += ms } }
+}
+
+/// One running test server and the devices that talk to it.
+final class World: @unchecked Sendable {
+    let process = Process()
+    let stdin = Pipe()
+    let base: String
+    let clock = SkewClock()
+    let session = URLSession(configuration: .ephemeral)
+
+    init() throws {
+        let out = Pipe()
+        process.executableURL = URL(fileURLWithPath: E2E.node!)
+        process.arguments = [E2E.root.appending(path: "js/e2e/team-server.mjs").path]
+        process.standardInput = stdin
+        process.standardOutput = out
+        try process.run()
+        // the first line the server prints names its port
+        var line = Data()
+        while !line.contains(10) { let chunk = out.fileHandleForReading.availableData; if chunk.isEmpty { break }; line.append(chunk) }
+        guard let o = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any], let origin = o["origin"] as? String else { throw LoginBillingError(code: "e2e_server_failed") }
+        base = origin
+    }
+
+    func stop() { try? stdin.fileHandleForWriting.close(); process.terminate(); process.waitUntilExit() }
+
+    // ---- the test server's own routes
+
+    @discardableResult
+    func post(_ path: String, _ body: [String: Any]) async throws -> (Int, [String: Any]) {
+        var r = URLRequest(url: URL(string: base + path)!)
+        r.httpMethod = "POST"
+        r.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await session.data(for: r)
+        return ((response as! HTTPURLResponse).statusCode, (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:])
+    }
+    func token(_ sub: String, _ nonce: String) async throws -> String { try await post("/test/token", ["provider": "google", "sub": sub, "nonce": nonce]).1["token"] as! String }
+    func advance(_ ms: Int64) async throws { try await post("/test/clock", ["advanceMs": ms]); clock.advance(ms) }
+    func count(_ prefix: String) async throws -> Int {
+        let (data, _) = try await session.data(from: URL(string: base + "/test/count?prefix=" + prefix)!)
+        return ((try JSONSerialization.jsonObject(with: data)) as! [String: Any])["n"] as! Int
+    }
+    func qr(_ team: String, _ secret: String) async throws -> (Int, [String: Any]) { try await post("/p/team/qr", ["team": team, "invite": secret]) }
+    func link(_ team: String, _ inv: TeamInvite) async throws -> String {
+        let (s, b) = try await qr(team, inv.secret)
+        #expect(s == 200)
+        return "https://login-billing.kitepon.dev/join/\(E2E.appId)#lbt1:\(team).\(b["q"] as! String)"
+    }
+
+    struct Device { let client: TeamClient; let store: ListStore }
+    func device() throws -> Device {
+        let store = ListStore(), clock = self.clock
+        return Device(client: try TeamClient(origin: URL(string: base + "/p/")!, appId: E2E.appId, store: store, session: nil, clock: { clock.now() }), store: store)
+    }
+    func google(_ sub: String) -> TeamProof { .provider(.google, signIn: { [self] nonce in try await token(sub, nonce) }) }
+
+    /// A paid team: a representative, the team id and one invite.
+    func paidTeam() async throws -> (Device, String, TeamInvite) {
+        let alice = try device()
+        let team = try await alice.client.create("Alice", proof: .password(E2E.pw)).team
+        let inv = try await alice.client.invite(team)
+        let wrote = try await alice.client.writeUntilIfDue(team, storeUntil: Date(timeIntervalSince1970: Double(clock.now() + 31 * 86_400_000) / 1000))
+        #expect(wrote)
+        return (alice, team, inv)
+    }
+}
+extension E2E { static let pw = "correct horse battery"; static let pw2 = "another long password" }
+
+func errorCode(_ f: () async throws -> Void) async -> String {
+    do { try await f(); return "none" } catch let e as LoginBillingError { return e.code } catch { return "other:\(error)" }
+}
+
+@Suite(.enabled(if: E2E.available, "needs node and js/dist (cd js && npm run build)"))
+struct TeamServerE2ETests {
+    @Test func createInviteAndQrThenJoinByTheQrAndByTheSamePhoneLink() async throws {
+        let w = try World(); defer { w.stop() }
+        let alice = try w.device()
+        let created = try await alice.client.create("Alice", proof: .password(E2E.pw))
+        let team = created.team
+        #expect(created.role == .representative)
+        #expect(try await alice.client.me(team).writable == false)
+        let inv = try await alice.client.invite(team)
+        #expect(try await w.qr(team, inv.secret).1["error"] as? String == "team_not_paid", "no QR while unpaid")
+        #expect(try await alice.client.writeUntilIfDue(team, storeUntil: Date(timeIntervalSince1970: Double(w.clock.now() + 31 * 86_400_000) / 1000)))
+        let me = try await alice.client.me(team)
+        #expect(me.writable); #expect(me.until != nil); #expect(alice.client.verifyUntil(me))
+        // by the QR: a password; by the same-phone link (the same text, made from another q): a provider token
+        let bob = try w.device()
+        #expect(try await bob.client.join(try await w.link(team, inv), name: "Bob", proof: .password(E2E.pw2)).role == .member)
+        let carol = try w.device()
+        #expect(try await carol.client.join(try await w.link(team, inv), name: "Carol", proof: w.google("sub-carol")).role == .member)
+        #expect(try await bob.client.me(team).role == .member)
+        #expect(try await alice.client.listInvites(team).count == 1)
+        #expect(await errorCode { _ = try await w.device().client.join(try await w.link(team, inv), name: "bob", proof: .password(E2E.pw2)) } == "name_taken")
+        let old = try await w.link(team, inv)
+        try await w.advance(601_000)
+        #expect(await errorCode { _ = try await w.device().client.join(old, name: "Dave", proof: .password(E2E.pw2)) } == "qr_expired")
+    }
+
+    @Test func recoverByPasswordAndByProviderTokenAndAWrongProofIsRefused() async throws {
+        let w = try World(); defer { w.stop() }
+        let (alice, team, inv) = try await w.paidTeam()
+        let bob = try w.device(); _ = try await bob.client.join(try await w.link(team, inv), name: "Bob", proof: .password(E2E.pw2))
+        let carol = try w.device(); _ = try await carol.client.join(try await w.link(team, inv), name: "Carol", proof: w.google("sub-carol"))
+        let bob2 = try w.device()
+        #expect(try await bob2.client.recover(try await w.link(team, inv), name: "Bob", proof: .password(E2E.pw2)).team == team)
+        #expect(try await bob2.client.me(team).role == .member)
+        let carol2 = try w.device()
+        _ = try await carol2.client.recover(try await w.link(team, inv), name: "Carol", proof: w.google("sub-carol"))
+        #expect(try await carol2.client.me(team).role == .member)
+        #expect(await errorCode { _ = try await w.device().client.recover(try await w.link(team, inv), name: "Bob", proof: .password("wrong password!!")) } == "recover_failed")
+        #expect(await errorCode { _ = try await w.device().client.recover(try await w.link(team, inv), name: "Carol", proof: w.google("another-sub")) } == "recover_failed")
+        #expect(await errorCode { _ = try await w.device().client.recover(try await w.link(team, inv), name: "Nobody", proof: .password(E2E.pw2)) } == "recover_failed")
+        #expect(try await alice.client.me(team).role == .representative)
+    }
+
+    @Test func cancelRecoveryByTheOlderKeyRemovesTheRecoveredDevice() async throws {
+        let w = try World(); defer { w.stop() }
+        let (alice, team, inv) = try await w.paidTeam()
+        let bob = try w.device(); _ = try await bob.client.join(try await w.link(team, inv), name: "Bob", proof: .password(E2E.pw2))
+        let thief = try w.device()
+        _ = try await thief.client.recover(try await w.link(team, inv), name: "Bob", proof: .password(E2E.pw2))
+        #expect(try await thief.client.me(team).role == .member)
+        #expect(await errorCode { _ = try await thief.client.cancelRecovery(team, proof: .password("a thief's password")) } == "not_allowed")
+        _ = try await bob.client.cancelRecovery(team, proof: .password("a new long password"))
+        #expect(await errorCode { _ = try await thief.client.me(team) } == "not_signed_in")
+        #expect(try await bob.client.me(team).role == .member)
+        #expect(await errorCode { _ = try await w.device().client.recover(try await w.link(team, inv), name: "Bob", proof: .password(E2E.pw2)) } == "recover_failed")
+        let again = try w.device()
+        _ = try await again.client.recover(try await w.link(team, inv), name: "Bob", proof: .password("a new long password"))
+        #expect(try await again.client.me(team).role == .member)
+        _ = try await bob.client.rekey(team, proof: .password("yet another long one"))
+        #expect(await errorCode { _ = try await w.device().client.recover(try await w.link(team, inv), name: "Bob", proof: .password("a new long password")) } == "recover_failed")
+        #expect(try await alice.client.me(team).role == .representative)
+    }
+
+    @Test func untilIsWrittenByTheRepresentativeAndRefusedFromAMember() async throws {
+        let w = try World(); defer { w.stop() }
+        let (alice, team, inv) = try await w.paidTeam()
+        let bob = try w.device(); let bobIn = try await bob.client.join(try await w.link(team, inv), name: "Bob", proof: .password(E2E.pw2))
+        #expect(try await bob.client.writeUntilIfDue(team, storeUntil: Date(timeIntervalSince1970: Double(w.clock.now() + 40 * 86_400_000) / 1000)) == false, "a member's device does not even try")
+        // the server refuses a member's signed statement all the same
+        let raw = try bob.store.read("team:" + hexLabel(team, bobIn.entry))!
+        let key = try P256.Signing.PrivateKey(rawRepresentation: raw)
+        let issued = w.clock.now(), until = issued + 40 * 86_400_000, signer = Keyholes.publicKey(of: key)
+        let text = ["lbk1", "until", E2E.appId, team, String(until), String(issued), signer].joined(separator: "\n")
+        let body = try JSONSerialization.data(withJSONObject: ["until": until, "issued": issued, "signer": signer, "s": try Keyholes.sign(text, with: key)], options: .sortedKeys)
+        let path = "/p/team/until", t = w.clock.now(), n = Keyholes.newNonce()
+        var r = URLRequest(url: URL(string: w.base + path)!)
+        r.httpMethod = "POST"; r.httpBody = body
+        r.setValue(Keyholes.headerValue(key: signer, t: t, nonce: n, signature: try Keyholes.sign(Keyholes.requestText(appId: E2E.appId, key: signer, method: "POST", path: path, body: body, origin: w.base, t: t, nonce: n), with: key)), forHTTPHeaderField: "Login-Billing-Key")
+        let (data, response) = try await w.session.data(for: r)
+        #expect((response as! HTTPURLResponse).statusCode == 403)
+        #expect(((try JSONSerialization.jsonObject(with: data)) as! [String: Any])["error"] as? String == "until_signer")
+        // a lower date from the representative changes nothing; a later one is written
+        let before = try await alice.client.me(team).writableUntil!
+        #expect(try await alice.client.writeUntilIfDue(team, storeUntil: Date(timeIntervalSince1970: Double(before - 86_400_000) / 1000)) == false)
+        #expect(try await alice.client.me(team).writableUntil == before)
+        #expect(try await alice.client.writeUntilIfDue(team, storeUntil: Date(timeIntervalSince1970: Double(before + 5 * 86_400_000) / 1000)))
+        #expect(try await alice.client.me(team).writableUntil! > before)
+    }
+
+    @Test func aRecordSealedByOneOpensAtTheServerAndAtTheOtherClients() async throws {
+        let w = try World(); defer { w.stop() }
+        let (alice, team, inv) = try await w.paidTeam()
+        let bob = try w.device(); _ = try await bob.client.join(try await w.link(team, inv), name: "Bob", proof: .password(E2E.pw2))
+        #expect(try await alice.client.dataKeys(team) == [1]); #expect(try await bob.client.dataKeys(team) == [1])
+        let rec = try alice.client.seal(team, context: "row-1", plain: Data("from alice".utf8))
+        #expect(String(decoding: try bob.client.open(team, context: "row-1", record: rec), as: UTF8.self) == "from alice")
+        let atServer = try await w.post("/test/open", ["team": team, "context": "row-1", "record": rec]).1["plain"] as! String
+        #expect(String(decoding: Binding.fromB64u(atServer)!, as: UTF8.self) == "from alice")
+        let fromServer = try await w.post("/test/seal", ["team": team, "context": "row-2", "plain": Binding.b64u(Data("from the server".utf8))]).1["record"] as! String
+        #expect(String(decoding: try alice.client.open(team, context: "row-2", record: fromServer), as: UTF8.self) == "from the server")
+        #expect(String(decoding: try bob.client.open(team, context: "row-2", record: fromServer), as: UTF8.self) == "from the server")
+        #expect(await errorCode { _ = try bob.client.open(team, context: "another context", record: rec) } == "record_invalid")
+    }
+
+    @Test func removeRotatesTheKeyReSealMovesARecordAndLeaveAndDeleteEndTheTeam() async throws {
+        let w = try World(); defer { w.stop() }
+        let (alice, team, inv) = try await w.paidTeam()
+        let bob = try w.device(); let bobIn = try await bob.client.join(try await w.link(team, inv), name: "Bob", proof: .password(E2E.pw2))
+        let carol = try w.device(); let carolIn = try await carol.client.join(try await w.link(team, inv), name: "Carol", proof: .password("a third long password"))
+        _ = try await alice.client.dataKeys(team)
+        let old = try alice.client.seal(team, context: "row", plain: Data("kept".utf8))
+        try await alice.client.setRole(team, member: carolIn.entry, role: .administrator)
+        try await alice.client.setRole(team, member: carolIn.entry, role: .member)
+        try await alice.client.remove(team, member: bobIn.entry)
+        #expect(await errorCode { _ = try await bob.client.me(team) } == "not_signed_in")
+        #expect(try await alice.client.dataKeys(team) == [1, 2]); #expect(try await carol.client.dataKeys(team) == [1, 2])
+        let moved = try alice.client.reseal(team, context: "row", record: old)
+        #expect(moved != old)
+        #expect(String(decoding: try carol.client.open(team, context: "row", record: moved), as: UTF8.self) == "kept")
+        #expect(await errorCode { _ = try await alice.client.leave(team) } == "last_representative")
+        #expect(try await carol.client.leave(team) == false)
+        #expect(await errorCode { _ = try await carol.client.me(team) } == "key_missing", "the device forgot its key (Swift's existing code for no key; the web and Kotlin parts say not_member)")
+        #expect(try await alice.client.leave(team) == true)
+        #expect(try await w.count("team:") == 0); #expect(try await w.count("member:") == 0); #expect(try await w.count("invite:") == 0)
+        let solo = try w.device()
+        let t2 = try await solo.client.create("Solo", proof: .password(E2E.pw)).team
+        #expect(try await solo.client.deleteTeam(t2) == true)
+        #expect(try await w.count("team:") == 0); #expect(try await w.count("name:") == 0)
+        #expect(await errorCode { _ = try await solo.client.me(t2) } == "key_missing")
+    }
+}

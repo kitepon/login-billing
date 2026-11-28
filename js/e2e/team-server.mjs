@@ -1,0 +1,75 @@
+// Tests only, never deploy: the real team server (createTeams on MemoryTeamStore, keyWindow, a test JWKS for the provider path) on a loopback port,
+// launched by the Swift and Kotlin tests so that their TeamClients run against the real thing (r39b). Run `npm run build` in js/ first.
+// Prints one JSON line {"port":N,"origin":"http://127.0.0.1:N","appId":...} when it listens; ends when stdin closes.
+//   /p/team/*, /p/keys/*   the product's routes (createTeams.handle; the prefix /p is part of what the devices sign)
+//   POST /test/token       { provider, sub, nonce } -> { token }  an RS256 identity token the server's check takes (the test's JWKS)
+//   POST /test/clock       { advanceMs } -> { now }               the server's clock moves (the tests move their clients' clocks the same)
+//   GET  /test/now         -> { now }
+//   POST /test/seal        { team, context, plain } (b64u) -> { record }     the server seals with the team's current data key
+//   POST /test/open        { team, context, record } -> { plain }            the server opens
+//   POST /test/sweep       -> { rotated, executed, dropped, deleted }
+//   GET  /test/count?prefix=  -> { n }  the records the store holds under a prefix (what a deleted team must leave empty)
+import http from "node:http";
+import { createSign, generateKeyPairSync } from "node:crypto";
+import { createKeyholes, createTeams, keyWindow, MemoryTeamStore } from "../dist/server/index.js";
+
+const APP = process.env.LB_APP_ID ?? "dev.example.app";
+const b64u = (b) => Buffer.from(b).toString("base64url");
+const clock = { offset: 0 };
+const now = () => Date.now() + clock.offset;
+
+const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const jwk = rsa.publicKey.export({ format: "jwk" });
+const jwks = () => new Response(JSON.stringify({ keys: [{ kid: "e2e", kty: "RSA", n: jwk.n, e: jwk.e }] }), { status: 200 });
+const token = ({ provider, sub, nonce }) => {
+  const head = b64u(JSON.stringify({ alg: "RS256", kid: "e2e" }));
+  const iat = Math.floor(now() / 1000) - 5;
+  const body = b64u(JSON.stringify({
+    iss: provider === "apple" ? "https://appleid.apple.com" : "https://accounts.google.com",
+    aud: provider === "apple" ? "a-aud" : "g-aud", sub, iat, exp: iat + 3000, nonce,
+  }));
+  return head + "." + body + "." + b64u(createSign("RSA-SHA256").update(head + "." + body).sign(rsa.privateKey));
+};
+
+const store = new MemoryTeamStore(now);
+let teams;
+const server = http.createServer(async (req, res) => {
+  const chunks = [];
+  for await (const c of req) chunks.push(c);
+  const body = Buffer.concat(chunks);
+  const send = (status, value, headers = {}) => { res.writeHead(status, { "content-type": "application/json", ...headers }); res.end(JSON.stringify(value)); };
+  const url = new URL(req.url, "http://x");
+  try {
+    if (url.pathname.startsWith("/p/")) {
+      const r = await teams.handle({ method: req.method, path: url.pathname + url.search, headers: new Headers(req.headers), body: new Uint8Array(body) });
+      res.writeHead(r.status, Object.fromEntries(r.headers));
+      return res.end(Buffer.from(await r.arrayBuffer()));
+    }
+    const json = body.length ? JSON.parse(body.toString("utf8")) : {};
+    switch (url.pathname) {
+      case "/test/token": return send(200, { token: token(json) });
+      case "/test/clock": clock.offset += json.advanceMs; return send(200, { now: now() });
+      case "/test/now": return send(200, { now: now() });
+      case "/test/seal": return send(200, { record: b64u(await teams.seal(json.team, json.context, Buffer.from(json.plain, "base64url"))) });
+      case "/test/open": return send(200, { plain: b64u(await teams.open(json.team, json.context, Buffer.from(json.record, "base64url"))) });
+      case "/test/sweep": return send(200, await teams.sweep());
+      case "/test/count": return send(200, { n: store.records(url.searchParams.get("prefix") ?? "").length });
+      default: return send(404, { error: "not_found" });
+    }
+  } catch (e) {
+    return send(500, { error: String(e?.code ?? "internal") });
+  }
+});
+
+server.listen(0, "127.0.0.1", () => {
+  const port = server.address().port, origin = `http://127.0.0.1:${port}`;
+  const keyholes = createKeyholes({ appId: APP, origin, store, now });
+  teams = createTeams({
+    appId: APP, origin, store, keyholes, window: keyWindow({ keys: { e2e: new Uint8Array(32).fill(9) }, current: "e2e" }),
+    audiences: { google: ["g-aud"], apple: ["a-aud"] }, rules: { inactiveDays: 400, inviteNeedsPaid: true },
+    now, fetch: async () => jwks(), // the provider's published keys: the test's own
+  });
+  console.log(JSON.stringify({ port, origin, appId: APP }));
+});
+process.stdin.on("end", () => server.close(() => process.exit(0)));
+process.stdin.resume();
