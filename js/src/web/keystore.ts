@@ -18,33 +18,32 @@ export class MemoryKeyStore implements KeyStore {
 const OBJECTS = "key";
 const RECORD = "k";
 
+/** One request on the object store of the IndexedDB database `name` (made on first use), the database closed again after it. */
+export async function runIdb<T>(name: string, mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const r = indexedDB.open(name, 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore(OBJECTS); };
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(new Error("store_failed"));
+  });
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(OBJECTS, mode);
+      const req = f(tx.objectStore(OBJECTS));
+      tx.oncomplete = () => resolve(req.result);
+      tx.onerror = tx.onabort = () => reject(new Error("store_failed"));
+    });
+  } finally {
+    db.close();
+  }
+}
+
 /** The product origin's IndexedDB, one database per app id, never synced. A CryptoKey is stored as it is (structured clone), so the private key stays non-extractable. */
 export class IndexedDbKeyStore implements KeyStore {
   private readonly name: string;
   constructor(appId: string) { this.name = "login-billing:" + appId; }
 
-  private open(): Promise<IDBDatabase> {
-    return new Promise((resolve, reject) => {
-      const r = indexedDB.open(this.name, 1);
-      r.onupgradeneeded = () => { r.result.createObjectStore(OBJECTS); };
-      r.onsuccess = () => resolve(r.result);
-      r.onerror = () => reject(new Error("store_failed"));
-    });
-  }
-
-  private async run<T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
-    const db = await this.open();
-    try {
-      return await new Promise<T>((resolve, reject) => {
-        const tx = db.transaction(OBJECTS, mode);
-        const req = f(tx.objectStore(OBJECTS));
-        tx.oncomplete = () => resolve(req.result);
-        tx.onerror = tx.onabort = () => reject(new Error("store_failed"));
-      });
-    } finally {
-      db.close();
-    }
-  }
+  private run<T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> { return runIdb(this.name, mode, f); }
 
   async get(): Promise<StoredKey | undefined> {
     const v = await this.run<StoredKey | undefined>("readonly", (s) => s.get(RECORD));
