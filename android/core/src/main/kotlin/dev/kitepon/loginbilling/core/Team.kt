@@ -337,8 +337,11 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
         }
     }
 
-    /** team/recover/begin and team/recover with the lbt1 [link]: R comes back from the secret record, signs the add of this device's new key, which keys/accept takes; R is then wiped. */
-    suspend fun recover(link: String, name: String, proof: TeamProof): TeamMembership {
+    /**
+     * team/recover/begin and team/recover with the lbt1 [link]: R comes back from the secret record, signs the add of this device's new key, which keys/accept takes; R is then wiped.
+     * 1.64 12.3 (0.27.1): with [removeOthers] R also signs keys/others (a lost device): the server holds it for recoveryHoldHours after this recovery, an older device can cancel it, and the device recovered here stays.
+     */
+    suspend fun recover(link: String, name: String, proof: TeamProof, removeOthers: Boolean = false): TeamMembership {
         val l = parseTeamLink(link)
         val hash = TeamCodec.nameHash(appId, l.team, TeamCodec.norm(name))
         checkProof(proof)
@@ -358,6 +361,7 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
                 val accepted = caller.post("keys/accept", { buildJsonObject { put("add", addJson(Keyholes.signAdd(appId, r, d.pub(), "child", caller.nowMs()))) } }, d)
                 if (entryOf(accepted) != entry) throw LoginBillingException("internal")
                 keys.adopt(l.team, entry, TeamCodec.label(appId, l.team, entry), hash)
+                if (removeOthers) caller.post("keys/others", { JsonObject(emptyMap()) }, r) // R signs it before it is wiped; the device is in already, so a refusal is thrown after the recovery stands
                 TeamMembership(l.team, entry, null)
             } finally { scalar?.fill(0); proved.kenc.fill(0) }
         }

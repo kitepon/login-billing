@@ -1,4 +1,4 @@
-# State diagram (library 0.27.0, contract 1.64)
+# State diagram (library 0.27.1, contract 1.64)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -152,7 +152,7 @@ States of one member entry: NONE (no entry), MEMBER (R parent, devices children)
 | NONE (a new device) | `team/recover` refused: `recover_failed` (counts a failure; 5 failures lock 15 min, doubling to 24 h: 429 with Retry-After) | nothing | NONE (exit: the lock ends by itself, or an older device resets nothing) |
 | RECOVERING | `team/cancel-recovery` by an older device key (not the note's newKey) | the new key removed, notes deleted, pending removal dropped, parent replaced (re-key) | MEMBER (exit of every recovery) |
 | RECOVERING | 30 days pass | the note is swept | MEMBER |
-| RECOVERING | `keys/others` by R | `pendingOthers` recorded; executes after `recoveryHoldHours` at the next team call or `sweep()` | RECOVERING, then MEMBER |
+| RECOVERING | `keys/others` by R (0.27.1: the recovering device asks for it in `recover(..., removeOthers)` before R is wiped) | `pendingOthers` recorded; executes after `recoveryHoldHours` at the next team call or `sweep()`, removing every key but R's and the recovered device's; a device removed gets `not_signed_in` at once | RECOVERING, then MEMBER |
 | MEMBER | `team/rekey` by a device key that is no note's newKey | the parent and the secret replaced | MEMBER |
 | MEMBER | `team/remove` (representative: anyone but itself; administrator: members) or `team/leave` (not the last representative: `last_representative`, exit: `team/role` hand-over) | member, name, every keyhole of the entry deleted in one write; DK rotated | REMOVED |
 | MEMBER | `team/delete` (representative), the last member's `team/leave`, or `sweep()` past `rules.inactiveDays` | the whole team, its entries, invites, notes, counters and wrapped keys deleted in one write; event `team-deleted` | ENDED (nothing is kept) |

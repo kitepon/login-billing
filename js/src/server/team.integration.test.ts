@@ -73,3 +73,26 @@ test("the last member's leave and team/delete end the team through the browser p
   assert.equal(await b.deleteTeam(t2), true);
   assert.equal(w.store.records("team:").length, 0);
 });
+
+test("recover with removeOthers through the browser part: the older device stays during the hold, and a cancel by it keeps everything", async () => {
+  const w = world();
+  const alice = w.device();
+  const team = (await alice.create("Alice", "correct horse battery")).team;
+  const inv = await alice.invite(team);
+  const page = new InvitePage({ appId: APP, teamUrl: ORIGIN + "/p/team/", team, invite: inv.secret, fetch: w.f, onQr: () => {} });
+  let link = "";
+  const p2 = new InvitePage({ appId: APP, teamUrl: ORIGIN + "/p/team/", team, invite: inv.secret, fetch: w.f, onQr: (q) => { link ||= q.link; } });
+  await p2.start(); p2.stop(); void page;
+  const bob = w.device();
+  await bob.join(link, "Bob", "another long password");
+  const thief = w.device();
+  await thief.recover(link, "Bob", "another long password", true);
+  const notes = w.store.records("note:");
+  assert.equal(notes.length, 1);
+  assert.ok((notes[0]![1] as any).pendingOthers, "keys/others by R is held");
+  assert.equal((await bob.me(team)).role, "member", "the older device is in during the hold");
+  assert.equal((await thief.me(team)).role, "member");
+  await bob.cancelRecovery(team, "a new long password");
+  assert.equal((await bob.me(team)).role, "member");
+  await assert.rejects(thief.me(team), (e: any) => e.code === "not_signed_in");
+});

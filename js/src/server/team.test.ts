@@ -387,9 +387,11 @@ test("keys/others by R after a recovery is executed only after the hold (at the 
   assert.equal((await s.call(re.d, "team/me")).status, 200);
   assert.ok(await s.store.keyhole(bob.d.pub), "still there before the hold ends");
   s.clock.t += 2 * 3_600_000;
-  assert.equal((await s.call(re.d, "team/me")).status, 200, "the recovered device itself is removed too: it asked for it");
+  assert.equal((await s.call(old, "team/me")).body.error, "not_signed_in", "the lost device's own call is the one that runs the removal: it gets no last answer");
+  assert.equal((await s.call(re.d, "team/me")).status, 200, "the recovered device is the one that asked: it stays");
   const rest = s.store.keys(bob.entry).map((h) => h.key).sort();
-  assert.deepEqual(rest, [bob.R.pub]);
+  assert.deepEqual(rest, [bob.R.pub, re.d.pub].sort(), "the older devices are out, R and the recovered device stay");
+  assert.equal(await s.store.keyhole(old.pub), undefined);
   assert.equal(s.events.filter((e) => e.type === "recovered").length >= 2, true);
 });
 
