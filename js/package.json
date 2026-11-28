@@ -15,11 +15,16 @@
     "./web": {
       "types": "./dist/web/index.d.ts",
       "default": "./dist/web/index.js"
+    },
+    "./window-broker": {
+      "types": "./dist/window-broker/index.d.ts",
+      "default": "./dist/window-broker/index.js"
     }
   },
   "files": [
     "dist/server",
     "dist/web",
+    "dist/window-broker",
     "!dist/**/*.test.*"
   ],
   "scripts": {
