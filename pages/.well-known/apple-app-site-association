@@ -16,6 +16,10 @@
       {
         "appIDs": ["TPWX489GV4.dev.kitepon.reminderbot"],
         "components": [{ "/": "/join/dev.kitepon.reminderbot" }, { "/": "/join/dev.kitepon.reminderbot/*" }]
+      },
+      {
+        "appIDs": ["TPWX489GV4.dev.kitepon.yuihome"],
+        "components": [{ "/": "/join/dev.kitepon.yuihome" }, { "/": "/join/dev.kitepon.yuihome/*" }]
       }
     ]
   }

@@ -41,5 +41,15 @@
         "34:C7:93:A2:C0:C2:84:F5:F4:8F:81:6A:68:CF:23:E5:97:4B:C7:A1:24:25:BE:AF:E1:45:14:B1:B1:FB:5A:B4"
       ]
     }
+  },
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "dev.kitepon.yuihome",
+      "sha256_cert_fingerprints": [
+        "C6:77:34:7A:8E:51:CA:8A:7F:49:BB:B1:39:CD:E5:F5:0D:CD:8B:EF:74:F3:96:95:B3:36:96:9E:5A:E8:93:A1"
+      ]
+    }
   }
 ]
