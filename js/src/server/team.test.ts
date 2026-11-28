@@ -243,11 +243,12 @@ test("join on the Apple/Google path: the token's nonce, audience, issuer, expiry
   const rep = await create(s);
   await pay(s, rep);
   const inv = await makeInvite(s, rep);
+  const sent: string[] = [];
   const attempt = async (name: string, mk: (nonce: string) => string, provider = "google") => {
     const q = (await qrOf(s, inv)).body.q;
     const d = fresh(), R = fresh();
     const nonce = sha(`lbt1|join|${q}|${d.pub}`);
-    const r = await s.call(d, "team/join", { team: inv.team, q, add: addOf(R, d.pub, s.clock.t), nameHash: sha(name), kind: provider, v: rid(32), rblob: rid(60), token: mk(nonce) });
+    const r = await s.call(d, "team/join", { team: inv.team, q, add: addOf(R, d.pub, s.clock.t), nameHash: sha(name), kind: provider, v: rid(32), rblob: rid(60), token: sent[sent.push(mk(nonce)) - 1] });
     return r.body;
   };
   assert.equal((await attempt("g1", (n) => token({ nonce: n }))).role, "member");
@@ -262,7 +263,7 @@ test("join on the Apple/Google path: the token's nonce, audience, issuer, expiry
   assert.equal((await attempt("g10", (n) => token({ nonce: n }).slice(0, -4) + "AAAA")).error, "token_invalid");
   assert.equal((await attempt("g11", (n) => token({ nonce: n, provider: "apple" }), "google")).error, "token_invalid"); // an Apple token is no Google token
   const dump = JSON.stringify([...s.store.records("")]);
-  assert.ok(!dump.includes("sub-1") && !dump.includes("eyJ"), "no subject and no token is kept");
+  assert.ok(!dump.includes("sub-1") && sent.every((t) => !dump.includes(t.slice(0, 40))), "no subject and no token is kept");
 });
 
 test("a provider whose keys cannot be fetched is token_unavailable, not token_invalid", async () => {
