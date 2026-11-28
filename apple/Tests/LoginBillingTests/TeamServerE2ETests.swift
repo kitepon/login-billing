@@ -253,6 +253,23 @@ struct TeamServerE2ETests {
         #expect(await errorCode { _ = try await w.device().client.join(url, name: "Erin", proof: .password(E2E.pw2)) } == "team_not_paid")
     }
 
+    @Test func twoTeamsPaidByTwoSubscriptionsOfOneAccountWriteSeparateDatesAndAPurchaseWithoutTheTokenPaysNone() async throws {
+        let w = try World(); defer { w.stop() }
+        let rep = try w.device()
+        let t1 = try await rep.client.create("Alice", proof: .password(E2E.pw)).team
+        let t2 = try await rep.client.create("Alice", proof: .password(E2E.pw)).team
+        #expect(rep.client.teamToken(t1) != rep.client.teamToken(t2))
+        let day: Int64 = 86_400_000, now = w.clock.now()
+        func d(_ ms: Int64) -> Date { Date(timeIntervalSince1970: Double(ms) / 1000) }
+        let held = [TeamPurchase(appAccountToken: rep.client.teamToken(t1), expiration: d(now + 20 * day)), TeamPurchase(appAccountToken: nil, expiration: d(now + 50 * day))]
+        #expect(try await rep.client.writeUntilIfDue(t1, purchases: held))
+        #expect(try await rep.client.writeUntilIfDue(t2, purchases: held) == false, "a purchase without the token pays no team")
+        #expect(try await rep.client.me(t2).until == nil)
+        #expect(try await rep.client.writeUntilIfDue(t2, purchases: held + [TeamPurchase(appAccountToken: rep.client.teamToken(t2), expiration: d(now + 33 * day))]))
+        let u1 = try await rep.client.me(t1).writableUntil!, u2 = try await rep.client.me(t2).writableUntil!
+        #expect(abs(u1 - (now + 20 * day)) < 5_000 && abs(u2 - (now + 33 * day)) < 5_000, "each team has its own subscription's date")
+    }
+
     @Test func untilIsWrittenByTheRepresentativeAndRefusedFromAMember() async throws {
         let w = try World(); defer { w.stop() }
         let (alice, team, inv) = try await w.paidTeam()

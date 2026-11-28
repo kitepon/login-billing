@@ -27,13 +27,14 @@ public enum LocalStore {
         return out
     }
 
-    public static func purchaseLocal(_ productId: String) async throws -> LocalPurchaseResult {
+    /// `appAccountToken` (0.27.2, 12.5): a purchase for a team carries `TeamClient.teamToken(team)`; one made without it pays no team.
+    public static func purchaseLocal(_ productId: String, appAccountToken: UUID? = nil) async throws -> LocalPurchaseResult {
         // StoreKit's own errors can carry text about the purchase; only a code leaves.
         let products: [Product]
         do { products = try await Product.products(for: [productId]) } catch { throw LoginBillingError(code: "purchase_failed") }
         guard let product = products.first else { throw LoginBillingError(code: "product_unknown") }
         let outcome: Product.PurchaseResult
-        do { outcome = try await product.purchase() } catch { throw LoginBillingError(code: "purchase_failed") }
+        do { outcome = try await product.purchase(options: appAccountToken.map { [.appAccountToken($0)] } ?? []) } catch { throw LoginBillingError(code: "purchase_failed") }
         switch outcome {
         case .success(let result):
             guard case .verified(let transaction) = result else { throw LoginBillingError(code: "purchase_unverified") }

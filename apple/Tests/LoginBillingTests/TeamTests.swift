@@ -639,6 +639,22 @@ func add(of s: Stub.Seen) throws -> Add { try JSONDecoder().decode(Add.self, fro
         }
     }
 
+    @Test func twoTeamsPaidByTwoSubscriptionsOfOneAccountWriteSeparateDatesAndAPurchaseWithoutTheTokenPaysNone() async throws {
+        let env = try makeEnv { s in s.path == "team/me" ? Self.me(writable: nil) : .init(body: js(["until": 0, "writable": true])) }
+        try enrolled(env)
+        let c = env.client
+        let t1 = c.teamToken(TV.team), other = c.teamToken("ZZZZZZZZZZZZZZZZZZZZZZ")
+        #expect(t1 != other)
+        let soon = clockNow + 20 * 86_400_000, later = clockNow + 40 * 86_400_000
+        // the account holds a subscription for this team (20 days left), one for another team (40 days) and one bought with no token
+        let held = [TeamPurchase(appAccountToken: t1, expiration: Self.date(soon)), TeamPurchase(appAccountToken: other, expiration: Self.date(later)), TeamPurchase(appAccountToken: nil, expiration: Self.date(later))]
+        #expect(try await c.writeUntilIfDue(TV.team, purchases: held))
+        let posted = env.stub.seen.filter { $0.path == "team/until" }
+        #expect(posted.count == 1 && posted[0].json["until"] as? Int64 == soon, "this team's date is its own subscription's, not the later ones")
+        #expect(try await c.writeUntilIfDue(TV.team, purchases: [TeamPurchase(appAccountToken: nil, expiration: Self.date(later)), TeamPurchase(appAccountToken: other, expiration: Self.date(later))]) == false, "a purchase without the token pays no team")
+        #expect(env.stub.seen.filter { $0.path == "team/until" }.count == 1)
+    }
+
     @Test func aTeamWithNoKeptDateTakesTheFirstExpiryAndAFarOneIsCapped() async throws {
         let env = try makeEnv { s in s.path == "team/me" ? Self.me(writable: nil) : .init(body: js(["until": 0, "writable": true])) }
         try enrolled(env)
@@ -680,4 +696,18 @@ func add(of s: Stub.Seen) throws -> Add { try JSONDecoder().decode(Add.self, fro
         if case .provider(let p, _) = TeamProof.apple(anchor: anchor) { #expect(p == .apple) } else { Issue.record("not a provider proof") }
         if case .provider(let p, _) = TeamProof.google(clientId: "123-abc.apps.googleusercontent.com", anchor: anchor) { #expect(p == .google) } else { Issue.record("not a provider proof") }
     }
+}
+
+
+// 0.27.2 (12.5): which purchase pays which team.
+@Suite struct TeamTokenTests {
+    @Test func theTokenOfEachStoreIsTheVectors() {
+        let t = TV.obj("teamToken")
+        #expect(Binding.b64u(TeamCrypto.slot(appId: TV.appId, team: t["team"] as! String)) == t["hash"] as! String)
+        let u = TeamCrypto.appleToken(appId: TV.appId, team: t["team"] as! String)
+        #expect(u.uuidString.lowercased() == t["appleAppAccountToken"] as! String)
+        #expect(u.uuid.6 >> 4 == 5); #expect(u.uuid.8 >> 6 == 0b10)
+        #expect(t["playObfuscatedProfileId"] as! String == t["hash"] as! String)
+    }
+
 }

@@ -38,6 +38,15 @@ class TeamVectorsTest {
     private val team = c.s("team")
     private fun obj(k: String) = c[k]!!.jsonObject
 
+    @Test fun theTeamTokenOfEachStoreIsTheVectors() {
+        val t = obj("teamToken")
+        assertEquals(t.s("hash"), Keyholes.b64u(TeamCodec.slot(appId, t.s("team"))))
+        assertEquals(t.s("appleAppAccountToken"), TeamCodec.appleToken(appId, t.s("team")).toString())
+        assertEquals(t.s("playObfuscatedProfileId"), Keyholes.b64u(TeamCodec.slot(appId, t.s("team"))))
+        val u = TeamCodec.appleToken(appId, t.s("team"))
+        assertEquals(5, u.version()); assertEquals(2, u.variant())
+    }
+
     @Test fun namesNormaliseAndHash() {
         for (case in c["names"]!!.jsonArray.map { it.jsonObject }) {
             val input = case.s("input")

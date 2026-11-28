@@ -89,6 +89,12 @@ const winAad = "lbt1/dk|" + APP + "|" + TEAM + "|1";
 const winData = fill(32, 0x83);
 const windowVec = { key: b64u(master), keyName: "k1", nonce: b64u(winNonce), aad: winAad, data: b64u(winData), blob: b64u(gcm(master, winNonce, winAad, winData)) };
 
+// the team token (0.27.2, 12.5): which purchase pays which team; kept in the person's own store records
+const slot = sha("lbt1/slot|" + APP + "|" + TEAM);
+const uuidBytes = Buffer.from(slot.subarray(0, 16)); uuidBytes[6] = (uuidBytes[6] & 0x0f) | 0x50; uuidBytes[8] = (uuidBytes[8] & 0x3f) | 0x80;
+const hex = uuidBytes.toString("hex");
+const teamToken = { team: TEAM, hash: b64u(slot), appleAppAccountToken: [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-"), playObfuscatedProfileId: b64u(slot) };
+
 // links
 const L = "https://login-billing.kitepon.dev/join/" + APP + "#lbt1:";
 const links = {
@@ -112,5 +118,5 @@ const tokenNonces = ["create", "join", "recover", "cancel", "rekey"].map((op) =>
 
 console.log(JSON.stringify({
   note: "docs/team.md. Every part: normalise each name, derive M/Kenc/Kauth and the provider keys, open and make the R blob (nonce given), rebuild the add and until texts byte for byte and verify s under the key, seal and open the lbd1 record and the window blob with the given nonces, parse every link as ok or refused, rebuild every token nonce. d is a private scalar (b64u, tests only). The ECDSA signatures are kept as made once; verify them, do not rebuild them.",
-  appId: APP, team: TEAM, q: Q, iterations: 600000, names, password, nfkc, provider, R, add, until: untilVec, lbd1, window: windowVec, links, tokenNonces,
+  appId: APP, team: TEAM, q: Q, iterations: 600000, names, password, nfkc, provider, R, add, until: untilVec, lbd1, window: windowVec, teamToken, links, tokenNonces,
 }, null, 2));

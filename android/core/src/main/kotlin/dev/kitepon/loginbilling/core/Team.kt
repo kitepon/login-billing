@@ -116,6 +116,11 @@ data class TeamMe(
     val members: List<TeamMember>? = null,
 )
 
+/** One purchase of the device's own store account as the team's date needs it (12.5): the token it carries (Play obfuscatedProfileId) and whether it renews. */
+data class TeamPurchase(val profileId: String?, val autoRenewing: Boolean) { override fun toString() = "TeamPurchase" }
+
+internal const val TEAM_PLAY_PERIOD_MS = 31L * 86_400_000
+
 /** The parsed lbt1 join link: the team and the QR's q (kept 10 minutes by the server). */
 class TeamLink(val team: String, val q: String) { override fun toString() = "TeamLink" }
 
@@ -185,6 +190,17 @@ internal object TeamCodec {
         val spec = PBEKeySpec(chars, utf8("lbt1/pw|$appId|$team|$nameHash|$v"), ITERATIONS, 256)
         val m = try { SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded } finally { spec.clearPassword(); chars.fill(0.toChar()) }
         try { return sha256(utf8("lbt1/enc|"), m) to sha256(utf8("lbt1/auth|"), m) } finally { m.fill(0) }
+    }
+
+    /** 12.5: SHA-256("lbt1/slot|" + appId + "|" + team): the team's token on both stores. */
+    fun slot(appId: String, team: String): ByteArray = sha256(utf8("lbt1/slot|$appId|$team"))
+
+    /** Apple's appAccountToken: the first 16 bytes of [slot] as a UUID with version 5 and the variant bits set. */
+    fun appleToken(appId: String, team: String): java.util.UUID {
+        val b = slot(appId, team).copyOfRange(0, 16)
+        b[6] = ((b[6].toInt() and 0x0f) or 0x50).toByte(); b[8] = ((b[8].toInt() and 0x3f) or 0x80).toByte()
+        val bb = java.nio.ByteBuffer.wrap(b)
+        return java.util.UUID(bb.long, bb.long)
     }
 
     fun providerKenc(appId: String, v: String, provider: String, sub: String) = sha256(utf8("lbt1/k|$appId|$v|$provider:$sub"))
@@ -524,6 +540,26 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
 
     /** docs/team.md 12.5: the until statement of [me] (the answer of team/me for [team]) is signed by one of its representative keys, over the text rebuilt, canonical and low s. */
     fun verifyUntil(team: String, me: TeamMe): Boolean = me.until?.let { TeamCodec.verifyUntil(appId, team, it, me.representativeKeys) } ?: false
+
+    /**
+     * 0.27.2 (12.5): the token a team purchase carries so that the binding lives only in the person's own store records. Play: the purchase's obfuscatedProfileId (the product passes it to its purchase call;
+     * the Android part's `purchase` takes it). A purchase made without it pays no team.
+     */
+    fun teamToken(team: String): String = Keyholes.b64u(TeamCodec.slot(appId, team))
+
+    /** The same hash as Apple's appAccountToken (a UUID: version 5 and variant bits set). */
+    fun teamAppAccountToken(team: String): java.util.UUID = TeamCodec.appleToken(appId, team)
+
+    /**
+     * 0.27.2 (12.5): the representative's device, from its own purchases: only a purchase carrying [teamToken] of [team] pays this team; Play gives no expiry on the device, so an auto-renewing one counts as now + 31 days
+     * (a listed one that is not auto-renewing writes nothing: the kept date runs out). True when it posted. [purchases] is what [dev.kitepon.loginbilling.AndroidLocal.teamPurchases] read from the store.
+     * [writeUntilIfDue] with a date stays for a team nobody pays through the store (a free account) and for a product that reads its purchases itself.
+     */
+    suspend fun writeUntilIfDue(team: String, purchases: List<TeamPurchase>): Boolean {
+        val token = teamToken(team)
+        val pays = purchases.any { it.profileId == token && it.autoRenewing }
+        return writeUntilIfDue(team, if (pays) caller.nowMs() + TEAM_PLAY_PERIOD_MS else null)
+    }
 
     /**
      * The representative's device: when [storeUntilMs] (the store's expiry, supplied by the product; null for none) is more than 1 hour beyond the kept date, posts team/until

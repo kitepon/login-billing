@@ -246,6 +246,22 @@ class TeamServerE2ETest {
         assertEquals("team_not_paid", code { device().client.join(url, "Erin", TeamProof.Password("another long password")) })
     }
 
+    @Test fun twoTeamsPaidByTwoSubscriptionsOfOneAccountWriteSeparateDatesAndAPurchaseWithoutTheTokenPaysNone() = runBlocking {
+        val rep = device()
+        val t1 = rep.client.create("Alice", TeamProof.Password(password)).team
+        val t2 = rep.client.create("Alice", TeamProof.Password(password)).team
+        assertNotEquals(rep.client.teamToken(t1), rep.client.teamToken(t2))
+        // the one account holds one subscription per team, each carrying its team's token, and one bought without any token
+        val bought = listOf(TeamPurchase(rep.client.teamToken(t1), true), TeamPurchase(null, true))
+        assertTrue(rep.client.writeUntilIfDue(t1, bought)); assertFalse(rep.client.me(t1).until == null)
+        assertFalse("a purchase without the token pays no team", rep.client.writeUntilIfDue(t2, bought))
+        assertEquals(null, rep.client.me(t2).until)
+        assertTrue(rep.client.writeUntilIfDue(t2, bought + TeamPurchase(rep.client.teamToken(t2), true)))
+        assertTrue("the second team has its own date", rep.client.me(t2).until != null)
+        // a cancelled (not auto-renewing) one writes nothing
+        assertFalse(rep.client.writeUntilIfDue(t1, listOf(TeamPurchase(rep.client.teamToken(t1), false))))
+    }
+
     @Test fun untilIsWrittenByTheRepresentativeAndRefusedFromAMember() = runBlocking {
         val (alice, team, inv) = paidTeam()
         val bob = device(); bob.client.join(qrLink(team, inv), "Bob", TeamProof.Password("another long password"))

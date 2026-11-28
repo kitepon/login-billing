@@ -24,6 +24,16 @@ final class TeamSecret: @unchecked Sendable {
 enum TeamCrypto {
     static let iterations = 600_000
 
+    /// 12.5: SHA-256("lbt1/slot|" + appId + "|" + team): the team's token on both stores.
+    static func slot(appId: String, team: String) -> Data { Data(SHA256.hash(data: Data(("lbt1/slot|" + appId + "|" + team).utf8))) }
+
+    /// Apple's appAccountToken: the first 16 bytes of the slot as a UUID with version 5 and the variant bits set.
+    static func appleToken(appId: String, team: String) -> UUID {
+        var b = Array(slot(appId: appId, team: team).prefix(16))
+        b[6] = (b[6] & 0x0f) | 0x50; b[8] = (b[8] & 0x3f) | 0x80
+        return UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
+    }
+
     static func random(_ count: Int) -> Data {
         var generator = SystemRandomNumberGenerator()
         return Data((0..<count).map { _ in UInt8.random(in: 0...255, using: &generator) })
@@ -160,6 +170,13 @@ extension TeamProof {
 enum TeamSignIn {
     /// The nonce reaches Apple unhashed, as in the local form (1.36).
     static let appleHashed = false
+}
+
+/// One verified entitlement of the device's own store account as the team's date needs it (12.5): the appAccountToken it carries and when it ends.
+public struct TeamPurchase: Sendable, Equatable {
+    public let appAccountToken: UUID?
+    public let expiration: Date?
+    public init(appAccountToken: UUID?, expiration: Date?) { self.appAccountToken = appAccountToken; self.expiration = expiration }
 }
 
 public struct TeamJoined: Decodable, Equatable, Sendable { public let team: String, entry: String, role: TeamRole }
@@ -443,6 +460,22 @@ public final class TeamClient: @unchecked Sendable {
     /// The same for the answer of team/me.
     public func verifyUntil(_ me: TeamMe) -> Bool { verifyUntil(me.team, until: me.until, representativeKeys: me.representativeKeys) }
 
+    /// 0.27.2 (12.5): the token a team purchase carries so that the binding lives only in the person's own store records. Apple: the purchase's appAccountToken (the product passes it to its purchase call:
+    /// `LocalStore.purchaseLocal(productId, appAccountToken:)`); a purchase made without it pays no team.
+    public func teamToken(_ team: String) -> UUID { TeamCrypto.appleToken(appId: appId, team: team) }
+
+    /// The same hash as Play's obfuscatedProfileId (b64u of the 32-byte hash), for tooling and tests.
+    public func teamProfileId(_ team: String) -> String { Binding.b64u(TeamCrypto.slot(appId: appId, team: team)) }
+
+    /// 0.27.2 (12.5): the representative's device, from its own purchases: only a purchase carrying the team's token pays this team, and its expiry is the date (the latest of them). True when it posted.
+    /// `purchases` is what the part read from StoreKit (`writeUntilIfDue(_:)` below does that); `writeUntilIfDue(_:storeUntil:)` with a date stays for a team nobody pays through the store (a free account).
+    @discardableResult
+    public func writeUntilIfDue(_ team: String, purchases: [TeamPurchase]) async throws -> Bool {
+        let token = teamToken(team)
+        let until = purchases.filter { $0.appAccountToken == token }.compactMap(\.expiration).max()
+        return try await writeUntilIfDue(team, storeUntil: until)
+    }
+
     /// The representative's device: given the store's expiry (nil: none), reads team/me and posts team/until only when that expiry is more than 1 hour beyond the kept date.
     /// The date is capped at issued + 400 days, which the server accepts. Answers whether a statement was posted. A device that is not the representative posts nothing.
     @discardableResult
@@ -460,15 +493,16 @@ public final class TeamClient: @unchecked Sendable {
     }
 
     #if canImport(StoreKit)
-    /// writeUntilIfDue with the latest expirationDate of StoreKit's verified current entitlements (of productIds when given).
+    /// 0.27.2 (12.5): writeUntilIfDue from the device's own purchases that StoreKit verifies as current entitlements: only those carrying this team's token (appAccountToken) pay it, whatever their product id;
+    /// the date is the latest expiry among them. A purchase made without the token pays no team. (The 0.27.1 form that took any purchase is gone.)
     @discardableResult
-    public func writeUntilIfDue(_ team: String, productIds: Set<String>? = nil) async throws -> Bool {
-        var latest: Date?
+    public func writeUntilIfDue(_ team: String) async throws -> Bool {
+        var own: [TeamPurchase] = []
         for await result in Transaction.currentEntitlements {
-            guard case .verified(let t) = result, productIds?.contains(t.productID) ?? true, let e = t.expirationDate else { continue }
-            latest = max(latest ?? e, e)
+            guard case .verified(let t) = result else { continue }
+            own.append(TeamPurchase(appAccountToken: t.appAccountToken, expiration: t.expirationDate))
         }
-        return try await writeUntilIfDue(team, storeUntil: latest)
+        return try await writeUntilIfDue(team, purchases: own)
     }
     #endif
 
