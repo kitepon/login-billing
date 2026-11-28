@@ -1,8 +1,8 @@
 // The team model (contract 1.64 section 12, docs/team.md). WebCrypto only (Node >= 22 and workerd). No node: imports.
 // The server keeps per member a one-way name hash, a role and one secret record wrapped through the master-key window; it checks an identity token inside one request
 // and keeps nothing of it. Nothing is ever logged and no input is echoed: errors carry codes only.
-import { aeadOpen, aeadSeal } from "./aead.js";
 import { b64u, fromB64u, randomBytes, sha256, utf8 } from "./crypto.js";
+import { dataKeys, zero, type DataKeys, type DkRec } from "./datakeys.js";
 import { refuse, TeamError } from "./errors.js";
 import { canonical, importPub, KeyholeError, parseBody, readAdd, verifies, type Keyholes, type KeyholeRequest } from "./keyholes.js";
 import { tokenChecker, type Provider } from "./token.js";
@@ -47,7 +47,7 @@ export interface TeamsConfig {
   onEvent?: (event: TeamEvent) => unknown;
 }
 
-export interface DataKeys { current: number; keys: Map<number, Uint8Array> }
+export type { DataKeys };
 
 export interface Teams {
   /** team/* and keys/accept, keys/admit, keys/others (the team-entry rules first, then section 11 unchanged). Mount it where the product mounts keyholes.handle. */
@@ -75,7 +75,7 @@ const Q_MS = 10 * MIN, ADD_WINDOW_MS = 10 * MIN, NOTE_MS = 30 * DAY, UNTIL_SKEW_
 const ROUTE = /\/(team\/(create|claim|qr|join|recover\/begin|recover|cancel-recovery|rekey|invite\/revoke|invite\/list|invite|role|remove|leave|delete|until|me|key)|keys\/(start|accept|admit|others|leave|me))$/;
 const HEAD_K = /^v1 k=([A-Za-z0-9_-]{87}) /;
 
-interface TeamRec { team: string; rep: string; salt: string; lastActive: number; until: Until | MigrationUntil | null; dk: { current: number; items: { n: number; keyName: string; blob: string; created: number }[] }; created: number }
+interface TeamRec { team: string; rep: string; salt: string; lastActive: number; until: Until | MigrationUntil | null; dk: DkRec; created: number }
 interface Until { until: number; issued: number; signer: string; s: string }
 /** The migration's date (12.9): the operator's statement, no signature. */
 interface MigrationUntil { until: number; source: "migration" }
@@ -91,7 +91,6 @@ type Ctx = { key: string; entry: string; member: MemberRec; team: TeamRec; nonce
 const isB64 = (s: unknown, len: number): s is string => typeof s === "string" && s.length === len && canonical(s);
 const str = (b: Record<string, unknown>, k: string): string => (typeof b[k] === "string" ? (b[k] as string) : refuse("bad_request"));
 const same = (a: string, b: string): boolean => { if (a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i); return d === 0; };
-const zero = (b: Uint8Array) => b.fill(0);
 
 /** The name as the devices normalise it (docs/team.md, vectors/team names): NFKC, white space collapsed to one space and trimmed, A-Z lower-cased, 1 to 32 code points, no control characters; null when it does not fit. */
 const WS = /[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/g;
@@ -123,24 +122,29 @@ export function createTeams(config: TeamsConfig): Teams {
     return run;
   };
 
+  const teamRec = async (team: string) => (await get<TeamRec>("team:" + team)) ?? refuse("not_member");
+  // the data key (12.6) is the one implementation in datakeys.ts, shared with createDataSets
+  const dkc = dataKeys({
+    appId, win, now, random, rotateDays: rules.rotateDays, keyCacheSeconds: rules.keyCacheSeconds, locked,
+    read: async (team) => (await get<TeamRec>("team:" + team))?.dk,
+    update: async (team, f) => { const rec = await teamRec(team); const dk = await f(rec.dk); if (dk !== rec.dk) await store.write({ set: [], delete: [], put: [["team:" + team, { ...rec, dk }]] }); },
+    missing: () => refuse("not_member"),
+    onRotated: (team, n) => emit({ type: "key-rotated", team, n }),
+  });
+  const { withDataKey, seal, open, reseal, rotate, retire } = dkc;
+
   // ---- window: every wrapped item keeps its key name beside the blob
   async function wrapped(data: Uint8Array, aad: string): Promise<{ keyName: string; blob: string }> {
     const keyName = await win.current();
     return { keyName, blob: b64u(await win.wrap(keyName, data, aad)) };
   }
   const memberAad = (team: string, entry: string) => `lbt1/member|${appId}|${team}|${entry}`;
-  const dkAad = (team: string, n: number) => `lbt1/dk|${appId}|${team}|${n}`;
-  const dataAad = (team: string, n: number, context: string) => `lbt1/data|${appId}|${team}|${n}|${context}`;
   async function secretOf(m: MemberRec): Promise<Secret> {
     if (!m.secret) return refuse("not_member"); // an unclaimed member (12.9) has none
     const plain = await win.unwrap(m.secret.keyName, fromB64u(m.secret.blob), memberAad(m.team, m.entry));
     try { return JSON.parse(new TextDecoder().decode(plain)) as Secret; } finally { zero(plain); }
   }
   const wrapSecret = (team: string, entry: string, s: Secret) => wrapped(utf8(JSON.stringify({ v: s.v, kind: s.kind, check: s.check, rblob: s.rblob })), memberAad(team, entry));
-  async function newDk(team: string, n: number): Promise<TeamRec["dk"]["items"][number]> {
-    const dk = random(32);
-    try { return { n, ...(await wrapped(dk, dkAad(team, n))), created: now() }; } finally { zero(dk); }
-  }
 
   // ---- rate limits (counters live outside the one write of a change, so a refusal still counts)
   async function hourly(key: string, limit: number): Promise<RateRec> {
@@ -258,7 +262,7 @@ export function createTeams(config: TeamsConfig): Teams {
     const secret = await proofOf(body, "create", key, nonce);
     const entry = b64u(random(16));
     const at = now();
-    const rec: TeamRec = { team, rep: entry, salt: b64u(random(16)), lastActive: Math.floor(at / DAY) * DAY, until: null, dk: { current: 1, items: [await newDk(team, 1)] }, created: at };
+    const rec: TeamRec = { team, rep: entry, salt: b64u(random(16)), lastActive: Math.floor(at / DAY) * DAY, until: null, dk: { current: 1, items: [await dkc.newItem(team, 1)] }, created: at };
     const member: MemberRec = { entry, team, nameHash, role: "representative", secret: await wrapSecret(team, entry, secret), created: at };
     await store.write({ set: [[rpub, { entry, role: "parent" }], [key, { entry, role: "child" }]], delete: [], put: [["team:" + team, rec], ["member:" + entry, member], [`name:${team}:${nameHash}`, { entry }]] });
     await emit({ type: "team-created", team, member: entry });
@@ -390,7 +394,7 @@ export function createTeams(config: TeamsConfig): Teams {
     const at = now();
     const members: MemberRec[] = o.members.map((m) => ({ entry: b64u(random(16)), team, nameHash: m.nameHash, role: m.role, claimed: false as const, created: at }));
     const rep = members.find((m) => m.role === "representative")!;
-    const rec: TeamRec = { team, rep: rep.entry, salt: b64u(random(16)), lastActive: Math.floor(at / DAY) * DAY, until: { until: o.writableUntil, source: "migration" }, dk: { current: 1, items: [await newDk(team, 1)] }, created: at };
+    const rec: TeamRec = { team, rep: rep.entry, salt: b64u(random(16)), lastActive: Math.floor(at / DAY) * DAY, until: { until: o.writableUntil, source: "migration" }, dk: { current: 1, items: [await dkc.newItem(team, 1)] }, created: at };
     await store.write({ set: [], delete: [], put: [["team:" + team, rec], ...members.flatMap((m): [string, unknown][] => [["member:" + m.entry, m], [`name:${team}:${m.nameHash}`, { entry: m.entry }]])] });
     await emit({ type: "team-created", team, member: rep.entry });
     return { team, members: members.map((m) => ({ nameHash: m.nameHash, member: m.entry })) };
@@ -522,7 +526,7 @@ export function createTeams(config: TeamsConfig): Teams {
     const tickets = (await list<TicketRec>("ticket:")).filter(([, x]) => x.team === teamId).map(([k]) => k);
     const rest = [...(await list<unknown>(`note:${teamId}:`)), ...(await list<unknown>(`rate:${teamId}:`)), ...tickets.map((k) => [k])].map(([k]) => k);
     await store.write({ set: [], delete: keys, remove: ["team:" + teamId, ...members.flatMap(([k, m]) => [k, `name:${teamId}:${m.nameHash}`]), ...invites, ...invites.map((k) => "rateinv:" + k.slice("invite:".length)), ...qs, ...rest] });
-    cached.delete(teamId);
+    dkc.drop(teamId);
     await emit({ type: "team-deleted", team: teamId, keys });
   }
 
@@ -561,68 +565,6 @@ export function createTeams(config: TeamsConfig): Teams {
     return { team: t.team, entry: c.entry, role: c.member.role, until: t.until, ...writableOf(t), representativeKeys: reps, ...(members ? { members } : {}) };
   }
 
-  // ---- the data key
-  async function loadKeys(team: string): Promise<{ rec: TeamRec; keys: Map<number, Uint8Array> }> {
-    const rec = (await get<TeamRec>("team:" + team)) ?? refuse("not_member");
-    const keys = new Map<number, Uint8Array>();
-    try { for (const it of rec.dk.items) keys.set(it.n, await win.unwrap(it.keyName, fromB64u(it.blob), dkAad(team, it.n))); } catch (e) { for (const k of keys.values()) zero(k); throw e; }
-    return { rec, keys };
-  }
-
-  function rotate(team: string): Promise<number> {
-    return locked(team, async () => {
-      const rec = (await get<TeamRec>("team:" + team)) ?? refuse("not_member");
-      const n = rec.dk.current + 1;
-      const next = { ...rec, dk: { current: n, items: [...rec.dk.items, await newDk(team, n)] } };
-      await store.write({ set: [], delete: [], put: [["team:" + team, next]] });
-      cached.delete(team);
-      await emit({ type: "key-rotated", team, n });
-      return n;
-    });
-  }
-
-  const cached = new Map<string, { until: number; data: { rec: TeamRec; keys: Map<number, Uint8Array> } }>();
-  async function withDataKey<T>(team: string, fn: (k: DataKeys) => T | Promise<T>): Promise<T> {
-    let rec = await get<TeamRec>("team:" + team);
-    if (!rec) return refuse("not_member");
-    const newest = rec.dk.items.find((i) => i.n === rec!.dk.current);
-    if (newest && now() - newest.created > rules.rotateDays * DAY) await rotate(team);
-    const hit = cached.get(team);
-    let data = hit && hit.until > now() ? hit.data : undefined;
-    if (!data) {
-      if (hit) { for (const k of hit.data.keys.values()) zero(k); cached.delete(team); }
-      data = await loadKeys(team);
-      if (rules.keyCacheSeconds > 0) cached.set(team, { until: now() + rules.keyCacheSeconds * 1000, data });
-    }
-    try { return await fn({ current: data.rec.dk.current, keys: data.keys }); }
-    finally { if (!cached.has(team)) for (const k of data.keys.values()) zero(k); }
-  }
-
-  const u32 = (n: number) => new Uint8Array([(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]);
-  const MAGIC = utf8("lbd1");
-  const seal = (team: string, context: string, plain: Uint8Array) => withDataKey(team, async ({ current, keys }) => {
-    const blob = await aeadSeal(keys.get(current)!, dataAad(team, current, context), plain);
-    const out = new Uint8Array(8 + blob.length);
-    out.set(MAGIC, 0); out.set(u32(current), 4); out.set(blob, 8);
-    return out;
-  });
-  const open = (team: string, context: string, record: Uint8Array) => withDataKey(team, async ({ keys }) => {
-    if (record.length < 8 + 28 || !MAGIC.every((b, i) => record[i] === b)) return refuse("bad_request");
-    const n = ((record[4]! << 24) | (record[5]! << 16) | (record[6]! << 8) | record[7]!) >>> 0;
-    const key = keys.get(n) ?? refuse("bad_request");
-    try { return await aeadOpen(key, dataAad(team, n, context), record.subarray(8)); } catch { return refuse("bad_request"); }
-  });
-  const reseal = async (team: string, context: string, record: Uint8Array) => { const plain = await open(team, context, record); try { return await seal(team, context, plain); } finally { zero(plain); } };
-
-  async function retire(team: string, n: number): Promise<void> {
-    await locked(team, async () => {
-      const rec = (await get<TeamRec>("team:" + team)) ?? refuse("not_member");
-      if (rec.dk.current === n) return refuse("not_allowed");
-      await store.write({ set: [], delete: [], put: [["team:" + team, { ...rec, dk: { ...rec.dk, items: rec.dk.items.filter((i) => i.n !== n) } }]] });
-      cached.delete(team);
-    });
-  }
-
   async function keyRoute(req: KeyholeRequest) {
     const c = await ctxOf(req);
     return withDataKey(c.team.team, ({ keys }) => ({ keys: [...keys].sort((a, b) => a[0] - b[0]).map(([n, k]) => ({ n, key: b64u(k) })) }));
@@ -635,19 +577,7 @@ export function createTeams(config: TeamsConfig): Teams {
       const plain = await win.unwrap(from, fromB64u(m.secret.blob), memberAad(m.team, m.entry));
       try { await store.write({ set: [], delete: [], put: [[k, { ...m, secret: { keyName: to, blob: b64u(await win.wrap(to, plain, memberAad(m.team, m.entry))) } }]] }); rewrapped++; } finally { zero(plain); }
     }
-    for (const [k, t] of await list<TeamRec>("team:")) {
-      await locked(t.team, async () => {
-        const cur = (await get<TeamRec>(k))!;
-        const items = [];
-        let changed = false;
-        for (const it of cur.dk.items) {
-          if (it.keyName !== from) { items.push(it); continue; }
-          const plain = await win.unwrap(from, fromB64u(it.blob), dkAad(t.team, it.n));
-          try { items.push({ ...it, keyName: to, blob: b64u(await win.wrap(to, plain, dkAad(t.team, it.n))) }); changed = true; rewrapped++; } finally { zero(plain); }
-        }
-        if (changed) await store.write({ set: [], delete: [], put: [[k, { ...cur, dk: { ...cur.dk, items } }]] });
-      });
-    }
+    for (const [, t] of await list<TeamRec>("team:")) rewrapped += await dkc.rewrap(t.team, from, to);
     for (const [, m] of await list<MemberRec>("member:")) if (m.secret?.keyName === from) remaining++;
     for (const [, t] of await list<TeamRec>("team:")) remaining += t.dk.items.filter((i) => i.keyName === from).length;
     return { rewrapped, remaining };
@@ -658,8 +588,7 @@ export function createTeams(config: TeamsConfig): Teams {
     for (const [, t] of await list<TeamRec>("team:")) {
       if (now() - t.lastActive > rules.inactiveDays * DAY) { await deleteTeam(t.team); deleted++; continue; }
       executed += await runDue(t.team);
-      const newest = t.dk.items.find((i) => i.n === t.dk.current);
-      if (newest && now() - newest.created > rules.rotateDays * DAY) { await rotate(t.team); rotated++; }
+      if (dkc.due(t.dk)) { await rotate(t.team); rotated++; }
     }
     const stale = (last: number) => now() - last >= DAY; // counters live at most 24 h after the last attempt
     const old = [
