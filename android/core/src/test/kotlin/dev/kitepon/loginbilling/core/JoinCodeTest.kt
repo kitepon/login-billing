@@ -68,7 +68,7 @@ class JoinCodeTest {
     )
     private fun form(addresses: AddressSource = loopback, subject: String = "subject-A", appId: String? = "dev.example.wanting", store: PassStore = MemoryPassStore(), keyholes: LocalKeyholes? = null) =
         LocalForm(config(appId), GoogleTokenSource { n -> google(subject, n) }, null, store, jwks, addresses, TestClock(now0), pollMs = 20, connector = quick, keyholes = keyholes)
-    private fun phone(connector: LocalConnector = quick, keyholes: LocalKeyholes? = null) = LocalPhone(listOf(aud, "dev.example.app"), jwks, TestClock(now0), connector, keyholes)
+    private fun phone(connector: LocalConnector = quick, keyholes: LocalKeyholes? = null, log: (String) -> Unit = {}) = LocalPhone(listOf(aud, "dev.example.app"), jwks, TestClock(now0), connector, keyholes, log)
     private class FixedKeys(private val key: DeviceKey) : DeviceKeys {
         override fun current() = key
         override fun keptFor(provider: String, subject: String) = key
@@ -259,6 +259,43 @@ class JoinCodeTest {
         assertNull(c.wantingAppId)
         assertEquals("not_answering", failure { phone().answerCode(withPort(c, deadPort()), own("subject-A"), { true }) { nonce, _ -> paid(nonce) } }.code)
         assertEquals("unreachable_same_wifi", failure { phone(elsewhere).answerCode(withPort(c, deadPort()), own("subject-A"), { true }) { nonce, _ -> paid(nonce) } }.code)
+    }
+
+    // ---- 0.28.2: what the library saw, in counts only
+
+    @Test fun theErrorsDetailAndTheLogCarryCountsOnlyAndTellNoNetworksFromAnotherNetwork() = blocking {
+        val c = codeOf(form().makeRequest("google"))
+        val dead = withPort(c, deadPort())
+        val lines = mutableListOf<String>()
+        // a code: the cause rides beside the return link and the log gets the line
+        assertEquals("not_answering", (phone(log = { lines += it }).answerCode(dead, own("subject-A"), { true }) { n, _ -> paid(n) } as LocalAnswered.ReturnLink).cause)
+        assertEquals("unreachable_same_wifi", (phone(elsewhere, log = { lines += it }).answerCode(dead, own("subject-A"), { true }) { n, _ -> paid(n) } as LocalAnswered.ReturnLink).cause)
+        assertEquals(listOf(
+            "login-billing local: not_answering: phone networks v4=1 v6=0, qr addresses 1, inside 1, denied false",
+            "login-billing local: unreachable_same_wifi: phone networks v4=1 v6=0, qr addresses 1, inside 0, denied false",
+        ), lines)
+        // a QR: the exception's detail, and the log too
+        val qr = LocalQr(c.qr.id, c.qr.key, c.qr.addresses, deadPort(), null)
+        lines.clear()
+        assertEquals("phone networks v4=1 v6=0, qr addresses 1, inside 1, denied false", failure { LocalConnector(300, 5_000, 400, onLoopback).connect(qr) }.detail)
+        assertEquals("phone networks v4=0 v6=0, qr addresses 1, inside 0, denied false", failure { LocalConnector(300, 5_000, 400, PhoneNetworks { emptyList() }).connect(qr) }.detail)
+        assertEquals("unreachable_same_wifi", failure { phone(elsewhere, log = { lines += it }).answer(qr, own("subject-A"), { true }) { n, _ -> paid(n) } }.code)
+        assertEquals(listOf("login-billing local: unreachable_same_wifi: phone networks v4=1 v6=0, qr addresses 1, inside 0, denied false"), lines)
+        assertNull(noConnection(qr, onLoopback, denied = true).detail) // the platform's refusal needs no counts
+        // never an address, a prefix or an interface name
+        for (l in lines) assertFalse(l, Regex("""\d+\.\d+\.\d+\.\d+|/\d+|[0-9a-f]*:[0-9a-f]*:""").containsMatchIn(l.removePrefix("login-billing local: ")))
+        assertEquals("phone networks v4=1 v6=1, qr addresses 1, inside 0, denied true", networkDiagnostic(qr, PhoneNetworks { listOf(InetAddress.getByName("10.9.9.9") to 24, InetAddress.getByName("fd00::1") to 64) }, true))
+    }
+
+    /** On the real machine (the CI runner; an Android device's own test is not run here): the networks are not empty and hold the address the default route leaves from. */
+    @Test fun theNetworksOfThisMachineAreNotEmptyAndHoldTheDefaultRouteAddress() {
+        val nets = PhoneNetworks.system.networks()
+        val route = try { java.net.DatagramSocket().use { s -> s.connect(InetAddress.getByName("8.8.8.8"), 9); s.localAddress } } catch (_: Exception) { null } // nothing is sent
+        if (route != null && !route.isAnyLocalAddress) {
+            assertTrue("the machine has a route address and the networks are empty", nets.isNotEmpty())
+            assertTrue("the route address is among the networks", nets.any { it.first.address.contentEquals(route.address) })
+        }
+        for ((_, prefix) in nets) assertTrue("a live interface has a real prefix", prefix in 1..128)
     }
 
     // ---- 1.61: the three causes and their texts

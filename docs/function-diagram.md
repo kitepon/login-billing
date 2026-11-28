@@ -1,8 +1,8 @@
-# Function diagram (library 0.28.1, contract 1.64)
+# Function diagram (library 0.28.2, contract 1.64)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
-Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.64; library 0.28.1). This file is the library's own diagram; code follows it. 0.23.0 removed the operator form (server sign-in, pass, check, store verification, web sign-in, handoff) and the self-hosted form (the home part); 0.22.x keeps them for products that have not moved.
+Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.64; library 0.28.2). This file is the library's own diagram; code follows it. 0.23.0 removed the operator form (server sign-in, pass, check, store verification, web sign-in, handoff) and the self-hosted form (the home part); 0.22.x keeps them for products that have not moved.
 
 ## Parts
 | Part | Runs in | Owns | Never |
@@ -115,6 +115,7 @@ The join outcome (1.63): every part answers a taken reply as `LocalOutcome { joi
 | JVM core | `PhoneNetworks` (system: up non-loopback interfaces' addresses and prefix lengths), `insideNetwork`, `noConnectionCode`, `isDeniedConnect`, `LocalConnector.connect` / `connectQuick` (throw the code), `LocalWords.ja(code)`, `LocalAnswered.ReturnLink.cause` | the phone's interface list at that moment only |
 | android, .NET Android | the core's codes pass through; .NET `LocalWords.Ja(code)`, `LocalAnswerResult.Cause` | as core |
 | apple | the same names in Swift: the networks seam over getifaddrs, `insideNetwork`, the connect's path reason `localNetworkDenied` as `local_network_denied`, `LocalWords.ja`, `LocalAnswer.returnLink(_, cause:)` | as core |
+| every part with a phone role (0.28.2) | the counts-only diagnostic: Swift `LocalAddress.diagnostic` and `prefixLength(ofNetmask:family:)` (the mask from its bytes; `LoginBillingError.detail`, the form's `log`), Kotlin core `networkDiagnostic`, `noConnection`, `LocalConnector.diagnostic`, `LocalPhone(log)` (`LoginBillingException.detail`; .NET `LoginBillingException.Detail`) | the phone's interface list at that moment only; the app's log gets one line, no address, prefix or interface name |
 | desktop .NET | none (no phone role): its own failures stay `unreachable_same_wifi` | - |
 | every part with a phone role | `vectors/words.json`: the three texts word for word | - |
 

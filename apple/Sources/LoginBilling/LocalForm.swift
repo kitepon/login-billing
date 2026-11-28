@@ -568,6 +568,9 @@ public actor LocalForm {
 
     private enum Quick { case taken, refused, cause(String) }
 
+    /// The cause of a LAN try that connected and then went silent: not_answering, with its counts-only line to the log.
+    private func silent(_ q: LocalQR) -> Quick { _ = diagnose("not_answering", q, seams.networks(), denied: false); return .cause("not_answering") }
+
     /// 1.60: the reply over the LAN when the wanting device answers at once: the first address that connects, its hello (at most `codeWait`), the reply, then `taken` (at most `codeWait`).
     /// taken; refused: the wanting device closed or refused after the reply; else the cause (1.61): why no address connected, or not_answering when it connected and then said nothing, or no taken came in time.
     private func sendQuick(_ reply: Data, to q: LocalQR) async -> Quick {
@@ -576,10 +579,10 @@ public actor LocalForm {
         defer { channel.cancel() }
         guard (try? await channel.send(LocalSeal.seal(JSONEncoder().encode(LocalOpen()), key: q.key, id: q.id, direction: "open"))) != nil,
               let hello = try? await channel.readFrame(within: seams.codeWait), (try? LocalSeal.open(body: hello, key: q.key, id: q.id, direction: "hello")) != nil,
-              (try? await channel.send(LocalSeal.seal(reply, key: q.key, id: q.id, direction: "reply"))) != nil else { return .cause("not_answering") }
+              (try? await channel.send(LocalSeal.seal(reply, key: q.key, id: q.id, direction: "reply"))) != nil else { return silent(q) }
         let frame: Data?
         do { frame = try await channel.readFrame(within: seams.codeWait) } catch { return .refused }
-        guard let frame else { return .cause("not_answering") }
+        guard let frame else { return silent(q) }
         return (try? LocalSeal.open(body: frame, key: q.key, id: q.id, direction: "taken")).flatMap { try? JSONDecoder().decode(LocalTaken.self, from: $0) }?.taken == true ? .taken : .refused
     }
 
@@ -615,7 +618,17 @@ public actor LocalForm {
             do { return .success(try await seams.connect(address, q.port, seams.connectTimeout)) }
             catch { denied = denied || (error as? LoginBillingError)?.code == "local_network_denied" }
         }
-        return .failure(LoginBillingError(code: LocalAddress.noConnectionCode(q.addresses, networks: seams.networks(), denied: denied)))
+        let nets = seams.networks()
+        let code = LocalAddress.noConnectionCode(q.addresses, networks: nets, denied: denied)
+        return .failure(LoginBillingError(code: code, detail: diagnose(code, q, nets, denied: denied)))
+    }
+
+    /// 0.28.2: not_answering and unreachable_same_wifi after a failed LAN try carry the counts-only line as the error's detail and to the app's log (nil for any other code).
+    private func diagnose(_ code: String, _ q: LocalQR, _ nets: [LocalAddress.Network], denied: Bool) -> String? {
+        guard code == "not_answering" || code == "unreachable_same_wifi" else { return nil }
+        let line = LocalAddress.diagnostic(q.addresses, networks: nets, denied: denied)
+        log?("login-billing local: \(code): \(line)")
+        return line
     }
 
     /// Which provider made a token, by its issuer; the check proper (signature, issuer, audience) is verifyIdentityToken's.

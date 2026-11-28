@@ -389,11 +389,11 @@ class LocalForm(
 
     /** The phone's role (see [LocalPhone]): this device's own Google subject is the one signInLocal kept. */
     suspend fun answer(qr: LocalQr, confirm: suspend () -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered =
-        LocalPhone(config.audiences, jwks, clock, connector, keyholes).answer(qr, { kept()?.let { k -> k.str("p")?.let { p -> k.str("sub")?.let { p to it } } } }, confirm, reply)
+        LocalPhone(config.audiences, jwks, clock, connector, keyholes, log).answer(qr, { kept()?.let { k -> k.str("p")?.let { p -> k.str("sub")?.let { p to it } } } }, confirm, reply)
 
     /** 1.54: [answer] whose confirm receives the hello's role, "parent" (a hand-over) or "child"; null when the hello carried none. */
     suspend fun answerWithRole(qr: LocalQr, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered =
-        LocalPhone(config.audiences, jwks, clock, connector, keyholes).answerWithRole(qr, { kept()?.let { k -> k.str("p")?.let { p -> k.str("sub")?.let { p to it } } } }, confirm, reply)
+        LocalPhone(config.audiences, jwks, clock, connector, keyholes, log).answerWithRole(qr, { kept()?.let { k -> k.str("p")?.let { p -> k.str("sub")?.let { p to it } } } }, confirm, reply)
 
     /** 1.57: [answer] for the text a scanner gave: a browser's join link (lbw1) goes to [answerBrowser] (confirm is asked for role child), any other text is read by [parseQr]. */
     suspend fun answer(text: String, confirm: suspend () -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered =
@@ -405,11 +405,11 @@ class LocalForm(
 
     /** 1.60: the phone's role for a join code (see [LocalPhone.answerCode]); this device's own kept sign-in is the one signInLocal kept. Answers [LocalAnswered.ReturnLink] when the LAN does not end in taken. */
     suspend fun answerCode(text: String, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered =
-        LocalPhone(config.audiences, jwks, clock, connector, keyholes).answerCode(text, { kept()?.let { k -> k.str("p")?.let { p -> k.str("sub")?.let { p to it } } } }, confirm, reply)
+        LocalPhone(config.audiences, jwks, clock, connector, keyholes, log).answerCode(text, { kept()?.let { k -> k.str("p")?.let { p -> k.str("sub")?.let { p to it } } } }, confirm, reply)
 
     /** 1.57: the phone's role for a browser's QR (see [LocalPhone.answerBrowser]); this device's own kept sign-in is the one signInLocal kept. */
     suspend fun answerBrowser(text: String, confirm: suspend (role: String) -> Boolean): LocalAnswered =
-        LocalPhone(config.audiences, jwks, clock, connector, keyholes).answerBrowser(text, { kept()?.let { k -> k.str("p")?.let { p -> k.str("sub")?.let { p to it } } } }, confirm)
+        LocalPhone(config.audiences, jwks, clock, connector, keyholes, log).answerBrowser(text, { kept()?.let { k -> k.str("p")?.let { p -> k.str("sub")?.let { p to it } } } }, confirm)
 
     /** 1.48 11.10: whether this device is signed in, with which provider, and the account's hash; null when no sign-in is kept. */
     fun keptSignIn(): LocalSignIn? {

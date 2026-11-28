@@ -94,7 +94,23 @@ enum LocalAddress {
         return addresses.contains { a in networks.contains { inside(a, $0) } } ? "not_answering" : "unreachable_same_wifi"
     }
 
-    /// 1.61: this device's own up, non-loopback interface addresses with their prefix lengths, IPv4 and IPv6.
+    /// 0.28.2 (1.61): the prefix length of a netmask sockaddr, counted from its address bytes (sin_addr at offset 4, sin6_addr at offset 8) and only up to the sockaddr's own sa_len:
+    /// BSD's netmask sockaddrs are cut short (sa_len covers the last non-zero byte, even 0), so a byte past it is zero. No text conversion: getnameinfo fails on a short mask.
+    /// `family` is the interface address's (a netmask's own family can be 0). A contiguous mask is the count of its leading one bits.
+    static func prefixLength(ofNetmask m: UnsafePointer<sockaddr>, family: Int32) -> Int {
+        let (offset, size) = family == AF_INET6 ? (MemoryLayout<sockaddr_in6>.offset(of: \.sin6_addr)!, 16) : (MemoryLayout<sockaddr_in>.offset(of: \.sin_addr)!, 4)
+        let have = max(0, min(Int(m.pointee.sa_len) - offset, size))
+        let raw = UnsafeRawPointer(m)
+        var bits = 0
+        for i in 0..<have {
+            let b = raw.load(fromByteOffset: offset + i, as: UInt8.self)
+            bits += (~b).leadingZeroBitCount
+            if b != 0xFF { break }
+        }
+        return bits
+    }
+
+    /// 1.61: this device's own up, non-loopback interface addresses with their prefix lengths, IPv4 and IPv6. An interface is kept whenever its address is (0.28.2); with no netmask at all the prefix is the whole address.
     static func networks() -> [Network] {
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0, let first = head else { return [] }
@@ -107,11 +123,20 @@ enum LocalAddress {
         var found: [Network] = []
         for p in sequence(first: first, next: { $0.pointee.ifa_next }) {
             let i = p.pointee
-            guard let a = i.ifa_addr, let m = i.ifa_netmask, Int32(i.ifa_flags) & IFF_UP != 0, Int32(i.ifa_flags) & IFF_LOOPBACK == 0, a.pointee.sa_family == UInt8(AF_INET) || a.pointee.sa_family == UInt8(AF_INET6),
-                  let address = text(a), let mask = text(m).flatMap(bytes) else { continue }
-            found.append((address, mask.reduce(0) { $0 + $1.nonzeroBitCount }))
+            guard let a = i.ifa_addr, Int32(i.ifa_flags) & IFF_UP != 0, Int32(i.ifa_flags) & IFF_LOOPBACK == 0, a.pointee.sa_family == UInt8(AF_INET) || a.pointee.sa_family == UInt8(AF_INET6),
+                  let address = text(a) else { continue }
+            let family = Int32(a.pointee.sa_family)
+            found.append((address, i.ifa_netmask.map { prefixLength(ofNetmask: $0, family: family) } ?? (family == AF_INET6 ? 128 : 32)))
         }
         return found
+    }
+
+    /// 0.28.2: what the phone tells when it ends with not_answering or unreachable_same_wifi after a failed LAN try: counts only (the phone's networks by family, the QR's addresses, how many are inside a network, the platform's refusal),
+    /// never an address, a prefix or an interface name. It tells an empty list of phone networks (the library found none) from a phone that is on another network.
+    static func diagnostic(_ addresses: [String], networks: [Network], denied: Bool) -> String {
+        let v4 = networks.filter { bytes($0.address)?.count == 4 }.count, v6 = networks.filter { bytes($0.address)?.count == 16 }.count
+        let inside = addresses.filter { a in networks.contains { Self.inside(a, $0) } }.count
+        return "phone networks v4=\(v4) v6=\(v6), qr addresses \(addresses.count), inside \(inside), denied \(denied)"
     }
 
     /// 1.51: interfaces whose names mark them virtual or bridged (containers, VMs, VPNs): their addresses go last.

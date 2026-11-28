@@ -513,6 +513,22 @@ internal fun noConnectionCode(qr: LocalQr, networks: PhoneNetworks, denied: Bool
     else -> "unreachable_same_wifi"
 }
 
+/**
+ * 0.28.2: what the phone tells when it ends with not_answering or unreachable_same_wifi after a failed LAN try: counts only (the phone's networks by family, the QR's addresses, how many are inside a network,
+ * the platform's refusal), never an address, a prefix or an interface name. It tells an empty list of phone networks (none found) from a phone that is on another network.
+ */
+internal fun networkDiagnostic(qr: LocalQr, networks: PhoneNetworks, denied: Boolean): String {
+    val nets = try { networks.networks() } catch (_: Exception) { emptyList() }
+    val inside = qr.addresses.count { a -> addressLiteral(a)?.let { ad -> nets.any { insideNetwork(ad, it) } } == true }
+    return "phone networks v4=${nets.count { it.first.address.size == 4 }} v6=${nets.count { it.first.address.size == 16 }}, qr addresses ${qr.addresses.size}, inside $inside, denied $denied"
+}
+
+/** 0.28.2: the refusal of a failed LAN try as an exception: the code of [noConnectionCode], and for not_answering and unreachable_same_wifi the counts-only [networkDiagnostic] as its detail. */
+internal fun noConnection(qr: LocalQr, networks: PhoneNetworks, denied: Boolean): LoginBillingException {
+    val code = noConnectionCode(qr, networks, denied)
+    return LoginBillingException(code, detail = if (code == "local_network_denied") null else networkDiagnostic(qr, networks, denied))
+}
+
 /** 1.61: a connect the platform refuses for this app's local network access: a SecurityException, or an EPERM / permission refusal. */
 internal fun isDeniedConnect(e: Exception): Boolean =
     e is SecurityException || (e is IOException && (e.message ?: "").let { it.contains("EPERM") || it.contains("Operation not permitted") || it.contains("Permission denied") })
@@ -535,6 +551,9 @@ class LocalConnector(private val connectTimeoutMs: Int = 3_000, private val read
     fun onThisPhone(qr: LocalQr): Boolean = networks.networks().let { nets ->
         qr.addresses.any { a -> addressLiteral(a)?.let { ad -> nets.any { it.first.address.contentEquals(ad.address) } } == true }
     }
+
+    /** 0.28.2: the counts-only line for a LAN try that ended without an answer (see [networkDiagnostic]). */
+    fun diagnostic(qr: LocalQr, denied: Boolean = false): String = networkDiagnostic(qr, networks, denied)
 
     fun connect(qr: LocalQr): LocalSession {
         var denied = false
@@ -560,7 +579,7 @@ class LocalConnector(private val connectTimeoutMs: Int = 3_000, private val read
                 s.close(); throw e
             }
         }
-        throw LoginBillingException(noConnectionCode(qr, networks, denied)) // 1.61
+        throw noConnection(qr, networks, denied) // 1.61
     }
 
     /**
@@ -580,10 +599,11 @@ class LocalConnector(private val connectTimeoutMs: Int = 3_000, private val read
                 return LocalSession(s, qr, LocalFrames.read(s.getInputStream(), qr.key, qr.id, "hello"))
             } catch (e: Exception) {
                 try { s.close() } catch (_: IOException) {}
-                throw LoginBillingException(if (e is SecurityException) "local_network_denied" else "not_answering") // connected, then silent or closed: it is on the phone's own network and does not answer
+                throw if (e is SecurityException) LoginBillingException("local_network_denied")
+                else LoginBillingException("not_answering", detail = diagnostic(qr)) // connected, then silent or closed: it is on the phone's own network and does not answer
             }
         }
-        throw LoginBillingException(noConnectionCode(qr, networks, denied))
+        throw noConnection(qr, networks, denied)
     }
 }
 
@@ -643,7 +663,11 @@ class LocalPhone(
     private val clock: Clock = Clock.systemUTC(),
     private val connector: LocalConnector = LocalConnector(),
     private val keyholes: LocalKeyholes? = null,
+    /** 0.28.2: the app's own log; one counts-only line when a LAN try ends in not_answering or unreachable_same_wifi (no address, prefix or interface name). */
+    private val log: (String) -> Unit = {},
 ) {
+    private fun logCause(code: String, detail: String?) { if (detail != null && (code == "not_answering" || code == "unreachable_same_wifi")) log("login-billing local: $code: $detail") }
+
     suspend fun answer(qr: LocalQr, own: () -> Pair<String, String>?, confirm: suspend () -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered =
         answerWithRole(qr, own, { confirm() }, reply)
 
@@ -652,7 +676,7 @@ class LocalPhone(
      * null when the hello carried no key and role. The product's confirm screen can then tell a hand-over from an ordinary add. Nothing else differs.
      */
     suspend fun answerWithRole(qr: LocalQr, own: () -> Pair<String, String>?, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered {
-        val session = withContext(Dispatchers.IO) { connector.connect(qr) }
+        val session = withContext(Dispatchers.IO) { try { connector.connect(qr) } catch (e: LoginBillingException) { logCause(e.code, e.detail); throw e } }
         session.use {
             val hello = try { localJsonOf(session.hello) } catch (_: Exception) { throw LoginBillingException("request_invalid") }
             val t = hello.str("t")
@@ -725,8 +749,8 @@ class LocalPhone(
         val taken = withContext(Dispatchers.IO) {
             try {
                 connector.connectQuick(code.qr).use { s -> try { s.send(prepared.json); s.readTakenWithin(5_000) } catch (_: LoginBillingException) { null } }
-                    .also { if (it == null) cause = "not_answering" } // sent, and no taken in time: it answers the network, not this
-            } catch (e: LoginBillingException) { cause = e.code; null } catch (_: SecurityException) { cause = "local_network_denied"; null }
+                    .also { if (it == null) { cause = "not_answering"; logCause("not_answering", connector.diagnostic(code.qr)) } } // sent, and no taken in time: it answers the network, not this
+            } catch (e: LoginBillingException) { cause = e.code; logCause(e.code, e.detail); null } catch (_: SecurityException) { cause = "local_network_denied"; null }
         }
         if (taken == true) return if (prepared.none) LocalAnswered.NoPurchase else LocalAnswered.Taken
         if (taken == false) throw LoginBillingException("device_refused")
