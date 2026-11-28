@@ -1,3 +1,4 @@
+import AuthenticationServices
 import CryptoKit
 import Foundation
 import Testing
@@ -650,5 +651,33 @@ func add(of s: Stub.Seen) throws -> Add { try JSONDecoder().decode(Add.self, fro
         try enrolled(env)
         #expect(try await env.client.writeUntilIfDue(TV.team, storeUntil: Self.date(clockNow + 86_400_000)) == false)
         #expect(env.stub.seen.map { $0.path } == ["team/me"])
+    }
+}
+
+
+// 0.27.2: the ready proofs give the team nonce to the provider exactly as the server's check expects it.
+@Suite struct TeamSignInTests {
+    /// What the server expects for a join: b64u(SHA-256("lbt1|join|" + q + "|" + D)).
+    static func expected() -> String { Binding.b64u(Data(SHA256.hash(data: Data(("lbt1|join|" + TV.q + "|" + "DPUB").utf8)))) }
+
+    @MainActor @Test func appleGetsTheNonceUnhashedAndNoScope() async throws {
+        let n = Self.expected()
+        let request = AppleSignIn.makeRequest(nonce: n, hashed: TeamSignIn.appleHashed)
+        #expect(request.nonce == n, "Apple puts into the token what the request carries: the server compares this text")
+        #expect(request.requestedScopes?.isEmpty ?? true)
+        #expect(AppleSignIn.makeRequest(nonce: n).nonce != n, "the default hashes: the proof must not use it")
+    }
+
+    @Test func googleCarriesTheNonceAsIsAndOpenidOnly() throws {
+        let n = Self.expected()
+        let url = try #require(GoogleSignIn.authURL(clientId: "123-abc.apps.googleusercontent.com", nonce: n, state: "s", challenge: "c"))
+        let items = Dictionary(uniqueKeysWithValues: (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        #expect(items["nonce"] == n); #expect(items["scope"] == "openid")
+    }
+
+    @Test func theProofsAreProviderProofsOfTheRightKind() {
+        let anchor: @MainActor () -> ASPresentationAnchor = { ASPresentationAnchor() }
+        if case .provider(let p, _) = TeamProof.apple(anchor: anchor) { #expect(p == .apple) } else { Issue.record("not a provider proof") }
+        if case .provider(let p, _) = TeamProof.google(clientId: "123-abc.apps.googleusercontent.com", anchor: anchor) { #expect(p == .google) } else { Issue.record("not a provider proof") }
     }
 }

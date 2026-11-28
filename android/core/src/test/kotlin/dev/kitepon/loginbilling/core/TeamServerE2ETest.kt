@@ -168,6 +168,32 @@ class TeamServerE2ETest {
         assertEquals("the recovered key was removed by the cancel", "not_signed_in", code { thief.client.me(team) })
     }
 
+    private fun ownRoute(header: String?, body: String = "{}"): Pair<Int, JsonObject> {
+        val b = HttpRequest.newBuilder(URI("$base/p/own")).POST(HttpRequest.BodyPublishers.ofString(body))
+        header?.let { b.header(KEYHOLE_HEADER, it) }
+        val r = http.send(b.build(), HttpResponse.BodyHandlers.ofString())
+        return r.statusCode() to (Json.parseToJsonElement(r.body()) as JsonObject)
+    }
+
+    @Test fun aProductRouteSignedWithHeaderIsCheckedByTeamsVerifyAndATimeOffIsCorrectedByUseServerTime() = runBlocking {
+        val (alice, team, inv) = paidTeam()
+        val bob = device(); bob.client.join(qrLink(team, inv), "Bob", TeamProof.Password("another long password"))
+        val (s, v) = ownRoute(alice.client.header(team, "POST", "$base/p/own", "{}".toByteArray()))
+        assertEquals(v.toString(), 200, s)
+        assertEquals(team, v["team"]!!.jsonPrimitive.content); assertEquals("representative", v["role"]!!.jsonPrimitive.content)
+        assertEquals("member", ownRoute(bob.client.header(team, "POST", "$base/p/own", "{}".toByteArray())).second["role"]!!.jsonPrimitive.content)
+        assertEquals("another origin", null, alice.client.header(team, "POST", "https://elsewhere.example/p/own"))
+        assertEquals("no key of that team", null, alice.client.header("ZZZZZZZZZZZZZZZZZZZZZZ", "POST", "$base/p/own"))
+        // the server's clock moves an hour: the header is time_off with the server's now; after useServerTime the next header is taken
+        rawPost("/test/clock", """{"advanceMs":3600000}""")
+        val (s2, e) = ownRoute(alice.client.header(team, "POST", "$base/p/own", "{}".toByteArray()))
+        assertEquals(401, s2); assertEquals("time_off", e["error"]!!.jsonPrimitive.content)
+        alice.client.useServerTime(e["now"]!!.jsonPrimitive.content.toLong())
+        val (s3, again) = ownRoute(alice.client.header(team, "POST", "$base/p/own", "{}".toByteArray()))
+        assertEquals(again.toString(), 200, s3)
+        assertEquals(team, again["team"]!!.jsonPrimitive.content)
+    }
+
     @Test fun untilIsWrittenByTheRepresentativeAndRefusedFromAMember() = runBlocking {
         val (alice, team, inv) = paidTeam()
         val bob = device(); bob.client.join(qrLink(team, inv), "Bob", TeamProof.Password("another long password"))

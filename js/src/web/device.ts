@@ -49,9 +49,9 @@ const accountOf = async (provider: Provider, sub: string): Promise<string> => b6
 export const rawPub = async (key: CryptoKey): Promise<string> => b64u(new Uint8Array(await crypto.subtle.exportKey("raw", key)));
 
 /** The value of the Login-Billing-Key header (docs/keyholes.md, signed request); `n` is the request nonce, chosen by the caller when something else must commit to it first (the team provider nonce). */
-export async function signedHeader(appId: string, pair: CryptoKeyPair, method: string, url: string, body: Uint8Array, n: string = b64u(randomBytes(16))): Promise<string> {
+export async function signedHeader(appId: string, pair: CryptoKeyPair, method: string, url: string, body: Uint8Array, n: string = b64u(randomBytes(16)), offsetMs = 0): Promise<string> {
   const u = new URL(url);
-  const k = await rawPub(pair.publicKey), t = String(Date.now());
+  const k = await rawPub(pair.publicKey), t = String(Date.now() + offsetMs);
   const text = ["lbk1", "req", appId, k, method.toUpperCase(), u.pathname + u.search, b64u(await sha256(body)), u.origin, t, n].join("\n");
   const sig = lowS(new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, buf(utf8(text)))));
   return `v1 k=${k} t=${t} n=${n} s=${b64u(sig)}`;

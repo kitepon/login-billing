@@ -4,6 +4,7 @@
 //   /p/team/*, /p/keys/*   the product's routes (createTeams.handle; the prefix /p is part of what the devices sign)
 //   POST /test/token       { provider, sub, nonce } -> { token }  an RS256 identity token the server's check takes (the test's JWKS)
 //   POST /test/clock       { advanceMs } -> { now }               the server's clock moves (the tests move their clients' clocks the same)
+//   POST /p/own            a product's own route: teams.verify -> { team, entry, role, key, writableUntil, writable }, or the refusal (time_off carries the server's now)
 //   GET  /test/now         -> { now }
 //   POST /test/seal        { team, context, plain } (b64u) -> { record }     the server seals with the team's current data key
 //   POST /test/open        { team, context, record } -> { plain }            the server opens
@@ -40,6 +41,12 @@ const server = http.createServer(async (req, res) => {
   const send = (status, value, headers = {}) => { res.writeHead(status, { "content-type": "application/json", ...headers }); res.end(JSON.stringify(value)); };
   const url = new URL(req.url, "http://x");
   try {
+    if (url.pathname === "/p/own") { // a product's own route, checked by teams.verify (0.27.2)
+      try {
+        const v = await teams.verify({ method: req.method, path: url.pathname + url.search, headers: new Headers(req.headers), body: new Uint8Array(body) });
+        return send(200, v);
+      } catch (e) { return send(e.status ?? 500, e.body ? e.body() : { error: String(e?.code ?? "internal") }); }
+    }
     if (url.pathname.startsWith("/p/")) {
       const r = await teams.handle({ method: req.method, path: url.pathname + url.search, headers: new Headers(req.headers), body: new Uint8Array(body) });
       res.writeHead(r.status, Object.fromEntries(r.headers));

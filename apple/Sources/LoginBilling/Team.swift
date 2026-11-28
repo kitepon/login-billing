@@ -1,3 +1,4 @@
+import AuthenticationServices
 import CommonCrypto
 import CryptoKit
 import Foundation
@@ -142,6 +143,25 @@ public enum TeamProof: Sendable {
     case provider(TeamProvider, signIn: @Sendable (String) async throws -> String)
 }
 
+/// 0.27.2 (12.3): ready proofs for the team calls, so a product never writes a sign-in whose nonce differs from what the server checks. Each gives the nonce it is asked for to the provider exactly as it is
+/// (the token's nonce claim is then that same text, which the server's check compares), with no scope beyond openid (Google) or none (Apple).
+extension TeamProof {
+    /// Sign in with Apple, native. The nonce goes into the request as given, not hashed (Apple puts into the token what the request carries).
+    public static func apple(anchor: @escaping @MainActor () -> ASPresentationAnchor) -> TeamProof {
+        .provider(.apple, signIn: { nonce in try await AppleSignIn.authorize(anchor: anchor, nonce: nonce, hashed: TeamSignIn.appleHashed) })
+    }
+
+    /// Google for an iOS OAuth client: `clientId` is that iOS client's id (its reversed form is the URL scheme in the app's Info.plist) and goes into the server's `audiences.google`.
+    public static func google(clientId: String, anchor: @escaping @MainActor () -> ASPresentationAnchor) -> TeamProof {
+        .provider(.google, signIn: { nonce in try await GoogleSignIn.idToken(clientId: clientId, nonce: nonce, anchor: anchor) })
+    }
+}
+
+enum TeamSignIn {
+    /// The nonce reaches Apple unhashed, as in the local form (1.36).
+    static let appleHashed = false
+}
+
 public struct TeamJoined: Decodable, Equatable, Sendable { public let team: String, entry: String, role: TeamRole }
 public struct TeamEntry: Equatable, Sendable { public let team: String, entry: String }
 public struct TeamInvite: Decodable, Equatable, Sendable { public let id: String, team: String, secret: String }
@@ -260,6 +280,20 @@ public final class TeamClient: @unchecked Sendable {
         self.keys = TeamKeys(appId: appId, store: store)
         self.session = session ?? URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
     }
+
+    /// 0.27.2 (12.3): for a product's own route that it checks with teams.verify: the Login-Billing-Key value of this membership's device key for a request of `method` to `url` with `body`, signed now
+    /// with the clock offset this client keeps (learned from a time_off). nil for another origin than the configured one, and while the device holds no key of `team`. The header is single-use: sign each request again.
+    public func header(_ team: String, method: String, url: URL, body: Data = Data()) -> String? {
+        guard homeAudience(of: url) == audience, let key = try? keys.key(team).key,
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        let path = (parts.percentEncodedPath.isEmpty ? "/" : parts.percentEncodedPath) + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")
+        let pub = Keyholes.publicKey(of: key), t = now(), nonce = Keyholes.newNonce()
+        guard let s = try? Keyholes.sign(Keyholes.requestText(appId: appId, key: pub, method: method, path: path, body: body, origin: audience, t: t, nonce: nonce), with: key) else { return nil }
+        return Keyholes.headerValue(key: pub, t: t, nonce: nonce, signature: s)
+    }
+
+    /// For a product that signs its own calls with `header`: when its own call is refused with 401 time_off, give the answer's "now" (the server's ms); every later header and call uses that clock. Then sign the call again with a new header, once.
+    public func useServerTime(_ nowMs: Int64) { lock.withLock { offset = nowMs - clock() } }
 
     // MARK: links
 

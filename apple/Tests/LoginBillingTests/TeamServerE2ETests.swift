@@ -184,6 +184,33 @@ struct TeamServerE2ETests {
         #expect(await errorCode { _ = try await thief.client.me(team) } == "not_signed_in", "the recovered key was removed by the cancel")
     }
 
+    private func ownRoute(_ w: World, _ header: String?, body: Data = Data("{}".utf8)) async throws -> (Int, [String: Any]) {
+        var r = URLRequest(url: URL(string: w.base + "/p/own")!)
+        r.httpMethod = "POST"; r.httpBody = body
+        if let header { r.setValue(header, forHTTPHeaderField: "Login-Billing-Key") }
+        let (data, response) = try await w.session.data(for: r)
+        return ((response as! HTTPURLResponse).statusCode, (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:])
+    }
+
+    @Test func aProductRouteSignedWithHeaderIsCheckedByTeamsVerifyAndATimeOffIsCorrectedByUseServerTime() async throws {
+        let w = try World(); defer { w.stop() }
+        let (alice, team, inv) = try await w.paidTeam()
+        let bob = try w.device(); _ = try await bob.client.join(try await w.link(team, inv), name: "Bob", proof: .password(E2E.pw2))
+        let url = URL(string: w.base + "/p/own")!
+        let (s, v) = try await ownRoute(w, alice.client.header(team, method: "POST", url: url, body: Data("{}".utf8)))
+        #expect(s == 200); #expect(v["team"] as? String == team); #expect(v["role"] as? String == "representative")
+        #expect(try await ownRoute(w, bob.client.header(team, method: "POST", url: url, body: Data("{}".utf8))).1["role"] as? String == "member")
+        #expect(alice.client.header(team, method: "POST", url: URL(string: "https://elsewhere.example/p/own")!) == nil, "another origin")
+        #expect(alice.client.header("ZZZZZZZZZZZZZZZZZZZZZZ", method: "POST", url: url) == nil, "no key of that team")
+        // the server's clock moves an hour: the header is time_off with the server's now; after useServerTime the next header is taken
+        try await w.post("/test/clock", ["advanceMs": 3_600_000])
+        let (s2, e) = try await ownRoute(w, alice.client.header(team, method: "POST", url: url, body: Data("{}".utf8)))
+        #expect(s2 == 401); #expect(e["error"] as? String == "time_off")
+        alice.client.useServerTime((e["now"] as! NSNumber).int64Value)
+        let (s3, again) = try await ownRoute(w, alice.client.header(team, method: "POST", url: url, body: Data("{}".utf8)))
+        #expect(s3 == 200); #expect(again["team"] as? String == team)
+    }
+
     @Test func untilIsWrittenByTheRepresentativeAndRefusedFromAMember() async throws {
         let w = try World(); defer { w.stop() }
         let (alice, team, inv) = try await w.paidTeam()

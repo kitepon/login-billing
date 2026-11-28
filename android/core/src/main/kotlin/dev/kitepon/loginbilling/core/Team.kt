@@ -75,6 +75,9 @@ class MemoryTeamKeys : TeamKeys {
 
 /** How a member proves who they are (docs/team.md): a password, or a provider ("google" or "apple") with [signIn], which gives the identity token asked for with the given nonce. */
 sealed interface TeamProof {
+    /** Ready Google and Apple proofs of the phone parts are extensions of this companion (android: `TeamProof.google(activity, serverClientId)`, `TeamProof.apple(activity, web)`). */
+    companion object
+
     class Password(val password: String) : TeamProof { override fun toString() = "Password" }
     class Provider(val provider: String, val signIn: suspend (nonce: String) -> String) : TeamProof { override fun toString() = "Provider($provider)" }
 }
@@ -246,6 +249,7 @@ internal object TeamCodec {
  */
 class TeamClient(origin: String, private val appId: String, private val keys: TeamKeys, http: WireClient, clock: Clock = Clock.systemUTC()) {
     private val caller: SignedCaller
+    private val ownOrigin: String
     private val random = SecureRandom()
     private val pending = Mutex()
     private val held = HashMap<String, Map<Int, ByteArray>>()
@@ -257,8 +261,23 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
         Keyholes.checkAppId(appId)
         val o = Keyholes.origin(origin) ?: throw LoginBillingException("bad_request")
         if (originOf(o) != http.origin) throw LoginBillingException("bad_request")
+        ownOrigin = o
         caller = SignedCaller(o, appId, http, clock)
     }
+
+    /**
+     * 0.27.2 (12.3): for a product's own route that it checks with teams.verify: the [KEYHOLE_HEADER] value of this membership's device key for a request of [method] to [url] with [body] (null for none), signed now
+     * with the clock offset this client keeps (learned from a time_off). Null for another origin than the configured one, and while the device holds no key of [team]. The header is single-use: sign each request again.
+     */
+    fun header(team: String, method: String, url: String, body: ByteArray? = null): String? {
+        if (Keyholes.origin(url) != ownOrigin) return null
+        val path = Keyholes.pathOf(url) ?: return null
+        val key = keys.keyOf(team) ?: return null
+        return caller.sign(key, method, path, body ?: ByteArray(0))
+    }
+
+    /** For a product that signs its own calls with [header]: when its own call is refused with 401 time_off, give the answer's "now" (the server's ms); every later header and call uses that clock. Then sign the call again with a new header, once. */
+    fun useServerTime(nowMs: Long) = caller.useServerTime(nowMs)
 
     private fun ByteArray.tr(): ByteArray { trace?.invoke(this); return this }
     private fun bytes(n: Int) = ByteArray(n).also(random::nextBytes)

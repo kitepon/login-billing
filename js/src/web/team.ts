@@ -77,21 +77,21 @@ export async function signAdd(appId: string, scalar: Uint8Array, rpub: string, k
 }
 
 /** A fresh R: wrapped under kenc, its add for `key` signed, the scalar zeroed. */
-async function newSecret(appId: string, team: string, kenc: Uint8Array, key: string) {
+async function newSecret(appId: string, team: string, kenc: Uint8Array, key: string, at: number) {
   const pair = await crypto.subtle.generateKey(EC, true, ["sign", "verify"]);
   const scalar = fromB64u((await crypto.subtle.exportKey("jwk", pair.privateKey)).d!);
   try {
     const rpub = await rawPub(pair.publicKey);
-    return { rblob: await wrapR(kenc, appId, team, rpub, scalar), add: await signAdd(appId, scalar, rpub, key, Date.now()) };
+    return { rblob: await wrapR(kenc, appId, team, rpub, scalar), add: await signAdd(appId, scalar, rpub, key, at) };
   } finally { scalar.fill(0); }
 }
 
 /** The recovered R: opened from the blob, one add for `key` signed, then `more` may use R (as a signing pair) before the scalar is zeroed. */
-async function withOpenedR<T>(appId: string, team: string, kenc: Uint8Array, rpub: string, rblob: Uint8Array, key: string, then: (add: Awaited<ReturnType<typeof signAdd>>, r: () => Promise<CryptoKeyPair>) => Promise<T>): Promise<T> {
+async function withOpenedR<T>(appId: string, team: string, kenc: Uint8Array, rpub: string, rblob: Uint8Array, key: string, at: number, then: (add: Awaited<ReturnType<typeof signAdd>>, r: () => Promise<CryptoKeyPair>) => Promise<T>): Promise<T> {
   const scalar = await gcmOpen(kenc, rAad(appId, team, rpub), rblob);
   try {
     const p = fromB64u(rpub);
-    return await then(await signAdd(appId, scalar, rpub, key, Date.now()), async () => ({
+    return await then(await signAdd(appId, scalar, rpub, key, at), async () => ({
       privateKey: await crypto.subtle.importKey("jwk", { kty: "EC", crv: "P-256", d: b64u(scalar), x: b64u(p.subarray(1, 33)), y: b64u(p.subarray(33)), ext: false }, EC, false, ["sign"]),
       publicKey: await crypto.subtle.importKey("raw", buf(p), EC, true, ["verify"]),
     }));
@@ -224,6 +224,7 @@ async function prove(proof: TeamProof, appId: string, team: string, nameHash: st
 export class TeamDevice {
   private readonly doFetch: typeof fetch;
   private readonly dk = new Map<string, Map<number, Uint8Array>>();
+  private offsetMs = 0;
   constructor(readonly appId: string, private readonly store: TeamKeyStore, private readonly options: TeamDeviceOptions) {
     this.doFetch = options.fetch ?? ((input, init) => fetch(input, init));
   }
@@ -232,11 +233,24 @@ export class TeamDevice {
   private async post(url: string, key: CryptoKeyPair, body: object, n?: string): Promise<Record<string, unknown>> {
     const text = JSON.stringify(body);
     let r: Response;
-    try { r = await this.doFetch(url, { redirect: "error", method: "POST", headers: { "content-type": "application/json", [KEY_HEADER]: await signedHeader(this.appId, key, "POST", url, utf8(text), n) }, body: text }); } catch { throw new BrowserError("request_failed"); }
+    try { r = await this.doFetch(url, { redirect: "error", method: "POST", headers: { "content-type": "application/json", [KEY_HEADER]: await signedHeader(this.appId, key, "POST", url, utf8(text), n, this.offsetMs) }, body: text }); } catch { throw new BrowserError("request_failed"); }
     const v = (await r.json().catch(() => ({}))) as Record<string, unknown>;
     if (!r.ok) throw new BrowserError(typeof v.error === "string" ? v.error : "request_failed");
     return v;
   }
+
+  /**
+   * 0.27.2 (12.3): for a product's own route that it checks with teams.verify: the Login-Billing-Key value of this membership's device key for a request of `method` to `url` with `body`, signed now with the clock
+   * offset kept from `useServerTime`. undefined for another origin than the team routes', and while the browser holds no key of `team`. The header is single-use: sign each request again.
+   */
+  async header(team: string, method: string, url: string, body?: Uint8Array | string): Promise<string | undefined> {
+    const m = await this.store.find(team);
+    if (!m || new URL(url).origin !== new URL(this.options.teamUrl).origin) return undefined;
+    return signedHeader(this.appId, m.pair, method, url, typeof body === "string" ? utf8(body) : (body ?? new Uint8Array()), undefined, this.offsetMs);
+  }
+
+  /** For a product that signs its own calls with `header`: when its own call is refused with 401 time_off, give the answer's "now" (the server's ms); every later header and call uses that clock. Then sign the call again with a new header, once. */
+  useServerTime(nowMs: number): void { this.offsetMs = nowMs - Date.now(); }
 
   private async member(team: string): Promise<StoredTeamKey> {
     const m = await this.store.find(team);
@@ -273,7 +287,7 @@ export class TeamDevice {
       const n = b64u(randomBytes(16)), v = b64u(randomBytes(32));
       const p = await prove(proof, this.appId, team, nameHash, v, await tokenNonce(op, q ?? n, key));
       try {
-        const { add, rblob } = await newSecret(this.appId, team, p.kenc, key);
+        const { add, rblob } = await newSecret(this.appId, team, p.kenc, key, Date.now() + this.offsetMs);
         const a = await this.post(this.options.teamUrl + op, pair, { team, ...(q ? { q } : {}), add, nameHash, kind: p.kind, v, ...p.secret, rblob }, n);
         if (a.team !== team || typeof a.entry !== "string" || typeof a.role !== "string") throw new BrowserError("request_failed");
         await adopt(a.entry);
@@ -310,7 +324,7 @@ export class TeamDevice {
         const a = await this.post(url + "recover", pair, { team: l.team, q: l.q, nameHash, ...p.secret });
         const rpub = a.rpub, rblob = canon(a.rblob, 60);
         if (typeof a.entry !== "string" || !canon(rpub, 65) || !rblob) throw new BrowserError("request_failed");
-        await withOpenedR(this.appId, l.team, p.kenc, rpub as string, rblob, key, async (add, r) => {
+        await withOpenedR(this.appId, l.team, p.kenc, rpub as string, rblob, key, Date.now() + this.offsetMs, async (add, r) => {
           await this.post(this.options.keysUrl + "accept", pair, { add });
           await adopt(a.entry as string);
           if (removeOthers) await this.post(this.options.keysUrl + "others", await r(), {});
@@ -327,7 +341,7 @@ export class TeamDevice {
     const n = b64u(randomBytes(16)), v = b64u(randomBytes(32));
     const p = await prove(proof, this.appId, team, m.nameHash, v, await tokenNonce(op, n, key));
     try {
-      const { add, rblob } = await newSecret(this.appId, team, p.kenc, key);
+      const { add, rblob } = await newSecret(this.appId, team, p.kenc, key, Date.now() + this.offsetMs);
       const a = await this.post(this.options.teamUrl + route, m.pair, { add, kind: p.kind, v, ...p.secret, rblob }, n);
       return { entry: a.entry as string };
     } finally { p.kenc.fill(0); }
