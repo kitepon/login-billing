@@ -7,6 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createKeyholes, createTeams, keyWindow, MemoryTeamStore, type TeamEvent, type TeamRules, type KeyholeRequest, type KeyholeEvent } from "./index.js";
 import { brokerWindow } from "../window-broker/index.js";
+import { readFileSync } from "node:fs";
+import { aeadOpen } from "./aead.js";
+import { verifies } from "./keyholes.js";
 
 const APP = "dev.example.app";
 const ORIGIN = "https://api.example.com";
@@ -709,4 +712,19 @@ test("nothing is logged: a whole life of a team writes nothing to the console", 
     await s.call(rep.d, "team/delete", {});
   } finally { names.forEach((n, i) => { (console as any)[n] = saved[i]; }); }
   assert.deepEqual(seen, []);
+});
+
+test("vectors/team: the server's lbd1 record and window blob open, the add and until signatures verify, the until text is the one the server builds", async () => {
+  const V = JSON.parse(readFileSync(new URL("../../../vectors/team/cases.json", import.meta.url), "utf8"));
+  const rec = Buffer.from(V.lbd1.record, "base64url");
+  assert.equal(rec.subarray(0, 4).toString(), "lbd1"); assert.equal(rec.readUInt32BE(4), V.lbd1.n);
+  assert.equal(Buffer.from(await aeadOpen(Buffer.from(V.lbd1.dk, "base64url"), V.lbd1.aad, rec.subarray(8))).toString(), V.lbd1.plain);
+  const w = keyWindow({ keys: { [V.window.keyName]: Buffer.from(V.window.key, "base64url") }, current: V.window.keyName });
+  assert.deepEqual(Buffer.from(await w.unwrap(V.window.keyName, Buffer.from(V.window.blob, "base64url"), V.window.aad)).toString("base64url"), V.window.data);
+  assert.ok(await verifies(V.add.signer, V.add.text, V.add.s), "the add signed by R");
+  assert.equal(V.add.text, ["lbk1", "add", V.appId, V.add.key, V.add.role, String(V.add.issued), V.add.signer].join("\n"));
+  assert.equal(V.until.text, ["lbk1", "until", V.appId, V.until.team, String(V.until.until), String(V.until.issued), V.until.signer].join("\n"));
+  assert.ok(await verifies(V.until.signer, V.until.text, V.until.s), "the until statement");
+  assert.ok(!(await verifies(V.until.signer, V.until.text + "x", V.until.s)));
+  for (const t of V.tokenNonces) assert.equal(sha(`lbt1|${t.op}|${t.q}|${t.D}`), t.nonce, t.op);
 });
