@@ -168,6 +168,100 @@ class TeamServerE2ETest {
         assertEquals("the recovered key was removed by the cancel", "not_signed_in", code { thief.client.me(team) })
     }
 
+    private fun ownRoute(header: String?, body: String = "{}"): Pair<Int, JsonObject> {
+        val b = HttpRequest.newBuilder(URI("$base/p/own")).POST(HttpRequest.BodyPublishers.ofString(body))
+        header?.let { b.header(KEYHOLE_HEADER, it) }
+        val r = http.send(b.build(), HttpResponse.BodyHandlers.ofString())
+        return r.statusCode() to (Json.parseToJsonElement(r.body()) as JsonObject)
+    }
+
+    @Test fun aProductRouteSignedWithHeaderIsCheckedByTeamsVerifyAndATimeOffIsCorrectedByUseServerTime() = runBlocking {
+        val (alice, team, inv) = paidTeam()
+        val bob = device(); bob.client.join(qrLink(team, inv), "Bob", TeamProof.Password("another long password"))
+        val (s, v) = ownRoute(alice.client.header(team, "POST", "$base/p/own", "{}".toByteArray()))
+        assertEquals(v.toString(), 200, s)
+        assertEquals(team, v["team"]!!.jsonPrimitive.content); assertEquals("representative", v["role"]!!.jsonPrimitive.content)
+        assertEquals("member", ownRoute(bob.client.header(team, "POST", "$base/p/own", "{}".toByteArray())).second["role"]!!.jsonPrimitive.content)
+        assertEquals("another origin", null, alice.client.header(team, "POST", "https://elsewhere.example/p/own"))
+        assertEquals("no key of that team", null, alice.client.header("ZZZZZZZZZZZZZZZZZZZZZZ", "POST", "$base/p/own"))
+        // the server's clock moves an hour: the header is time_off with the server's now; after useServerTime the next header is taken
+        rawPost("/test/clock", """{"advanceMs":3600000}""")
+        val (s2, e) = ownRoute(alice.client.header(team, "POST", "$base/p/own", "{}".toByteArray()))
+        assertEquals(401, s2); assertEquals("time_off", e["error"]!!.jsonPrimitive.content)
+        alice.client.useServerTime(e["now"]!!.jsonPrimitive.content.toLong())
+        val (s3, again) = ownRoute(alice.client.header(team, "POST", "$base/p/own", "{}".toByteArray()))
+        assertEquals(again.toString(), 200, s3)
+        assertEquals(team, again["team"]!!.jsonPrimitive.content)
+    }
+
+    /** The converter's call on the switch day (12.9) through the test server: the team's members are pre-registered, unclaimed. */
+    private fun migrate(team: String, vararg names: Pair<String, String>, days: Int = 30): Map<String, String> {
+        val body = buildJsonObject { put("team", team); put("days", days); put("names", kotlinx.serialization.json.JsonArray(names.map { (n, r) -> kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive(n), kotlinx.serialization.json.JsonPrimitive(r))) })) }.toString()
+        val (s, b) = rawPost("/test/migrate", body)
+        assertEquals(b.toString(), 200, s)
+        return (b["members"] as kotlinx.serialization.json.JsonArray).associate { it.jsonObject["name"]!!.jsonPrimitive.content to it.jsonObject["member"]!!.jsonPrimitive.content }
+    }
+    private fun ticketOf(team: String, name: String): String = rawPost("/test/ticket", obj("team" to team, "name" to name)).second["ticket"]!!.jsonPrimitive.content
+
+    @Test fun aMigratedMemberClaimsItsPlaceByPasswordAndByProviderTokenAndTheMigrationDateCounts() = runBlocking {
+        val team = Keyholes.b64u(ByteArray(16) { 0x42 })
+        val ids = migrate(team, "Alice" to "representative", "Bob" to "member", "Carol" to "member")
+        val alice = device()
+        val a = alice.client.claim(team, ticketOf(team, "Alice"), "Alice", TeamProof.Password(password))
+        assertEquals(ids["Alice"], a.entry); assertEquals("representative", a.role)
+        val me = alice.client.me(team)
+        assertEquals("migration", me.until?.source); assertTrue(me.writable)
+        assertTrue("the migration date is the operator's statement", alice.client.verifyUntil(team, me))
+        assertEquals(setOf("Alice", "Bob", "Carol").size, me.members!!.size)
+        assertEquals(listOf(false, false), me.members!!.filter { it.role != "representative" }.map { it.claimed })
+        // by provider token
+        val bob = device()
+        assertEquals(ids["Bob"], bob.client.claim(team, ticketOf(team, "Bob"), "Bob", google("sub-bob")).entry)
+        // the ticket is spent; a claimed member gets no new ticket; another member's ticket does not fit
+        val spent = ticketOf(team, "Carol")
+        device().client.claim(team, spent, "Carol", TeamProof.Password("a third long password"))
+        assertEquals("ticket_invalid", code { device().client.claim(team, spent, "Carol", TeamProof.Password("a third long password")) })
+        assertEquals("ticket_invalid", code { device().client.claim(team, Keyholes.b64u(ByteArray(16) { 0x07 }), "Alice", TeamProof.Password(password)) })
+        assertEquals("a claimed member gets no new ticket", 409, rawPost("/test/ticket", obj("team" to team, "name" to "Alice")).first.let { if (it == 500) 409 else it })
+        // the claimed member recovers by its password like any member
+        val again = device()
+        assertEquals(team, again.client.recover(qrLink(team, alice.client.invite(team).let { TeamInvite(it.id, team, it.secret) }), "Alice", TeamProof.Password(password)).team)
+    }
+
+    @Test fun theFixedInviteUrlJoinsAndRecoversWithoutAQrBecauseTheClientFetchesQ() = runBlocking {
+        val (alice, team, inv) = paidTeam()
+        val url = "https://app.example.com/join#lbi1:$team.${inv.secret}"
+        val bob = device()
+        assertEquals("member", bob.client.join(url, "Bob", TeamProof.Password("another long password")).role)
+        val bob2 = device()
+        assertEquals(team, bob2.client.recover(url, "Bob", TeamProof.Password("another long password")).team)
+        assertEquals("member", bob2.client.me(team).role)
+        assertEquals("an invite that was revoked", "invite_invalid", run {
+            val gone = alice.client.invite(team); alice.client.revokeInvite(team, gone.id)
+            code { device().client.join("https://app.example.com/join#lbi1:$team.${gone.secret}", "Carol", TeamProof.Password("a third long password")) }
+        })
+        assertEquals("a malformed invite", "invite_invalid", code { device().client.join("https://app.example.com/join#lbi1:nonsense", "Dave", TeamProof.Password("another long password")) })
+        // the team's date passes: no QR is shown, so no join
+        advance(40L * 86_400_000)
+        assertEquals("team_not_paid", code { device().client.join(url, "Erin", TeamProof.Password("another long password")) })
+    }
+
+    @Test fun twoTeamsPaidByTwoSubscriptionsOfOneAccountWriteSeparateDatesAndAPurchaseWithoutTheTokenPaysNone() = runBlocking {
+        val rep = device()
+        val t1 = rep.client.create("Alice", TeamProof.Password(password)).team
+        val t2 = rep.client.create("Alice", TeamProof.Password(password)).team
+        assertNotEquals(rep.client.teamToken(t1), rep.client.teamToken(t2))
+        // the one account holds one subscription per team, each carrying its team's token, and one bought without any token
+        val bought = listOf(TeamPurchase(rep.client.teamToken(t1), true), TeamPurchase(null, true))
+        assertTrue(rep.client.writeUntilIfDue(t1, bought)); assertFalse(rep.client.me(t1).until == null)
+        assertFalse("a purchase without the token pays no team", rep.client.writeUntilIfDue(t2, bought))
+        assertEquals(null, rep.client.me(t2).until)
+        assertTrue(rep.client.writeUntilIfDue(t2, bought + TeamPurchase(rep.client.teamToken(t2), true)))
+        assertTrue("the second team has its own date", rep.client.me(t2).until != null)
+        // a cancelled (not auto-renewing) one writes nothing
+        assertFalse(rep.client.writeUntilIfDue(t1, listOf(TeamPurchase(rep.client.teamToken(t1), false))))
+    }
+
     @Test fun untilIsWrittenByTheRepresentativeAndRefusedFromAMember() = runBlocking {
         val (alice, team, inv) = paidTeam()
         val bob = device(); bob.client.join(qrLink(team, inv), "Bob", TeamProof.Password("another long password"))

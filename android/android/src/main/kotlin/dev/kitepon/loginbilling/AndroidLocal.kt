@@ -26,6 +26,7 @@ import dev.kitepon.loginbilling.core.GoogleTokenSource
 import dev.kitepon.loginbilling.core.HttpJwksFetcher
 import dev.kitepon.loginbilling.core.JwksFetcher
 import dev.kitepon.loginbilling.core.LocalAnswered
+import dev.kitepon.loginbilling.core.TeamPurchase
 import dev.kitepon.loginbilling.core.LocalKeyholes
 import dev.kitepon.loginbilling.core.LocalConfig
 import dev.kitepon.loginbilling.core.LocalForm
@@ -211,6 +212,19 @@ class AndroidLocal(
         return r.productDetailsList.orEmpty()
     }
 
+    /**
+     * 0.27.2 (12.5): what the team's date needs of this device's own purchases: the token each carries (obfuscatedProfileId) and whether it renews. Only paid ones; nothing is acknowledged here.
+     * Give it to `TeamClient.writeUntilIfDue(team, teamPurchases())`.
+     */
+    suspend fun teamPurchases(): List<TeamPurchase> {
+        connect()
+        return listOf(BillingClient.ProductType.SUBS, BillingClient.ProductType.INAPP).flatMap { type ->
+            val r = client.queryPurchasesAsync(QueryPurchasesParams.newBuilder().setProductType(type).build())
+            if (r.billingResult.responseCode != BillingClient.BillingResponseCode.OK) throw LoginBillingException("billing_unavailable")
+            r.purchasesList.filter { it.purchaseState == Purchase.PurchaseState.PURCHASED }.map { TeamPurchase(it.accountIdentifiers?.obfuscatedProfileId, it.isAutoRenewing) }
+        }
+    }
+
     /** Every paid purchase Play holds for this device (subscriptions and one-time products); the unacknowledged ones are acknowledged first. */
     suspend fun ownPurchases(): List<OwnPurchase> {
         connect()
@@ -227,11 +241,12 @@ class AndroidLocal(
      * null when nothing was bought yet (cancelled, or pending: ownPurchases() has it once it completes).
      * A subscription needs an offer; without [offerToken] the first offer is used.
      */
-    suspend fun purchase(activity: Activity, productDetails: ProductDetails, offerToken: String? = null): OwnPurchase? {
+    suspend fun purchase(activity: Activity, productDetails: ProductDetails, offerToken: String? = null, teamToken: String? = null): OwnPurchase? {
         connect()
         val offer = offerToken ?: productDetails.subscriptionOfferDetails?.firstOrNull()?.offerToken
         val item = BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(productDetails).apply { offer?.let { setOfferToken(it) } }.build()
-        val params = BillingFlowParams.newBuilder().setProductDetailsParamsList(listOf(item)).build()
+        // 0.27.2 (12.5): a purchase for a team carries the team's token ([dev.kitepon.loginbilling.core.TeamClient.teamToken]) as Play's obfuscatedProfileId; one made without it pays no team
+        val params = BillingFlowParams.newBuilder().setProductDetailsParamsList(listOf(item)).apply { teamToken?.let { setObfuscatedProfileId(it) } }.build()
         val waiter = CompletableDeferred<List<OwnPurchase>?>()
         pending = waiter
         if (client.launchBillingFlow(activity, params).responseCode != BillingClient.BillingResponseCode.OK) {

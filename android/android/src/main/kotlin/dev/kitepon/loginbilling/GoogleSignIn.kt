@@ -19,12 +19,7 @@ object GoogleSignIn {
      * [silent] (1.36, the phone's token in a reply): only an account this app already used, picked at once when there is one.
      */
     suspend fun idToken(activity: Activity, serverClientId: String, nonce: String, silent: Boolean = false): String {
-        val option = GetGoogleIdOption.Builder()
-            .setServerClientId(serverClientId)
-            .setNonce(nonce)
-            .setFilterByAuthorizedAccounts(silent)
-            .setAutoSelectEnabled(silent)
-            .build()
+        val option = googleIdOption(serverClientId, nonce, silent)
         val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
         val credential = try {
             CredentialManager.create(activity).getCredential(activity, request).credential
@@ -41,6 +36,15 @@ object GoogleSignIn {
         }
     }
 }
+
+/** The nonce goes to Google exactly as given (the token's nonce claim is then that same text); no scope is asked beyond openid, which Credential Manager's id token carries. */
+internal fun googleIdOption(serverClientId: String, nonce: String, silent: Boolean): GetGoogleIdOption =
+    GetGoogleIdOption.Builder()
+        .setServerClientId(serverClientId)
+        .setNonce(nonce)
+        .setFilterByAuthorizedAccounts(silent)
+        .setAutoSelectEnabled(silent)
+        .build()
 
 /**
  * The provider's numeric reason behind a Credential Manager failure: the status of a Play services ApiException in the cause chain, or the

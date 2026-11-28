@@ -75,6 +75,9 @@ class MemoryTeamKeys : TeamKeys {
 
 /** How a member proves who they are (docs/team.md): a password, or a provider ("google" or "apple") with [signIn], which gives the identity token asked for with the given nonce. */
 sealed interface TeamProof {
+    /** Ready Google and Apple proofs of the phone parts are extensions of this companion (android: `TeamProof.google(activity, serverClientId)`, `TeamProof.apple(activity, web)`). */
+    companion object
+
     class Password(val password: String) : TeamProof { override fun toString() = "Password" }
     class Provider(val provider: String, val signIn: suspend (nonce: String) -> String) : TeamProof { override fun toString() = "Provider($provider)" }
 }
@@ -92,9 +95,13 @@ data class InviteInfo(val id: String, val member: String, val created: Long)
 
 /** The representative's signed writable-until (docs/team.md 12.5); [s] is a signature and is never printed. */
 @Serializable
-data class UntilStatement(val until: Long, val issued: Long, val signer: String, val s: String) {
+data class UntilStatement(val until: Long, val issued: Long = 0, val signer: String = "", val s: String = "", val source: String? = null) {
     override fun toString() = "UntilStatement"
 }
+
+/** 12.9: one member as the representative and administrators see it in team/me: [claimed] is false until the person took the place (no keys). */
+@Serializable
+data class TeamMember(val member: String, val role: String, val claimed: Boolean)
 
 @Serializable
 data class TeamMe(
@@ -105,7 +112,14 @@ data class TeamMe(
     val writableUntil: Long? = null,
     val writable: Boolean = false,
     val representativeKeys: List<String> = emptyList(),
+    /** Answered to the representative and administrators only (12.9). */
+    val members: List<TeamMember>? = null,
 )
+
+/** One purchase of the device's own store account as the team's date needs it (12.5): the token it carries (Play obfuscatedProfileId) and whether it renews. */
+data class TeamPurchase(val profileId: String?, val autoRenewing: Boolean) { override fun toString() = "TeamPurchase" }
+
+internal const val TEAM_PLAY_PERIOD_MS = 31L * 86_400_000
 
 /** The parsed lbt1 join link: the team and the QR's q (kept 10 minutes by the server). */
 class TeamLink(val team: String, val q: String) { override fun toString() = "TeamLink" }
@@ -178,6 +192,17 @@ internal object TeamCodec {
         try { return sha256(utf8("lbt1/enc|"), m) to sha256(utf8("lbt1/auth|"), m) } finally { m.fill(0) }
     }
 
+    /** 12.5: SHA-256("lbt1/slot|" + appId + "|" + team): the team's token on both stores. */
+    fun slot(appId: String, team: String): ByteArray = sha256(utf8("lbt1/slot|$appId|$team"))
+
+    /** Apple's appAccountToken: the first 16 bytes of [slot] as a UUID with version 5 and the variant bits set. */
+    fun appleToken(appId: String, team: String): java.util.UUID {
+        val b = slot(appId, team).copyOfRange(0, 16)
+        b[6] = ((b[6].toInt() and 0x0f) or 0x50).toByte(); b[8] = ((b[8].toInt() and 0x3f) or 0x80).toByte()
+        val bb = java.nio.ByteBuffer.wrap(b)
+        return java.util.UUID(bb.long, bb.long)
+    }
+
     fun providerKenc(appId: String, v: String, provider: String, sub: String) = sha256(utf8("lbt1/k|$appId|$v|$provider:$sub"))
 
     fun tokenNonce(op: String, q: String, d: String) = Keyholes.b64u(sha256(utf8("lbt1|$op|$q|$d")))
@@ -222,7 +247,8 @@ internal object TeamCodec {
 
     /** True when [statement] is signed by one of [representativeKeys] over the until text rebuilt for [team] (canonical, low s). */
     fun verifyUntil(appId: String, team: String, statement: UntilStatement, representativeKeys: List<String>): Boolean =
-        statement.signer in representativeKeys && Keyholes.verify(statement.signer, untilText(appId, team, statement.until, statement.issued, statement.signer), statement.s)
+        if (statement.source == "migration") statement.until > 0 // 12.9: the operator's statement, the same trust as the keyholes
+        else statement.signer in representativeKeys && Keyholes.verify(statement.signer, untilText(appId, team, statement.until, statement.issued, statement.signer), statement.s)
 
     private fun dataAad(appId: String, team: String, n: Int, context: String) = "lbt1/data|$appId|$team|$n|$context"
     private fun u32(n: Int) = byteArrayOf((n ushr 24).toByte(), (n ushr 16).toByte(), (n ushr 8).toByte(), n.toByte())
@@ -244,8 +270,9 @@ internal object TeamCodec {
  * (docs/keyholes.md), and the keys and records it makes on the device. [http] must be the wire of [origin], its base being the product's prefix (the routes `team/...` and `keys/accept` lie under it).
  * R, the key derivations and the data keys are zeroed after use (a String the platform makes, such as a password or a token, cannot be). Errors are codes only.
  */
-class TeamClient(origin: String, private val appId: String, private val keys: TeamKeys, http: WireClient, clock: Clock = Clock.systemUTC()) {
+class TeamClient(origin: String, private val appId: String, private val keys: TeamKeys, private val http: WireClient, clock: Clock = Clock.systemUTC()) {
     private val caller: SignedCaller
+    private val ownOrigin: String
     private val random = SecureRandom()
     private val pending = Mutex()
     private val held = HashMap<String, Map<Int, ByteArray>>()
@@ -257,8 +284,23 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
         Keyholes.checkAppId(appId)
         val o = Keyholes.origin(origin) ?: throw LoginBillingException("bad_request")
         if (originOf(o) != http.origin) throw LoginBillingException("bad_request")
+        ownOrigin = o
         caller = SignedCaller(o, appId, http, clock)
     }
+
+    /**
+     * 0.27.2 (12.3): for a product's own route that it checks with teams.verify: the [KEYHOLE_HEADER] value of this membership's device key for a request of [method] to [url] with [body] (null for none), signed now
+     * with the clock offset this client keeps (learned from a time_off). Null for another origin than the configured one, and while the device holds no key of [team]. The header is single-use: sign each request again.
+     */
+    fun header(team: String, method: String, url: String, body: ByteArray? = null): String? {
+        if (Keyholes.origin(url) != ownOrigin) return null
+        val path = Keyholes.pathOf(url) ?: return null
+        val key = keys.keyOf(team) ?: return null
+        return caller.sign(key, method, path, body ?: ByteArray(0))
+    }
+
+    /** For a product that signs its own calls with [header]: when its own call is refused with 401 time_off, give the answer's "now" (the server's ms); every later header and call uses that clock. Then sign the call again with a new header, once. */
+    fun useServerTime(nowMs: Long) = caller.useServerTime(nowMs)
 
     private fun ByteArray.tr(): ByteArray { trace?.invoke(this); return this }
     private fun bytes(n: Int) = ByteArray(n).also(random::nextBytes)
@@ -307,8 +349,22 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
     /** team/create (the creator becomes the representative): [name] is the member's name in the team, [proof] the way back in. */
     suspend fun create(name: String, proof: TeamProof): TeamMembership = enter("create", Keyholes.b64u(bytes(16)), null, name, proof)
 
-    /** team/join with the lbt1 [link] the QR gave. */
-    suspend fun join(link: String, name: String, proof: TeamProof): TeamMembership = parseTeamLink(link).let { enter("join", it.team, it.q, name, proof) }
+    /**
+     * The lbt1 link as is, or (0.27.2, 12.2 same-phone path) the fixed lbi1 invite URL: then this asks the server for the current q itself (team/qr, unsigned), as the invite page does.
+     * The invite's refusals are the server's: invite_invalid, team_not_paid.
+     */
+    private suspend fun linkOf(text: String): TeamLink {
+        if (afterTag(text, "#lbi1:") == null) return parseTeamLink(text)
+        val inv = parseInvite(text)
+        val r = http.request(http.urlOf("team/qr"), "POST", wireJson.encodeToString(JsonObject.serializer(), buildJsonObject { put("team", inv.team); put("invite", inv.secret) }))
+        val answer = try { wireJson.parseToJsonElement(r.body) as? JsonObject } catch (_: IllegalArgumentException) { null }
+        if (r.status !in 200..299) throw LoginBillingException(errorCodeOf(r.body), r.status)
+        val q = answer?.str("q")?.takeIf { Keyholes.unb64u(it)?.size == 16 } ?: throw LoginBillingException("internal", r.status)
+        return TeamLink(inv.team, q)
+    }
+
+    /** team/join with the lbt1 [link] the QR gave, or with the fixed lbi1 invite URL (0.27.2: the current q is fetched from team/qr). */
+    suspend fun join(link: String, name: String, proof: TeamProof): TeamMembership = linkOf(link).let { enter("join", it.team, it.q, name, proof) }
 
     // create has no q (the team is the client's, the request's own nonce n takes q's place in the token nonce); join has the QR's q.
     private suspend fun enter(op: String, team: String, q: String?, name: String, proof: TeamProof): TeamMembership {
@@ -323,7 +379,7 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
                     caller.post("team/$op", {
                         buildJsonObject {
                             put("team", team)
-                            if (q != null) put("q", q)
+                            if (q != null) put(if (op == "claim") "ticket" else "q", q)
                             put("add", addJson(add()))
                             put("nameHash", hash); put("kind", proved.kind); put("v", v); put(proved.field, proved.value); put("rblob", rblob)
                         }
@@ -338,11 +394,20 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
     }
 
     /**
+     * 12.9 (0.27.2): a member of a migrated team takes its pre-registered place. [ticket] is what the product's server gave this app after its own check of the person's old login (teams.claimTicket);
+     * [name] is the user name registered at the migration; [proof] sets the password or the provider as at join. Answers the team, the member's entry (the id the migration gave) and its role.
+     */
+    suspend fun claim(team: String, ticket: String, name: String, proof: TeamProof): TeamMembership {
+        if (Keyholes.unb64u(team)?.size != 16 || Keyholes.unb64u(ticket)?.size != 16) throw LoginBillingException("qr_invalid")
+        return enter("claim", team, ticket, name, proof)
+    }
+
+    /**
      * team/recover/begin and team/recover with the lbt1 [link]: R comes back from the secret record, signs the add of this device's new key, which keys/accept takes; R is then wiped.
      * 1.64 12.3 (0.27.1): with [removeOthers] R also signs keys/others (a lost device): the server holds it for recoveryHoldHours after this recovery, an older device can cancel it, and the device recovered here stays.
      */
     suspend fun recover(link: String, name: String, proof: TeamProof, removeOthers: Boolean = false): TeamMembership {
-        val l = parseTeamLink(link)
+        val l = linkOf(link)
         val hash = TeamCodec.nameHash(appId, l.team, TeamCodec.norm(name))
         checkProof(proof)
         return withPending { d ->
@@ -475,6 +540,26 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
 
     /** docs/team.md 12.5: the until statement of [me] (the answer of team/me for [team]) is signed by one of its representative keys, over the text rebuilt, canonical and low s. */
     fun verifyUntil(team: String, me: TeamMe): Boolean = me.until?.let { TeamCodec.verifyUntil(appId, team, it, me.representativeKeys) } ?: false
+
+    /**
+     * 0.27.2 (12.5): the token a team purchase carries so that the binding lives only in the person's own store records. Play: the purchase's obfuscatedProfileId (the product passes it to its purchase call;
+     * the Android part's `purchase` takes it). A purchase made without it pays no team.
+     */
+    fun teamToken(team: String): String = Keyholes.b64u(TeamCodec.slot(appId, team))
+
+    /** The same hash as Apple's appAccountToken (a UUID: version 5 and variant bits set). */
+    fun teamAppAccountToken(team: String): java.util.UUID = TeamCodec.appleToken(appId, team)
+
+    /**
+     * 0.27.2 (12.5): the representative's device, from its own purchases: only a purchase carrying [teamToken] of [team] pays this team; Play gives no expiry on the device, so an auto-renewing one counts as now + 31 days
+     * (a listed one that is not auto-renewing writes nothing: the kept date runs out). True when it posted. [purchases] is what [dev.kitepon.loginbilling.AndroidLocal.teamPurchases] read from the store.
+     * [writeUntilIfDue] with a date stays for a team nobody pays through the store (a free account) and for a product that reads its purchases itself.
+     */
+    suspend fun writeUntilIfDue(team: String, purchases: List<TeamPurchase>): Boolean {
+        val token = teamToken(team)
+        val pays = purchases.any { it.profileId == token && it.autoRenewing }
+        return writeUntilIfDue(team, if (pays) caller.nowMs() + TEAM_PLAY_PERIOD_MS else null)
+    }
 
     /**
      * The representative's device: when [storeUntilMs] (the store's expiry, supplied by the product; null for none) is more than 1 hour beyond the kept date, posts team/until

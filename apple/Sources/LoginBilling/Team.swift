@@ -1,3 +1,4 @@
+import AuthenticationServices
 import CommonCrypto
 import CryptoKit
 import Foundation
@@ -22,6 +23,16 @@ final class TeamSecret: @unchecked Sendable {
 /// The team's primitives: PBKDF2, AES-256-GCM as nonce || ciphertext || tag, and the name rule. Pure.
 enum TeamCrypto {
     static let iterations = 600_000
+
+    /// 12.5: SHA-256("lbt1/slot|" + appId + "|" + team): the team's token on both stores.
+    static func slot(appId: String, team: String) -> Data { Data(SHA256.hash(data: Data(("lbt1/slot|" + appId + "|" + team).utf8))) }
+
+    /// Apple's appAccountToken: the first 16 bytes of the slot as a UUID with version 5 and the variant bits set.
+    static func appleToken(appId: String, team: String) -> UUID {
+        var b = Array(slot(appId: appId, team: team).prefix(16))
+        b[6] = (b[6] & 0x0f) | 0x50; b[8] = (b[8] & 0x3f) | 0x80
+        return UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
+    }
 
     static func random(_ count: Int) -> Data {
         var generator = SystemRandomNumberGenerator()
@@ -142,6 +153,32 @@ public enum TeamProof: Sendable {
     case provider(TeamProvider, signIn: @Sendable (String) async throws -> String)
 }
 
+/// 0.27.2 (12.3): ready proofs for the team calls, so a product never writes a sign-in whose nonce differs from what the server checks. Each gives the nonce it is asked for to the provider exactly as it is
+/// (the token's nonce claim is then that same text, which the server's check compares), with no scope beyond openid (Google) or none (Apple).
+extension TeamProof {
+    /// Sign in with Apple, native. The nonce goes into the request as given, not hashed (Apple puts into the token what the request carries).
+    public static func apple(anchor: @escaping @MainActor () -> ASPresentationAnchor) -> TeamProof {
+        .provider(.apple, signIn: { nonce in try await AppleSignIn.authorize(anchor: anchor, nonce: nonce, hashed: TeamSignIn.appleHashed) })
+    }
+
+    /// Google for an iOS OAuth client: `clientId` is that iOS client's id (its reversed form is the URL scheme in the app's Info.plist) and goes into the server's `audiences.google`.
+    public static func google(clientId: String, anchor: @escaping @MainActor () -> ASPresentationAnchor) -> TeamProof {
+        .provider(.google, signIn: { nonce in try await GoogleSignIn.idToken(clientId: clientId, nonce: nonce, anchor: anchor) })
+    }
+}
+
+enum TeamSignIn {
+    /// The nonce reaches Apple unhashed, as in the local form (1.36).
+    static let appleHashed = false
+}
+
+/// One verified entitlement of the device's own store account as the team's date needs it (12.5): the appAccountToken it carries and when it ends.
+public struct TeamPurchase: Sendable, Equatable {
+    public let appAccountToken: UUID?
+    public let expiration: Date?
+    public init(appAccountToken: UUID?, expiration: Date?) { self.appAccountToken = appAccountToken; self.expiration = expiration }
+}
+
 public struct TeamJoined: Decodable, Equatable, Sendable { public let team: String, entry: String, role: TeamRole }
 public struct TeamEntry: Equatable, Sendable { public let team: String, entry: String }
 public struct TeamInvite: Decodable, Equatable, Sendable { public let id: String, team: String, secret: String }
@@ -151,8 +188,28 @@ public struct TeamInviteInfo: Decodable, Equatable, Sendable { public let id: St
 public struct UntilStatement: Codable, Equatable, Sendable {
     public let until: Int64, issued: Int64
     public let signer: String, s: String
-    public init(until: Int64, issued: Int64, signer: String, s: String) { self.until = until; self.issued = issued; self.signer = signer; self.s = s }
+    /// "migration" (12.9): the operator's date, with no signature (issued, signer and s are then empty).
+    public let source: String?
+    public init(until: Int64, issued: Int64, signer: String, s: String, source: String? = nil) { self.until = until; self.issued = issued; self.signer = signer; self.s = s; self.source = source }
+
+    private enum Key: String, CodingKey { case until, issued, signer, s, source }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        until = try c.decode(Int64.self, forKey: .until)
+        issued = try c.decodeIfPresent(Int64.self, forKey: .issued) ?? 0
+        signer = try c.decodeIfPresent(String.self, forKey: .signer) ?? ""
+        s = try c.decodeIfPresent(String.self, forKey: .s) ?? ""
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        try c.encode(until, forKey: .until); try c.encode(issued, forKey: .issued); try c.encode(signer, forKey: .signer); try c.encode(s, forKey: .s)
+        try c.encodeIfPresent(source, forKey: .source)
+    }
 }
+
+/// 12.9: one member as the representative and administrators see it in team/me: `claimed` is false until the person took the place (no keys).
+public struct TeamMember: Decodable, Equatable, Sendable { public let member: String; public let role: TeamRole; public let claimed: Bool }
 
 public struct TeamMe: Decodable, Equatable, Sendable {
     public let team: String, entry: String
@@ -161,6 +218,8 @@ public struct TeamMe: Decodable, Equatable, Sendable {
     public let writableUntil: Int64?
     public let writable: Bool
     public let representativeKeys: [String]
+    /// Answered to the representative and administrators only (12.9).
+    public var members: [TeamMember]? = nil
 }
 
 /// A device's keys for its memberships (12.1): one key D per membership, apart from the account keys (DeviceKeys), in the PassStore as "team:<label>"
@@ -228,7 +287,7 @@ public final class TeamClient: @unchecked Sendable {
     private struct Sealed { let kind: String, v: String, kauth: String?, token: String?, rblob: String, add: Add }
     /// The body of create, join, cancel-recovery and rekey: team (create, join), q (join) and nameHash (create, join) only where the route takes them.
     private struct Enrol: Encodable {
-        var team: String?, q: String?
+        var team: String?, q: String?, ticket: String?
         let add: Add
         var nameHash: String?
         let kind: String, v: String
@@ -261,6 +320,20 @@ public final class TeamClient: @unchecked Sendable {
         self.session = session ?? URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
     }
 
+    /// 0.27.2 (12.3): for a product's own route that it checks with teams.verify: the Login-Billing-Key value of this membership's device key for a request of `method` to `url` with `body`, signed now
+    /// with the clock offset this client keeps (learned from a time_off). nil for another origin than the configured one, and while the device holds no key of `team`. The header is single-use: sign each request again.
+    public func header(_ team: String, method: String, url: URL, body: Data = Data()) -> String? {
+        guard homeAudience(of: url) == audience, let key = try? keys.key(team).key,
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        let path = (parts.percentEncodedPath.isEmpty ? "/" : parts.percentEncodedPath) + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")
+        let pub = Keyholes.publicKey(of: key), t = now(), nonce = Keyholes.newNonce()
+        guard let s = try? Keyholes.sign(Keyholes.requestText(appId: appId, key: pub, method: method, path: path, body: body, origin: audience, t: t, nonce: nonce), with: key) else { return nil }
+        return Keyholes.headerValue(key: pub, t: t, nonce: nonce, signature: s)
+    }
+
+    /// For a product that signs its own calls with `header`: when its own call is refused with 401 time_off, give the answer's "now" (the server's ms); every later header and call uses that clock. Then sign the call again with a new header, once.
+    public func useServerTime(_ nowMs: Int64) { lock.withLock { offset = nowMs - clock() } }
+
     // MARK: links
 
     public static func parseTeamLink(_ text: String) throws -> TeamLink { try TeamLink.parse(text) }
@@ -273,16 +346,44 @@ public final class TeamClient: @unchecked Sendable {
         try await enrol(op: "create", team: Binding.b64u(TeamCrypto.random(16)), q: nil, name: name, proof: proof)
     }
 
-    /// Joins the team of an lbt1 link (the QR or the same-phone link) as a member.
+    /// 12.9 (0.27.2): a member of a migrated team takes its pre-registered place. `ticket` is what the product's server gave this app after its own check of the person's old login (teams.claimTicket);
+    /// `name` is the user name registered at the migration; `proof` sets the password or the provider as at join. Answers the team, the member's entry (the id the migration gave) and its role.
+    public func claim(_ team: String, ticket: String, name: String, proof: TeamProof) async throws -> TeamJoined {
+        guard Binding.fromCanonicalB64u(team)?.count == 16, Binding.fromCanonicalB64u(ticket)?.count == 16 else { throw LoginBillingError(code: "qr_invalid") }
+        return try await enrol(op: "claim", team: team, q: ticket, name: name, proof: proof)
+    }
+
+    /// The lbt1 link as is, or (0.27.2, 12.2 same-phone path) the fixed lbi1 invite URL: then this asks the server for the current q itself (team/qr, unsigned), as the invite page does.
+    /// The invite's refusals are the server's: invite_invalid, team_not_paid.
+    private func linkOf(_ text: String) async throws -> TeamLink {
+        guard text.contains("#lbi1:") || text.hasPrefix("lbi1:") else { return try TeamLink.parse(text) }
+        let inv = try TeamInviteLink.parse(text)
+        guard let url = URL(string: base.absoluteString.hasSuffix("/") ? base.absoluteString + "team/qr" : base.absoluteString + "/team/qr") else { throw LoginBillingError(code: "bad_request") }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["team": inv.team, "invite": inv.secret])
+        let data: Data, response: URLResponse
+        do { (data, response) = try await session.data(for: request) } catch { throw LoginBillingError(code: "network") }
+        guard let http = response as? HTTPURLResponse else { throw LoginBillingError(code: "bad_response") }
+        guard (200..<300).contains(http.statusCode) else {
+            throw LoginBillingError(code: (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error ?? "internal", status: http.statusCode)
+        }
+        struct Q: Decodable { let q: String }
+        guard let q = (try? JSONDecoder().decode(Q.self, from: data))?.q, Binding.fromCanonicalB64u(q)?.count == 16 else { throw LoginBillingError(code: "bad_response", status: http.statusCode) }
+        return TeamLink(team: inv.team, q: q)
+    }
+
+    /// Joins the team of an lbt1 link (the QR or the same-phone link) as a member, or of the fixed lbi1 invite URL (0.27.2: the current q is fetched from team/qr).
     public func join(_ link: String, name: String, proof: TeamProof) async throws -> TeamJoined {
-        let l = try TeamLink.parse(link)
+        let l = try await linkOf(link)
         return try await enrol(op: "join", team: l.team, q: l.q, name: name, proof: proof)
     }
 
     /// A new device of an existing member: the name and the proof open R, which signs this device's key in. Answers the team and the member's entry.
     /// 12.3 (0.27.1): with `removeOthers` R also signs keys/others before it is wiped (a lost device): the server holds it for recoveryHoldHours after this recovery, an older device can cancel it, and the device recovered here stays.
     public func recover(_ link: String, name: String, proof: TeamProof, removeOthers: Bool = false) async throws -> TeamEntry {
-        let l = try TeamLink.parse(link), nameHash = try TeamCrypto.nameHash(appId: appId, team: l.team, name: name)
+        let l = try await linkOf(link), nameHash = try TeamCrypto.nameHash(appId: appId, team: l.team, name: name)
         try Self.check(proof)
         let d = try keys.makePending(), pub = Keyholes.publicKey(of: d)
         var adopted = false
@@ -351,12 +452,29 @@ public final class TeamClient: @unchecked Sendable {
 
     /// The until statement of team/me checked: its signer is among the representative's device keys, its text is rebuilt and the signature is canonical, low s.
     public func verifyUntil(_ team: String, until statement: UntilStatement?, representativeKeys: [String]) -> Bool {
+        if statement?.source == "migration" { return true } // 12.9: the operator's statement, the same trust as the keyholes
         guard let st = statement, representativeKeys.contains(st.signer) else { return false }
         return Keyholes.verify(key: st.signer, text: TeamTexts.until(appId: appId, team: team, until: st.until, issued: st.issued, signer: st.signer), signature: st.s)
     }
 
     /// The same for the answer of team/me.
     public func verifyUntil(_ me: TeamMe) -> Bool { verifyUntil(me.team, until: me.until, representativeKeys: me.representativeKeys) }
+
+    /// 0.27.2 (12.5): the token a team purchase carries so that the binding lives only in the person's own store records. Apple: the purchase's appAccountToken (the product passes it to its purchase call:
+    /// `LocalStore.purchaseLocal(productId, appAccountToken:)`); a purchase made without it pays no team.
+    public func teamToken(_ team: String) -> UUID { TeamCrypto.appleToken(appId: appId, team: team) }
+
+    /// The same hash as Play's obfuscatedProfileId (b64u of the 32-byte hash), for tooling and tests.
+    public func teamProfileId(_ team: String) -> String { Binding.b64u(TeamCrypto.slot(appId: appId, team: team)) }
+
+    /// 0.27.2 (12.5): the representative's device, from its own purchases: only a purchase carrying the team's token pays this team, and its expiry is the date (the latest of them). True when it posted.
+    /// `purchases` is what the part read from StoreKit (`writeUntilIfDue(_:)` below does that); `writeUntilIfDue(_:storeUntil:)` with a date stays for a team nobody pays through the store (a free account).
+    @discardableResult
+    public func writeUntilIfDue(_ team: String, purchases: [TeamPurchase]) async throws -> Bool {
+        let token = teamToken(team)
+        let until = purchases.filter { $0.appAccountToken == token }.compactMap(\.expiration).max()
+        return try await writeUntilIfDue(team, storeUntil: until)
+    }
 
     /// The representative's device: given the store's expiry (nil: none), reads team/me and posts team/until only when that expiry is more than 1 hour beyond the kept date.
     /// The date is capped at issued + 400 days, which the server accepts. Answers whether a statement was posted. A device that is not the representative posts nothing.
@@ -375,15 +493,16 @@ public final class TeamClient: @unchecked Sendable {
     }
 
     #if canImport(StoreKit)
-    /// writeUntilIfDue with the latest expirationDate of StoreKit's verified current entitlements (of productIds when given).
+    /// 0.27.2 (12.5): writeUntilIfDue from the device's own purchases that StoreKit verifies as current entitlements: only those carrying this team's token (appAccountToken) pay it, whatever their product id;
+    /// the date is the latest expiry among them. A purchase made without the token pays no team. (The 0.27.1 form that took any purchase is gone.)
     @discardableResult
-    public func writeUntilIfDue(_ team: String, productIds: Set<String>? = nil) async throws -> Bool {
-        var latest: Date?
+    public func writeUntilIfDue(_ team: String) async throws -> Bool {
+        var own: [TeamPurchase] = []
         for await result in Transaction.currentEntitlements {
-            guard case .verified(let t) = result, productIds?.contains(t.productID) ?? true, let e = t.expirationDate else { continue }
-            latest = max(latest ?? e, e)
+            guard case .verified(let t) = result else { continue }
+            own.append(TeamPurchase(appAccountToken: t.appAccountToken, expiration: t.expirationDate))
         }
-        return try await writeUntilIfDue(team, storeUntil: latest)
+        return try await writeUntilIfDue(team, purchases: own)
     }
     #endif
 
@@ -530,7 +649,7 @@ public final class TeamClient: @unchecked Sendable {
         // with no QR, q is the request's own header nonce: chosen before the provider is asked, signed with after
         let n = q == nil ? Keyholes.newNonce() : nil
         let s = try await sealed(proof, op: op, team: team, nameHash: nameHash, q: q ?? n!, signer: pub, key: pub)
-        let body = Enrol(team: team, q: q, add: s.add, nameHash: nameHash, kind: s.kind, v: s.v, kauth: s.kauth, token: s.token, rblob: s.rblob)
+        let body = Enrol(team: team, q: op == "claim" ? nil : q, ticket: op == "claim" ? q : nil, add: s.add, nameHash: nameHash, kind: s.kind, v: s.v, kauth: s.kauth, token: s.token, rblob: s.rblob)
         let joined: TeamJoined = try await post("team/" + op, body, key: d, nonce: n)
         guard joined.team == team else { throw LoginBillingError(code: "bad_response") }
         try keys.adopt(d, team: team, entry: joined.entry, nameHash: nameHash)

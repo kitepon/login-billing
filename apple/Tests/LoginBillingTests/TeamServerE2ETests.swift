@@ -184,6 +184,92 @@ struct TeamServerE2ETests {
         #expect(await errorCode { _ = try await thief.client.me(team) } == "not_signed_in", "the recovered key was removed by the cancel")
     }
 
+    private func ownRoute(_ w: World, _ header: String?, body: Data = Data("{}".utf8)) async throws -> (Int, [String: Any]) {
+        var r = URLRequest(url: URL(string: w.base + "/p/own")!)
+        r.httpMethod = "POST"; r.httpBody = body
+        if let header { r.setValue(header, forHTTPHeaderField: "Login-Billing-Key") }
+        let (data, response) = try await w.session.data(for: r)
+        return ((response as! HTTPURLResponse).statusCode, (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:])
+    }
+
+    @Test func aProductRouteSignedWithHeaderIsCheckedByTeamsVerifyAndATimeOffIsCorrectedByUseServerTime() async throws {
+        let w = try World(); defer { w.stop() }
+        let (alice, team, inv) = try await w.paidTeam()
+        let bob = try w.device(); _ = try await bob.client.join(try await w.link(team, inv), name: "Bob", proof: .password(E2E.pw2))
+        let url = URL(string: w.base + "/p/own")!
+        let (s, v) = try await ownRoute(w, alice.client.header(team, method: "POST", url: url, body: Data("{}".utf8)))
+        #expect(s == 200); #expect(v["team"] as? String == team); #expect(v["role"] as? String == "representative")
+        #expect(try await ownRoute(w, bob.client.header(team, method: "POST", url: url, body: Data("{}".utf8))).1["role"] as? String == "member")
+        #expect(alice.client.header(team, method: "POST", url: URL(string: "https://elsewhere.example/p/own")!) == nil, "another origin")
+        #expect(alice.client.header("ZZZZZZZZZZZZZZZZZZZZZZ", method: "POST", url: url) == nil, "no key of that team")
+        // the server's clock moves an hour: the header is time_off with the server's now; after useServerTime the next header is taken
+        try await w.post("/test/clock", ["advanceMs": 3_600_000])
+        let (s2, e) = try await ownRoute(w, alice.client.header(team, method: "POST", url: url, body: Data("{}".utf8)))
+        #expect(s2 == 401); #expect(e["error"] as? String == "time_off")
+        alice.client.useServerTime((e["now"] as! NSNumber).int64Value)
+        let (s3, again) = try await ownRoute(w, alice.client.header(team, method: "POST", url: url, body: Data("{}".utf8)))
+        #expect(s3 == 200); #expect(again["team"] as? String == team)
+    }
+
+    @Test func aMigratedMemberClaimsItsPlaceByPasswordAndByProviderTokenAndTheMigrationDateCounts() async throws {
+        let w = try World(); defer { w.stop() }
+        let team = Binding.b64u(Data(repeating: 0x42, count: 16))
+        let (ms, mb) = try await w.post("/test/migrate", ["team": team, "days": 30, "names": [["Alice", "representative"], ["Bob", "member"], ["Carol", "member"]]])
+        #expect(ms == 200)
+        let ids = Dictionary(uniqueKeysWithValues: (mb["members"] as! [[String: Any]]).map { ($0["name"] as! String, $0["member"] as! String) })
+        func ticket(_ name: String) async throws -> String { try await w.post("/test/ticket", ["team": team, "name": name]).1["ticket"] as! String }
+        let alice = try w.device()
+        let a = try await alice.client.claim(team, ticket: try await ticket("Alice"), name: "Alice", proof: .password(E2E.pw))
+        #expect(a.entry == ids["Alice"]); #expect(a.role == .representative)
+        let me = try await alice.client.me(team)
+        #expect(me.until?.source == "migration"); #expect(me.writable)
+        #expect(alice.client.verifyUntil(me), "the migration date is the operator's statement")
+        #expect(me.members?.count == 3); #expect(me.members?.filter { $0.role != .representative }.allSatisfy { !$0.claimed } == true)
+        let bob = try w.device()
+        #expect(try await bob.client.claim(team, ticket: try await ticket("Bob"), name: "Bob", proof: w.google("sub-bob")).entry == ids["Bob"])
+        let spent = try await ticket("Carol")
+        _ = try await w.device().client.claim(team, ticket: spent, name: "Carol", proof: .password("a third long password"))
+        #expect(await errorCode { _ = try await w.device().client.claim(team, ticket: spent, name: "Carol", proof: .password("a third long password")) } == "ticket_invalid")
+        #expect(await errorCode { _ = try await w.device().client.claim(team, ticket: Binding.b64u(Data(repeating: 0x07, count: 16)), name: "Alice", proof: .password(E2E.pw)) } == "ticket_invalid")
+        // the claimed member recovers by its password like any member
+        let inv = try await alice.client.invite(team)
+        #expect(try await alice.client.writeUntilIfDue(team, storeUntil: Date(timeIntervalSince1970: Double(w.clock.now() + 60 * 86_400_000) / 1000)))
+        #expect(try await w.device().client.recover(try await w.link(team, inv), name: "Alice", proof: .password(E2E.pw)).team == team)
+    }
+
+    @Test func theFixedInviteUrlJoinsAndRecoversWithoutAQrBecauseTheClientFetchesQ() async throws {
+        let w = try World(); defer { w.stop() }
+        let (alice, team, inv) = try await w.paidTeam()
+        let url = "https://app.example.com/join#lbi1:\(team).\(inv.secret)"
+        let bob = try w.device()
+        #expect(try await bob.client.join(url, name: "Bob", proof: .password(E2E.pw2)).role == .member)
+        let bob2 = try w.device()
+        #expect(try await bob2.client.recover(url, name: "Bob", proof: .password(E2E.pw2)).team == team)
+        #expect(try await bob2.client.me(team).role == .member)
+        let gone = try await alice.client.invite(team); try await alice.client.revokeInvite(team, id: gone.id)
+        #expect(await errorCode { _ = try await w.device().client.join("https://app.example.com/join#lbi1:\(team).\(gone.secret)", name: "Carol", proof: .password("a third long password")) } == "invite_invalid")
+        #expect(await errorCode { _ = try await w.device().client.join("https://app.example.com/join#lbi1:nonsense", name: "Dave", proof: .password(E2E.pw2)) } == "invite_invalid")
+        try await w.advance(40 * 86_400_000)
+        #expect(await errorCode { _ = try await w.device().client.join(url, name: "Erin", proof: .password(E2E.pw2)) } == "team_not_paid")
+    }
+
+    @Test func twoTeamsPaidByTwoSubscriptionsOfOneAccountWriteSeparateDatesAndAPurchaseWithoutTheTokenPaysNone() async throws {
+        let w = try World(); defer { w.stop() }
+        let rep = try w.device()
+        let t1 = try await rep.client.create("Alice", proof: .password(E2E.pw)).team
+        let t2 = try await rep.client.create("Alice", proof: .password(E2E.pw)).team
+        #expect(rep.client.teamToken(t1) != rep.client.teamToken(t2))
+        let day: Int64 = 86_400_000, now = w.clock.now()
+        func d(_ ms: Int64) -> Date { Date(timeIntervalSince1970: Double(ms) / 1000) }
+        let held = [TeamPurchase(appAccountToken: rep.client.teamToken(t1), expiration: d(now + 20 * day)), TeamPurchase(appAccountToken: nil, expiration: d(now + 50 * day))]
+        #expect(try await rep.client.writeUntilIfDue(t1, purchases: held))
+        #expect(try await rep.client.writeUntilIfDue(t2, purchases: held) == false, "a purchase without the token pays no team")
+        #expect(try await rep.client.me(t2).until == nil)
+        #expect(try await rep.client.writeUntilIfDue(t2, purchases: held + [TeamPurchase(appAccountToken: rep.client.teamToken(t2), expiration: d(now + 33 * day))]))
+        let u1 = try await rep.client.me(t1).writableUntil!, u2 = try await rep.client.me(t2).writableUntil!
+        #expect(abs(u1 - (now + 20 * day)) < 5_000 && abs(u2 - (now + 33 * day)) < 5_000, "each team has its own subscription's date")
+    }
+
     @Test func untilIsWrittenByTheRepresentativeAndRefusedFromAMember() async throws {
         let w = try World(); defer { w.stop() }
         let (alice, team, inv) = try await w.paidTeam()

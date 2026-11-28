@@ -4,9 +4,12 @@
 //   /p/team/*, /p/keys/*   the product's routes (createTeams.handle; the prefix /p is part of what the devices sign)
 //   POST /test/token       { provider, sub, nonce } -> { token }  an RS256 identity token the server's check takes (the test's JWKS)
 //   POST /test/clock       { advanceMs } -> { now }               the server's clock moves (the tests move their clients' clocks the same)
+//   POST /p/own            a product's own route: teams.verify -> { team, entry, role, key, writableUntil, writable }, or the refusal (time_off carries the server's now)
 //   GET  /test/now         -> { now }
 //   POST /test/seal        { team, context, plain } (b64u) -> { record }     the server seals with the team's current data key
 //   POST /test/open        { team, context, record } -> { plain }            the server opens
+//   POST /test/migrate     { team, names: [[name, role]], days } -> { members: [{ name, member }] }   (12.9: teams.migrate)
+//   POST /test/ticket      { team, name } -> { ticket }                                             (12.9: teams.claimTicket)
 //   POST /test/sweep       -> { rotated, executed, dropped, deleted }
 //   GET  /test/count?prefix=  -> { n }  the records the store holds under a prefix (what a deleted team must leave empty)
 import http from "node:http";
@@ -40,6 +43,12 @@ const server = http.createServer(async (req, res) => {
   const send = (status, value, headers = {}) => { res.writeHead(status, { "content-type": "application/json", ...headers }); res.end(JSON.stringify(value)); };
   const url = new URL(req.url, "http://x");
   try {
+    if (url.pathname === "/p/own") { // a product's own route, checked by teams.verify (0.27.2)
+      try {
+        const v = await teams.verify({ method: req.method, path: url.pathname + url.search, headers: new Headers(req.headers), body: new Uint8Array(body) });
+        return send(200, v);
+      } catch (e) { return send(e.status ?? 500, e.body ? e.body() : { error: String(e?.code ?? "internal") }); }
+    }
     if (url.pathname.startsWith("/p/")) {
       const r = await teams.handle({ method: req.method, path: url.pathname + url.search, headers: new Headers(req.headers), body: new Uint8Array(body) });
       res.writeHead(r.status, Object.fromEntries(r.headers));
@@ -52,6 +61,12 @@ const server = http.createServer(async (req, res) => {
       case "/test/now": return send(200, { now: now() });
       case "/test/seal": return send(200, { record: b64u(await teams.seal(json.team, json.context, Buffer.from(json.plain, "base64url"))) });
       case "/test/open": return send(200, { plain: b64u(await teams.open(json.team, json.context, Buffer.from(json.record, "base64url"))) });
+      case "/test/migrate": { // 12.9: the converter's call: { team, names: [[name, role]], days } -> { members: [{ name, member }] }
+        const members = await Promise.all(json.names.map(async ([n, role]) => ({ nameHash: await teams.nameHash(json.team, n), role })));
+        const r = await teams.migrate({ team: json.team, members, writableUntil: now() + json.days * 86_400_000 });
+        return send(200, { members: r.members.map((m, i) => ({ name: json.names[i][0], member: m.member })) });
+      }
+      case "/test/ticket": return send(200, { ticket: await teams.claimTicket(json.team, await teams.nameHash(json.team, json.name)) });
       case "/test/sweep": return send(200, await teams.sweep());
       case "/test/count": return send(200, { n: store.records(url.searchParams.get("prefix") ?? "").length });
       default: return send(404, { error: "not_found" });

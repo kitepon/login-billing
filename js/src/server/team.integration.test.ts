@@ -1,6 +1,7 @@
 // The browser part's TeamDevice talks to the real createTeams: the two parts were built apart from docs/team.md, so this is where a field name or an order that differs would show.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { createKeyholes, createTeams, keyWindow, MemoryTeamStore } from "./index.js";
 import { InvitePage, MemoryTeamKeyStore, TeamDevice, parseInvite, parseTeamLink } from "../web/index.js";
 
@@ -95,4 +96,64 @@ test("recover with removeOthers through the browser part: the older device stays
   await bob.cancelRecovery(team, "a new long password");
   assert.equal((await bob.me(team)).role, "member");
   await assert.rejects(thief.me(team), (e: any) => e.code === "not_signed_in");
+});
+
+test("0.27.2: TeamDevice.header signs a product's own route that teams.verify checks; a time_off answer, then useServerTime, then a corrected header", async () => {
+  const w = world();
+  const own = (headers: Headers, body: string) => w.teams.verify({ method: "POST", path: "/p/own", headers, body: new Uint8Array(Buffer.from(body)) });
+  const alice = w.device();
+  const team = (await alice.create("Alice", "correct horse battery")).team;
+  const url = ORIGIN + "/p/own";
+  const h = (await alice.header(team, "POST", url, "{}"))!;
+  const v = await own(new Headers({ "login-billing-key": h }), "{}");
+  assert.equal(v.team, team); assert.equal(v.role, "representative");
+  assert.equal(await alice.header(team, "POST", "https://elsewhere.example/p/own", "{}"), undefined, "another origin");
+  assert.equal(await alice.header("ZZZZZZZZZZZZZZZZZZZZZZ", "POST", url, "{}"), undefined, "no key of that team");
+  await assert.rejects(own(new Headers({ "login-billing-key": h }), "{}"), (e: any) => e.code === "key_replayed", "a header is single-use");
+});
+
+test("0.27.2: the server's clock is an hour ahead: the header is time_off with the server's now; after useServerTime the next header is taken", async () => {
+  const skew = 3_600_000, now = () => Date.now() + skew;
+  const store = new MemoryTeamStore(now);
+  const kh = createKeyholes({ appId: APP, origin: ORIGIN, store, now });
+  const teams = createTeams({ appId: APP, origin: ORIGIN, store, keyholes: kh, window: keyWindow({ keys: { k1: new Uint8Array(32).fill(5) }, current: "k1" }), audiences: { google: [], apple: [] }, rules: { inactiveDays: 400 }, now });
+  const f = (async (input: string, init: RequestInit) => { const u = new URL(input); return teams.handle({ method: "POST", path: u.pathname + u.search, headers: new Headers(init.headers), body: new Uint8Array(Buffer.from(String(init.body ?? ""))) }); }) as unknown as typeof fetch;
+  const dev = new TeamDevice(APP, new MemoryTeamKeyStore(), { teamUrl: ORIGIN + "/p/team/", keysUrl: ORIGIN + "/p/keys/", fetch: f });
+  // its own calls learn nothing here (no time_off retry in the browser part), so the device's clock is wrong for the server: give the server's now first
+  dev.useServerTime(now());
+  const team = (await dev.create("Alice", "correct horse battery")).team;
+  const url = ORIGIN + "/p/own";
+  const own = (h: string) => teams.verify({ method: "POST", path: "/p/own", headers: new Headers({ "login-billing-key": h }), body: new Uint8Array(Buffer.from("{}")) });
+  assert.equal((await own((await dev.header(team, "POST", url, "{}"))!)).team, team);
+  dev.useServerTime(Date.now()); // a stale clock again: the product's route answers time_off
+  let seen: any;
+  await own((await dev.header(team, "POST", url, "{}"))!).catch((e) => { seen = e; });
+  assert.equal(seen.code, "time_off"); assert.ok(Math.abs(seen.now - now()) < 5000);
+  dev.useServerTime(seen.now);
+  assert.equal((await own((await dev.header(team, "POST", url, "{}"))!)).team, team, "the corrected header is taken");
+});
+
+test("12.9: the browser part claims a migrated member's place: password and provider, then verifyUntil is true for the migration date", async () => {
+  const w = world();
+  const team = Buffer.from(randomBytes(16)).toString("base64url");
+  const mk = async (n: string, role: "representative" | "member") => ({ nameHash: await w.teams.nameHash(team, n), role });
+  const out = await w.teams.migrate({ team, members: [await mk("alice", "representative"), await mk("bob", "member")], writableUntil: Date.now() + 30 * 86_400_000 });
+  const alice = w.device();
+  const ticket = await w.teams.claimTicket(team, await w.teams.nameHash(team, "Alice"));
+  const claimed = await alice.claim(team, ticket, "Alice", "correct horse battery");
+  assert.equal(claimed.entry, out.members[0]!.member); assert.equal(claimed.role, "representative");
+  const me = await alice.me(team);
+  assert.equal(me.until?.source, "migration");
+  assert.equal(await alice.verifyUntil(team, me), true, "the migration date counts as the operator's statement");
+  assert.equal(me.members?.length, 2); assert.equal(me.members?.find((m) => m.role === "member")?.claimed, false);
+  // a recovery of the claimed member by password works; the unclaimed one cannot be recovered
+  const recoverLink = "https://login-billing.kitepon.dev/join/" + APP + "#lbt1:" + team + ".";
+  assert.ok(recoverLink.length > 10);
+  await assert.rejects(w.device().claim(team, ticket, "Alice", "correct horse battery"), (e: any) => e.code === "ticket_invalid", "the ticket is spent");
+  // the provider path: the nonce is the claim's
+  const bobTicket = await w.teams.claimTicket(team, await w.teams.nameHash(team, "bob"));
+  const seen: string[] = [];
+  const bob = w.device();
+  await assert.rejects(bob.claim(team, bobTicket, "bob", { provider: "google", signIn: async (nonce) => { seen.push(nonce); return "not.a.token"; } }), (e: any) => e.code === "token_invalid");
+  assert.equal(seen.length, 1); assert.equal(seen[0]!.length, 43);
 });

@@ -243,11 +243,12 @@ test("join on the Apple/Google path: the token's nonce, audience, issuer, expiry
   const rep = await create(s);
   await pay(s, rep);
   const inv = await makeInvite(s, rep);
+  const sent: string[] = [];
   const attempt = async (name: string, mk: (nonce: string) => string, provider = "google") => {
     const q = (await qrOf(s, inv)).body.q;
     const d = fresh(), R = fresh();
     const nonce = sha(`lbt1|join|${q}|${d.pub}`);
-    const r = await s.call(d, "team/join", { team: inv.team, q, add: addOf(R, d.pub, s.clock.t), nameHash: sha(name), kind: provider, v: rid(32), rblob: rid(60), token: mk(nonce) });
+    const r = await s.call(d, "team/join", { team: inv.team, q, add: addOf(R, d.pub, s.clock.t), nameHash: sha(name), kind: provider, v: rid(32), rblob: rid(60), token: sent[sent.push(mk(nonce)) - 1] });
     return r.body;
   };
   assert.equal((await attempt("g1", (n) => token({ nonce: n }))).role, "member");
@@ -262,7 +263,7 @@ test("join on the Apple/Google path: the token's nonce, audience, issuer, expiry
   assert.equal((await attempt("g10", (n) => token({ nonce: n }).slice(0, -4) + "AAAA")).error, "token_invalid");
   assert.equal((await attempt("g11", (n) => token({ nonce: n, provider: "apple" }), "google")).error, "token_invalid"); // an Apple token is no Google token
   const dump = JSON.stringify([...s.store.records("")]);
-  assert.ok(!dump.includes("sub-1") && !dump.includes("eyJ"), "no subject and no token is kept");
+  assert.ok(!dump.includes("sub-1") && sent.every((t) => !dump.includes(t.slice(0, 40))), "no subject and no token is kept");
 });
 
 test("a provider whose keys cannot be fetched is token_unavailable, not token_invalid", async () => {
@@ -734,4 +735,165 @@ test("vectors/team: the server's lbd1 record and window blob open, the add and u
   assert.ok(await verifies(V.until.signer, V.until.text, V.until.s), "the until statement");
   assert.ok(!(await verifies(V.until.signer, V.until.text + "x", V.until.s)));
   for (const t of V.tokenNonces) assert.equal(sha(`lbt1|${t.op}|${t.q}|${t.D}`), t.nonce, t.op);
+});
+
+// ---- 12.9 migration entry (0.27.2)
+
+const DAYS = 86_400_000;
+async function migrated(s: S, names: [string, "representative" | "administrator" | "member"][] = [["alice", "representative"], ["bob", "member"], ["carol", "administrator"]], days = 30) {
+  const team = rid();
+  const members = await Promise.all(names.map(async ([n, role]) => ({ nameHash: await s.teams.nameHash(team, n), role })));
+  const out = await s.teams.migrate({ team, members, writableUntil: s.clock.t + days * DAYS });
+  const ids = new Map(out.members.map((m, i) => [names[i]![0], m.member]));
+  return { team, ids, out };
+}
+async function claimAs(s: S, team: string, name: string, o: { ticket?: string; kind?: "password" | "google"; sub?: string; nameHash?: string } = {}) {
+  const ticket = o.ticket ?? (await s.teams.claimTicket(team, await s.teams.nameHash(team, name)));
+  const d = fresh(), R = fresh(), v = rid(32), rblob = rid(60);
+  const base = { team, ticket, nameHash: o.nameHash ?? (await s.teams.nameHash(team, name)), add: addOf(R, d.pub, s.clock.t), v, rblob };
+  const body = o.kind === "google" ? { ...base, kind: "google", token: token({ nonce: sha(`lbt1|claim|${ticket}|${d.pub}`), sub: o.sub ?? "sub-1" }) } : { ...base, kind: "password", kauth: rid(32) };
+  const r = await s.call(d, "team/claim", body);
+  return { d, R, ticket, r, v };
+}
+
+test("teams.nameHash is the hash the devices make (the vectors' names), and a name that does not normalise is name_invalid", async () => {
+  const V = JSON.parse(readFileSync(new URL("../../../vectors/team/cases.json", import.meta.url), "utf8"));
+  const s = setup();
+  for (const n of V.names) {
+    if (n.nameHash === null) await assert.rejects(s.teams.nameHash(V.team, n.input), (e: any) => e.code === "name_invalid", JSON.stringify(n.input));
+    else assert.equal(await s.teams.nameHash(V.team, n.input), n.nameHash, JSON.stringify(n.input));
+  }
+});
+
+test("migrate: the team and its unclaimed members in one write, one representative, the migration date; bad inputs are refused", async () => {
+  const s = setup();
+  const { team, ids } = await migrated(s);
+  assert.equal(s.events.at(-1)?.type, "team-created");
+  const rep = s.store.record("member:" + ids.get("alice")) as any;
+  assert.equal(rep.claimed, false); assert.equal(rep.role, "representative"); assert.equal(rep.secret, undefined);
+  assert.deepEqual((s.store.record("team:" + team) as any).until, { until: s.clock.t + 30 * DAYS, source: "migration" });
+  assert.equal(s.store.keys(ids.get("alice")!).length, 0, "no keys");
+  const nh = async (n: string) => s.teams.nameHash(team, n);
+  const bad = async (o: any) => (await s.teams.migrate(o).then(() => "ok", (e: any) => e.code));
+  const until = s.clock.t + 30 * DAYS;
+  assert.equal(await bad({ members: [{ nameHash: await nh("a"), role: "member" }], writableUntil: until }), "bad_request", "no representative");
+  assert.equal(await bad({ members: [{ nameHash: await nh("a"), role: "representative" }, { nameHash: await nh("b"), role: "representative" }], writableUntil: until }), "bad_request", "two");
+  assert.equal(await bad({ members: [{ nameHash: await nh("a"), role: "representative" }, { nameHash: await nh("a"), role: "member" }], writableUntil: until }), "bad_request", "one name twice");
+  assert.equal(await bad({ members: [{ nameHash: "x", role: "representative" }], writableUntil: until }), "bad_request");
+  assert.equal(await bad({ members: [{ nameHash: await nh("a"), role: "representative" }], writableUntil: s.clock.t - 1 }), "until_invalid");
+  assert.equal(await bad({ team, members: [{ nameHash: await nh("a"), role: "representative" }], writableUntil: until }), "bad_request", "the team exists");
+  assert.equal(await bad({ team: rid(), members: [{ nameHash: await nh("a"), role: "representative" }], writableUntil: until }), "ok");
+});
+
+test("unclaimed members count for names, answer like unknown names at recovery, appear in team/me for administrators, are removable and have no data key", async () => {
+  const s = setup();
+  const { team, ids } = await migrated(s);
+  // a name taken by an unclaimed member cannot be joined with
+  const rep = await claimAs(s, team, "alice");
+  assert.equal(rep.r.status, 200, JSON.stringify(rep.r.body));
+  await s.call(rep.d, "team/until", untilStatement(rep.d, team, s.clock.t + 40 * DAYS, s.clock.t));
+  const inv = (await s.call(rep.d, "team/invite", {})).body as any;
+  const q = (await s.unsigned("team/qr", { team, invite: inv.secret })).body.q;
+  const join = await s.call(fresh(), "team/join", { team, q, add: addOf(fresh(), "x", s.clock.t), nameHash: await s.teams.nameHash(team, "bob"), ...secretFields() });
+  assert.equal(join.body.error, "name_taken");
+  // recovery: bob is unclaimed: begin answers like an unknown name, recover fails
+  const q2 = (await s.unsigned("team/qr", { team, invite: inv.secret })).body.q, dd = fresh();
+  const nhBob = await s.teams.nameHash(team, "bob");
+  assert.equal((await s.call(dd, "team/recover/begin", { team, q: q2, nameHash: nhBob })).body.kind, "password");
+  assert.equal((await s.call(dd, "team/recover", { team, q: q2, nameHash: nhBob, kauth: rid(32) })).body.error, "recover_failed");
+  // team/me for the representative lists the members with claimed and role, no keys
+  const me = (await s.call(rep.d, "team/me")).body;
+  assert.deepEqual(me.members.map((m: any) => [m.member === ids.get("bob") ? "bob" : m.member === ids.get("alice") ? "alice" : "carol", m.role, m.claimed]).sort(), [["alice", "representative", true], ["bob", "member", false], ["carol", "administrator", false]]);
+  // the role of representative cannot go to an unclaimed member
+  assert.equal((await s.call(rep.d, "team/role", { member: ids.get("carol"), role: "representative" })).body.error, "not_allowed");
+  // an administrator removes an unclaimed member like any member: the representative here
+  assert.equal((await s.call(rep.d, "team/remove", { member: ids.get("bob") })).status, 200);
+  assert.equal(s.store.record("member:" + ids.get("bob")), undefined);
+  assert.equal(s.store.record(`name:${team}:${nhBob}`), undefined);
+  assert.equal((await s.teams.claimTicket(team, nhBob).catch((e: any) => e.code)), "not_member");
+});
+
+test("claim: by password and by provider token: the pre-registered member gets its entry (the migration member id), keys, a wrapped secret; member-claimed; the ticket is spent", async () => {
+  const s = setup();
+  const { team, ids } = await migrated(s);
+  const a = await claimAs(s, team, "alice");
+  assert.equal(a.r.status, 200, JSON.stringify(a.r.body));
+  assert.deepEqual(a.r.body, { team, entry: ids.get("alice"), role: "representative" });
+  assert.deepEqual(await s.store.keyhole(a.R.pub), { entry: ids.get("alice"), role: "parent" });
+  assert.deepEqual(await s.store.keyhole(a.d.pub), { entry: ids.get("alice"), role: "child" });
+  assert.equal(s.events.at(-1)?.type, "member-claimed");
+  assert.equal(s.store.records("ticket:").length, 0, "the ticket record is gone");
+  const dump = JSON.stringify([...s.store.records("")]);
+  assert.ok(!dump.includes("alice") && !dump.includes("sub-1"), "no name and no subject kept");
+  assert.equal((await s.call(a.d, "team/me")).body.role, "representative");
+  // the same ticket again is refused; the claimed member gets no new ticket
+  assert.equal((await claimAs(s, team, "alice", { ticket: a.ticket })).r.body.error, "ticket_invalid");
+  await assert.rejects(s.teams.claimTicket(team, await s.teams.nameHash(team, "alice")), (e: any) => e.code === "already_claimed");
+  // a provider claim: the nonce is bound to the ticket and the new key
+  const g = await claimAs(s, team, "bob", { kind: "google", sub: "sub-bob" });
+  assert.equal(g.r.status, 200, JSON.stringify(g.r.body));
+  const bad = await claimAs(s, team, "carol", { kind: "google" });
+  assert.equal(bad.r.status, 200);
+});
+
+test("claim refusals: an expired ticket, another member's ticket, an unknown or other team's ticket, a bad add, a bad proof, a key already in an entry, and the ticket attempts are counted", async () => {
+  const s = setup();
+  const { team } = await migrated(s);
+  const nhA = await s.teams.nameHash(team, "alice"), nhB = await s.teams.nameHash(team, "bob");
+  // another member's ticket: bob's ticket with alice's name hash
+  const tb = await s.teams.claimTicket(team, nhB);
+  assert.equal((await claimAs(s, team, "alice", { ticket: tb })).r.body.error, "ticket_invalid");
+  // expired
+  const te = await s.teams.claimTicket(team, nhA);
+  s.clock.t += 600_001;
+  assert.equal((await claimAs(s, team, "alice", { ticket: te })).r.body.error, "ticket_invalid");
+  // unknown ticket, unknown team
+  assert.equal((await claimAs(s, team, "alice", { ticket: rid() })).r.body.error, "ticket_invalid");
+  assert.equal((await claimAs(s, rid(), "alice", { ticket: rid() })).r.body.error, "ticket_invalid");
+  // a bad add, a bad proof: the ticket stays usable (nothing was claimed)
+  const t1 = await s.teams.claimTicket(team, nhA);
+  const d = fresh();
+  assert.equal((await s.call(d, "team/claim", { team, ticket: t1, nameHash: nhA, add: addOf(fresh(), fresh().pub, s.clock.t), ...secretFields() })).body.error, "add_not_yours");
+  assert.equal((await s.call(d, "team/claim", { team, ticket: t1, nameHash: nhA, add: addOf(fresh(), d.pub, s.clock.t), kind: "google", v: rid(32), rblob: rid(60), token: token({ nonce: "wrong" }) })).body.error, "token_invalid");
+  assert.equal((await claimAs(s, team, "alice", { ticket: t1 })).r.status, 200, "the same ticket still works after refusals that claimed nothing");
+  // a key already in an entry cannot claim a second member
+  const first = await claimAs(s, team, "carol");
+  assert.equal(first.r.status, 200);
+  const t2 = await s.teams.claimTicket(team, nhB);
+  assert.equal((await s.call(first.d, "team/claim", { team, ticket: t2, nameHash: nhB, add: addOf(fresh(), first.d.pub, s.clock.t), ...secretFields() })).body.error, "already_in_entry");
+  // 30 attempts per ticket
+  const t3 = await s.teams.claimTicket(team, nhB);
+  let last = "";
+  for (let i = 0; i < 31; i++) last = (await s.call(fresh(), "team/claim", { team, ticket: t3, nameHash: nhB, add: addOf(fresh(), "x", s.clock.t), ...secretFields() })).body.error;
+  assert.equal(last, "too_many_attempts");
+});
+
+test("the migration date: verify answers it, a later store date written by the claimed representative replaces it, and after it passes the team is read-only", async () => {
+  const s = setup();
+  const { team } = await migrated(s, [["alice", "representative"], ["bob", "member"]], 30);
+  const a = await claimAs(s, team, "alice");
+  const mig = s.clock.t + 30 * DAYS;
+  const v = await s.teams.verify(signedReq(a.d, "/p/own", {}, s.clock.t));
+  assert.equal(v.writableUntil, mig); assert.equal(v.writable, true);
+  const me = (await s.call(a.d, "team/me")).body;
+  assert.deepEqual(me.until, { until: mig, source: "migration" });
+  // a lower store date does not replace it; a later one does
+  assert.equal((await s.call(a.d, "team/until", untilStatement(a.d, team, mig - DAYS, s.clock.t))).body.until, mig);
+  const later = mig + 20 * DAYS;
+  assert.equal((await s.call(a.d, "team/until", untilStatement(a.d, team, later, s.clock.t))).body.until, later);
+  assert.equal((await s.call(a.d, "team/me")).body.until.signer, a.d.pub, "now a signed statement");
+  // without any store date the migration date is the only one, and after it passes the team is read-only
+  const s2 = setup();
+  const m2 = await migrated(s2, [["alice", "representative"]], 30);
+  const a2 = await claimAs(s2, m2.team, "alice");
+  s2.clock.t += 31 * DAYS;
+  assert.equal((await s2.call(a2.d, "team/me")).body.writable, false);
+});
+
+test("a ticket used by two claims at once is spent once", async () => {
+  const s = setup();
+  const { team } = await migrated(s, [["alice", "representative"], ["bob", "member"]]);
+  const ticket = await s.teams.claimTicket(team, await s.teams.nameHash(team, "bob"));
+  const [x, y] = await Promise.all([claimAs(s, team, "bob", { ticket }), claimAs(s, team, "bob", { ticket })]);
+  assert.deepEqual([x.r.status, y.r.status].sort(), [200, 403].sort(), JSON.stringify([x.r.body, y.r.body]));
 });
