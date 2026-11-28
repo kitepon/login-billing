@@ -211,6 +211,32 @@ struct TeamServerE2ETests {
         #expect(s3 == 200); #expect(again["team"] as? String == team)
     }
 
+    @Test func aMigratedMemberClaimsItsPlaceByPasswordAndByProviderTokenAndTheMigrationDateCounts() async throws {
+        let w = try World(); defer { w.stop() }
+        let team = Binding.b64u(Data(repeating: 0x42, count: 16))
+        let (ms, mb) = try await w.post("/test/migrate", ["team": team, "days": 30, "names": [["Alice", "representative"], ["Bob", "member"], ["Carol", "member"]]])
+        #expect(ms == 200)
+        let ids = Dictionary(uniqueKeysWithValues: (mb["members"] as! [[String: Any]]).map { ($0["name"] as! String, $0["member"] as! String) })
+        func ticket(_ name: String) async throws -> String { try await w.post("/test/ticket", ["team": team, "name": name]).1["ticket"] as! String }
+        let alice = try w.device()
+        let a = try await alice.client.claim(team, ticket: try await ticket("Alice"), name: "Alice", proof: .password(E2E.pw))
+        #expect(a.entry == ids["Alice"]); #expect(a.role == .representative)
+        let me = try await alice.client.me(team)
+        #expect(me.until?.source == "migration"); #expect(me.writable)
+        #expect(alice.client.verifyUntil(me), "the migration date is the operator's statement")
+        #expect(me.members?.count == 3); #expect(me.members?.filter { $0.role != .representative }.allSatisfy { !$0.claimed } == true)
+        let bob = try w.device()
+        #expect(try await bob.client.claim(team, ticket: try await ticket("Bob"), name: "Bob", proof: w.google("sub-bob")).entry == ids["Bob"])
+        let spent = try await ticket("Carol")
+        _ = try await w.device().client.claim(team, ticket: spent, name: "Carol", proof: .password("a third long password"))
+        #expect(await errorCode { _ = try await w.device().client.claim(team, ticket: spent, name: "Carol", proof: .password("a third long password")) } == "ticket_invalid")
+        #expect(await errorCode { _ = try await w.device().client.claim(team, ticket: Binding.b64u(Data(repeating: 0x07, count: 16)), name: "Alice", proof: .password(E2E.pw)) } == "ticket_invalid")
+        // the claimed member recovers by its password like any member
+        let inv = try await alice.client.invite(team)
+        #expect(try await alice.client.writeUntilIfDue(team, storeUntil: Date(timeIntervalSince1970: Double(w.clock.now() + 60 * 86_400_000) / 1000)))
+        #expect(try await w.device().client.recover(try await w.link(team, inv), name: "Alice", proof: .password(E2E.pw)).team == team)
+    }
+
     @Test func untilIsWrittenByTheRepresentativeAndRefusedFromAMember() async throws {
         let w = try World(); defer { w.stop() }
         let (alice, team, inv) = try await w.paidTeam()

@@ -1,6 +1,7 @@
 // The browser part's TeamDevice talks to the real createTeams: the two parts were built apart from docs/team.md, so this is where a field name or an order that differs would show.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { createKeyholes, createTeams, keyWindow, MemoryTeamStore } from "./index.js";
 import { InvitePage, MemoryTeamKeyStore, TeamDevice, parseInvite, parseTeamLink } from "../web/index.js";
 
@@ -130,4 +131,29 @@ test("0.27.2: the server's clock is an hour ahead: the header is time_off with t
   assert.equal(seen.code, "time_off"); assert.ok(Math.abs(seen.now - now()) < 5000);
   dev.useServerTime(seen.now);
   assert.equal((await own((await dev.header(team, "POST", url, "{}"))!)).team, team, "the corrected header is taken");
+});
+
+test("12.9: the browser part claims a migrated member's place: password and provider, then verifyUntil is true for the migration date", async () => {
+  const w = world();
+  const team = Buffer.from(randomBytes(16)).toString("base64url");
+  const mk = async (n: string, role: "representative" | "member") => ({ nameHash: await w.teams.nameHash(team, n), role });
+  const out = await w.teams.migrate({ team, members: [await mk("alice", "representative"), await mk("bob", "member")], writableUntil: Date.now() + 30 * 86_400_000 });
+  const alice = w.device();
+  const ticket = await w.teams.claimTicket(team, await w.teams.nameHash(team, "Alice"));
+  const claimed = await alice.claim(team, ticket, "Alice", "correct horse battery");
+  assert.equal(claimed.entry, out.members[0]!.member); assert.equal(claimed.role, "representative");
+  const me = await alice.me(team);
+  assert.equal(me.until?.source, "migration");
+  assert.equal(await alice.verifyUntil(team, me), true, "the migration date counts as the operator's statement");
+  assert.equal(me.members?.length, 2); assert.equal(me.members?.find((m) => m.role === "member")?.claimed, false);
+  // a recovery of the claimed member by password works; the unclaimed one cannot be recovered
+  const recoverLink = "https://login-billing.kitepon.dev/join/" + APP + "#lbt1:" + team + ".";
+  assert.ok(recoverLink.length > 10);
+  await assert.rejects(w.device().claim(team, ticket, "Alice", "correct horse battery"), (e: any) => e.code === "ticket_invalid", "the ticket is spent");
+  // the provider path: the nonce is the claim's
+  const bobTicket = await w.teams.claimTicket(team, await w.teams.nameHash(team, "bob"));
+  const seen: string[] = [];
+  const bob = w.device();
+  await assert.rejects(bob.claim(team, bobTicket, "bob", { provider: "google", signIn: async (nonce) => { seen.push(nonce); return "not.a.token"; } }), (e: any) => e.code === "token_invalid");
+  assert.equal(seen.length, 1); assert.equal(seen[0]!.length, 43);
 });

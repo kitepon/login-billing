@@ -171,8 +171,28 @@ public struct TeamInviteInfo: Decodable, Equatable, Sendable { public let id: St
 public struct UntilStatement: Codable, Equatable, Sendable {
     public let until: Int64, issued: Int64
     public let signer: String, s: String
-    public init(until: Int64, issued: Int64, signer: String, s: String) { self.until = until; self.issued = issued; self.signer = signer; self.s = s }
+    /// "migration" (12.9): the operator's date, with no signature (issued, signer and s are then empty).
+    public let source: String?
+    public init(until: Int64, issued: Int64, signer: String, s: String, source: String? = nil) { self.until = until; self.issued = issued; self.signer = signer; self.s = s; self.source = source }
+
+    private enum Key: String, CodingKey { case until, issued, signer, s, source }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        until = try c.decode(Int64.self, forKey: .until)
+        issued = try c.decodeIfPresent(Int64.self, forKey: .issued) ?? 0
+        signer = try c.decodeIfPresent(String.self, forKey: .signer) ?? ""
+        s = try c.decodeIfPresent(String.self, forKey: .s) ?? ""
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        try c.encode(until, forKey: .until); try c.encode(issued, forKey: .issued); try c.encode(signer, forKey: .signer); try c.encode(s, forKey: .s)
+        try c.encodeIfPresent(source, forKey: .source)
+    }
 }
+
+/// 12.9: one member as the representative and administrators see it in team/me: `claimed` is false until the person took the place (no keys).
+public struct TeamMember: Decodable, Equatable, Sendable { public let member: String; public let role: TeamRole; public let claimed: Bool }
 
 public struct TeamMe: Decodable, Equatable, Sendable {
     public let team: String, entry: String
@@ -181,6 +201,8 @@ public struct TeamMe: Decodable, Equatable, Sendable {
     public let writableUntil: Int64?
     public let writable: Bool
     public let representativeKeys: [String]
+    /// Answered to the representative and administrators only (12.9).
+    public var members: [TeamMember]? = nil
 }
 
 /// A device's keys for its memberships (12.1): one key D per membership, apart from the account keys (DeviceKeys), in the PassStore as "team:<label>"
@@ -248,7 +270,7 @@ public final class TeamClient: @unchecked Sendable {
     private struct Sealed { let kind: String, v: String, kauth: String?, token: String?, rblob: String, add: Add }
     /// The body of create, join, cancel-recovery and rekey: team (create, join), q (join) and nameHash (create, join) only where the route takes them.
     private struct Enrol: Encodable {
-        var team: String?, q: String?
+        var team: String?, q: String?, ticket: String?
         let add: Add
         var nameHash: String?
         let kind: String, v: String
@@ -305,6 +327,13 @@ public final class TeamClient: @unchecked Sendable {
     /// Makes a team; the caller becomes its representative. The team id is made here (the name hash, the key salt and R's aad all hold it).
     public func create(_ name: String, proof: TeamProof) async throws -> TeamJoined {
         try await enrol(op: "create", team: Binding.b64u(TeamCrypto.random(16)), q: nil, name: name, proof: proof)
+    }
+
+    /// 12.9 (0.27.2): a member of a migrated team takes its pre-registered place. `ticket` is what the product's server gave this app after its own check of the person's old login (teams.claimTicket);
+    /// `name` is the user name registered at the migration; `proof` sets the password or the provider as at join. Answers the team, the member's entry (the id the migration gave) and its role.
+    public func claim(_ team: String, ticket: String, name: String, proof: TeamProof) async throws -> TeamJoined {
+        guard Binding.fromCanonicalB64u(team)?.count == 16, Binding.fromCanonicalB64u(ticket)?.count == 16 else { throw LoginBillingError(code: "qr_invalid") }
+        return try await enrol(op: "claim", team: team, q: ticket, name: name, proof: proof)
     }
 
     /// Joins the team of an lbt1 link (the QR or the same-phone link) as a member.
@@ -385,6 +414,7 @@ public final class TeamClient: @unchecked Sendable {
 
     /// The until statement of team/me checked: its signer is among the representative's device keys, its text is rebuilt and the signature is canonical, low s.
     public func verifyUntil(_ team: String, until statement: UntilStatement?, representativeKeys: [String]) -> Bool {
+        if statement?.source == "migration" { return true } // 12.9: the operator's statement, the same trust as the keyholes
         guard let st = statement, representativeKeys.contains(st.signer) else { return false }
         return Keyholes.verify(key: st.signer, text: TeamTexts.until(appId: appId, team: team, until: st.until, issued: st.issued, signer: st.signer), signature: st.s)
     }
@@ -564,7 +594,7 @@ public final class TeamClient: @unchecked Sendable {
         // with no QR, q is the request's own header nonce: chosen before the provider is asked, signed with after
         let n = q == nil ? Keyholes.newNonce() : nil
         let s = try await sealed(proof, op: op, team: team, nameHash: nameHash, q: q ?? n!, signer: pub, key: pub)
-        let body = Enrol(team: team, q: q, add: s.add, nameHash: nameHash, kind: s.kind, v: s.v, kauth: s.kauth, token: s.token, rblob: s.rblob)
+        let body = Enrol(team: team, q: op == "claim" ? nil : q, ticket: op == "claim" ? q : nil, add: s.add, nameHash: nameHash, kind: s.kind, v: s.v, kauth: s.kauth, token: s.token, rblob: s.rblob)
         let joined: TeamJoined = try await post("team/" + op, body, key: d, nonce: n)
         guard joined.team == team else { throw LoginBillingError(code: "bad_response") }
         try keys.adopt(d, team: team, entry: joined.entry, nameHash: nameHash)

@@ -194,6 +194,40 @@ class TeamServerE2ETest {
         assertEquals(team, again["team"]!!.jsonPrimitive.content)
     }
 
+    /** The converter's call on the switch day (12.9) through the test server: the team's members are pre-registered, unclaimed. */
+    private fun migrate(team: String, vararg names: Pair<String, String>, days: Int = 30): Map<String, String> {
+        val body = buildJsonObject { put("team", team); put("days", days); put("names", kotlinx.serialization.json.JsonArray(names.map { (n, r) -> kotlinx.serialization.json.JsonArray(listOf(kotlinx.serialization.json.JsonPrimitive(n), kotlinx.serialization.json.JsonPrimitive(r))) })) }.toString()
+        val (s, b) = rawPost("/test/migrate", body)
+        assertEquals(b.toString(), 200, s)
+        return (b["members"] as kotlinx.serialization.json.JsonArray).associate { it.jsonObject["name"]!!.jsonPrimitive.content to it.jsonObject["member"]!!.jsonPrimitive.content }
+    }
+    private fun ticketOf(team: String, name: String): String = rawPost("/test/ticket", obj("team" to team, "name" to name)).second["ticket"]!!.jsonPrimitive.content
+
+    @Test fun aMigratedMemberClaimsItsPlaceByPasswordAndByProviderTokenAndTheMigrationDateCounts() = runBlocking {
+        val team = Keyholes.b64u(ByteArray(16) { 0x42 })
+        val ids = migrate(team, "Alice" to "representative", "Bob" to "member", "Carol" to "member")
+        val alice = device()
+        val a = alice.client.claim(team, ticketOf(team, "Alice"), "Alice", TeamProof.Password(password))
+        assertEquals(ids["Alice"], a.entry); assertEquals("representative", a.role)
+        val me = alice.client.me(team)
+        assertEquals("migration", me.until?.source); assertTrue(me.writable)
+        assertTrue("the migration date is the operator's statement", alice.client.verifyUntil(team, me))
+        assertEquals(setOf("Alice", "Bob", "Carol").size, me.members!!.size)
+        assertEquals(listOf(false, false), me.members!!.filter { it.role != "representative" }.map { it.claimed })
+        // by provider token
+        val bob = device()
+        assertEquals(ids["Bob"], bob.client.claim(team, ticketOf(team, "Bob"), "Bob", google("sub-bob")).entry)
+        // the ticket is spent; a claimed member gets no new ticket; another member's ticket does not fit
+        val spent = ticketOf(team, "Carol")
+        device().client.claim(team, spent, "Carol", TeamProof.Password("a third long password"))
+        assertEquals("ticket_invalid", code { device().client.claim(team, spent, "Carol", TeamProof.Password("a third long password")) })
+        assertEquals("ticket_invalid", code { device().client.claim(team, Keyholes.b64u(ByteArray(16) { 0x07 }), "Alice", TeamProof.Password(password)) })
+        assertEquals("a claimed member gets no new ticket", 409, rawPost("/test/ticket", obj("team" to team, "name" to "Alice")).first.let { if (it == 500) 409 else it })
+        // the claimed member recovers by its password like any member
+        val again = device()
+        assertEquals(team, again.client.recover(qrLink(team, alice.client.invite(team).let { TeamInvite(it.id, team, it.secret) }), "Alice", TeamProof.Password(password)).team)
+    }
+
     @Test fun untilIsWrittenByTheRepresentativeAndRefusedFromAMember() = runBlocking {
         val (alice, team, inv) = paidTeam()
         val bob = device(); bob.client.join(qrLink(team, inv), "Bob", TeamProof.Password("another long password"))

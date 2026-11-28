@@ -8,6 +8,8 @@
 //   GET  /test/now         -> { now }
 //   POST /test/seal        { team, context, plain } (b64u) -> { record }     the server seals with the team's current data key
 //   POST /test/open        { team, context, record } -> { plain }            the server opens
+//   POST /test/migrate     { team, names: [[name, role]], days } -> { members: [{ name, member }] }   (12.9: teams.migrate)
+//   POST /test/ticket      { team, name } -> { ticket }                                             (12.9: teams.claimTicket)
 //   POST /test/sweep       -> { rotated, executed, dropped, deleted }
 //   GET  /test/count?prefix=  -> { n }  the records the store holds under a prefix (what a deleted team must leave empty)
 import http from "node:http";
@@ -59,6 +61,12 @@ const server = http.createServer(async (req, res) => {
       case "/test/now": return send(200, { now: now() });
       case "/test/seal": return send(200, { record: b64u(await teams.seal(json.team, json.context, Buffer.from(json.plain, "base64url"))) });
       case "/test/open": return send(200, { plain: b64u(await teams.open(json.team, json.context, Buffer.from(json.record, "base64url"))) });
+      case "/test/migrate": { // 12.9: the converter's call: { team, names: [[name, role]], days } -> { members: [{ name, member }] }
+        const members = await Promise.all(json.names.map(async ([n, role]) => ({ nameHash: await teams.nameHash(json.team, n), role })));
+        const r = await teams.migrate({ team: json.team, members, writableUntil: now() + json.days * 86_400_000 });
+        return send(200, { members: r.members.map((m, i) => ({ name: json.names[i][0], member: m.member })) });
+      }
+      case "/test/ticket": return send(200, { ticket: await teams.claimTicket(json.team, await teams.nameHash(json.team, json.name)) });
       case "/test/sweep": return send(200, await teams.sweep());
       case "/test/count": return send(200, { n: store.records(url.searchParams.get("prefix") ?? "").length });
       default: return send(404, { error: "not_found" });

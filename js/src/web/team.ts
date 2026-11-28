@@ -8,8 +8,10 @@ import { qrSvg } from "./qr.js";
 export type TeamRole = "representative" | "administrator" | "member";
 /** A password, or a provider with the callback that signs in asking for the nonce and returns the identity token. */
 export type TeamProof = string | { provider: Provider; signIn: (nonce: string) => Promise<string> };
-export interface UntilStatement { until: number; issued: number; signer: string; s: string }
-export interface TeamMe { team: string; entry: string; role: TeamRole; until: UntilStatement | null; writableUntil: number | null; writable: boolean; representativeKeys: string[] }
+/** A signed until statement (12.5), or the migration's date (12.9: the operator's statement, `source: "migration"`, no signature). */
+export interface UntilStatement { until: number; issued: number; signer: string; s: string; source?: "migration" }
+/** `members` (12.9) is answered to the representative and administrators only: each member's id, role and whether it has claimed its place. */
+export interface TeamMe { team: string; entry: string; role: TeamRole; until: UntilStatement | null; writableUntil: number | null; writable: boolean; representativeKeys: string[]; members?: { member: string; role: TeamRole; claimed: boolean }[] }
 
 const ITERATIONS = 600000;
 const PENDING = "pending";
@@ -125,6 +127,7 @@ export async function openRecord(appId: string, team: string, dk: Uint8Array, co
 
 /** The until statement of team/me: the signer is one of the representative's keys, the text is rebuilt, the signature is canonical with a low s and verifies under the signer. */
 export async function verifyUntilStatement(appId: string, team: string, st: UntilStatement | null | undefined, representativeKeys: readonly string[]): Promise<boolean> {
+  if (st?.source === "migration") return Number.isSafeInteger(st.until); // 12.9: the operator's statement, the same trust as the keyholes
   if (!st || !Number.isSafeInteger(st.until) || !Number.isSafeInteger(st.issued) || !representativeKeys.includes(st.signer)) return false;
   const signer = canon(st.signer, 65), sig = canon(st.s, 64);
   if (!signer || !sig || !isLowS(sig)) return false;
@@ -281,14 +284,14 @@ export class TeamDevice {
   }
 
   /** create (q undefined) and join: the team id is chosen here for a create, the server's `team` answer must be the same. */
-  private async enter(op: "create" | "join", team: string, q: string | undefined, name: string, proof: TeamProof): Promise<{ team: string; entry: string; role: TeamRole }> {
+  private async enter(op: "create" | "join" | "claim", team: string, q: string | undefined, name: string, proof: TeamProof): Promise<{ team: string; entry: string; role: TeamRole }> {
     const nameHash = await nameHashOf(this.appId, team, await this.checked(name, proof));
     return this.withPending(team, nameHash, async (pair, key, adopt) => {
       const n = b64u(randomBytes(16)), v = b64u(randomBytes(32));
       const p = await prove(proof, this.appId, team, nameHash, v, await tokenNonce(op, q ?? n, key));
       try {
         const { add, rblob } = await newSecret(this.appId, team, p.kenc, key, Date.now() + this.offsetMs);
-        const a = await this.post(this.options.teamUrl + op, pair, { team, ...(q ? { q } : {}), add, nameHash, kind: p.kind, v, ...p.secret, rblob }, n);
+        const a = await this.post(this.options.teamUrl + op, pair, { team, ...(q ? (op === "claim" ? { ticket: q } : { q }) : {}), add, nameHash, kind: p.kind, v, ...p.secret, rblob }, n);
         if (a.team !== team || typeof a.entry !== "string" || typeof a.role !== "string") throw new BrowserError("request_failed");
         await adopt(a.entry);
         return { team, entry: a.entry, role: a.role as TeamRole };
@@ -298,6 +301,15 @@ export class TeamDevice {
 
   /** A new team; the creator is its representative. */
   create(name: string, proof: TeamProof) { return this.enter("create", b64u(randomBytes(16)), undefined, name, proof); }
+
+  /**
+   * 12.9 (0.27.2): a member of a migrated team takes its pre-registered place. `ticket` is what the product's server gave this app after its own check of the person's old login (teams.claimTicket);
+   * `name` is the user name registered at the migration; `proof` sets the password or the provider as at join. Answers the team, the member's entry (the id the migration gave) and its role.
+   */
+  claim(team: string, ticket: string, name: string, proof: TeamProof) {
+    if (!canon(team, 16) || !canon(ticket, 16)) throw new BrowserError("link_invalid");
+    return this.enter("claim", team, ticket, name, proof);
+  }
 
   /** Joins by the lbt1 link (the invite page's QR). */
   async join(link: string, name: string, proof: TeamProof) {

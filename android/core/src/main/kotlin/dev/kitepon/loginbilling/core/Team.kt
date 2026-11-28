@@ -95,9 +95,13 @@ data class InviteInfo(val id: String, val member: String, val created: Long)
 
 /** The representative's signed writable-until (docs/team.md 12.5); [s] is a signature and is never printed. */
 @Serializable
-data class UntilStatement(val until: Long, val issued: Long, val signer: String, val s: String) {
+data class UntilStatement(val until: Long, val issued: Long = 0, val signer: String = "", val s: String = "", val source: String? = null) {
     override fun toString() = "UntilStatement"
 }
+
+/** 12.9: one member as the representative and administrators see it in team/me: [claimed] is false until the person took the place (no keys). */
+@Serializable
+data class TeamMember(val member: String, val role: String, val claimed: Boolean)
 
 @Serializable
 data class TeamMe(
@@ -108,6 +112,8 @@ data class TeamMe(
     val writableUntil: Long? = null,
     val writable: Boolean = false,
     val representativeKeys: List<String> = emptyList(),
+    /** Answered to the representative and administrators only (12.9). */
+    val members: List<TeamMember>? = null,
 )
 
 /** The parsed lbt1 join link: the team and the QR's q (kept 10 minutes by the server). */
@@ -225,7 +231,8 @@ internal object TeamCodec {
 
     /** True when [statement] is signed by one of [representativeKeys] over the until text rebuilt for [team] (canonical, low s). */
     fun verifyUntil(appId: String, team: String, statement: UntilStatement, representativeKeys: List<String>): Boolean =
-        statement.signer in representativeKeys && Keyholes.verify(statement.signer, untilText(appId, team, statement.until, statement.issued, statement.signer), statement.s)
+        if (statement.source == "migration") statement.until > 0 // 12.9: the operator's statement, the same trust as the keyholes
+        else statement.signer in representativeKeys && Keyholes.verify(statement.signer, untilText(appId, team, statement.until, statement.issued, statement.signer), statement.s)
 
     private fun dataAad(appId: String, team: String, n: Int, context: String) = "lbt1/data|$appId|$team|$n|$context"
     private fun u32(n: Int) = byteArrayOf((n ushr 24).toByte(), (n ushr 16).toByte(), (n ushr 8).toByte(), n.toByte())
@@ -342,7 +349,7 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
                     caller.post("team/$op", {
                         buildJsonObject {
                             put("team", team)
-                            if (q != null) put("q", q)
+                            if (q != null) put(if (op == "claim") "ticket" else "q", q)
                             put("add", addJson(add()))
                             put("nameHash", hash); put("kind", proved.kind); put("v", v); put(proved.field, proved.value); put("rblob", rblob)
                         }
@@ -354,6 +361,15 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
                 TeamMembership(team, entry, answer.str("role"))
             } finally { proved.kenc.fill(0) }
         }
+    }
+
+    /**
+     * 12.9 (0.27.2): a member of a migrated team takes its pre-registered place. [ticket] is what the product's server gave this app after its own check of the person's old login (teams.claimTicket);
+     * [name] is the user name registered at the migration; [proof] sets the password or the provider as at join. Answers the team, the member's entry (the id the migration gave) and its role.
+     */
+    suspend fun claim(team: String, ticket: String, name: String, proof: TeamProof): TeamMembership {
+        if (Keyholes.unb64u(team)?.size != 16 || Keyholes.unb64u(ticket)?.size != 16) throw LoginBillingException("qr_invalid")
+        return enter("claim", team, ticket, name, proof)
     }
 
     /**
