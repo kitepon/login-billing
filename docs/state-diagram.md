@@ -1,4 +1,4 @@
-# State diagram (library 0.28.0, contract 1.64)
+# State diagram (library 0.28.1, contract 1.64)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -155,7 +155,7 @@ States of one member entry: NONE (no entry), MEMBER (R parent, devices children)
 | RECOVERING | `keys/others` by R (0.27.1: the recovering device asks for it in `recover(..., removeOthers)` before R is wiped) | `pendingOthers` recorded; executes after `recoveryHoldHours` at the next team call or `sweep()`, removing every key but R's and the recovered device's; a device removed gets `not_signed_in` at once | RECOVERING, then MEMBER |
 | MEMBER | `team/rekey` by a device key that is no note's newKey | the parent and the secret replaced | MEMBER |
 | MEMBER | `team/remove` (representative: anyone but itself; administrator: members) or `team/leave` (not the last representative: `last_representative`, exit: `team/role` hand-over) | member, name, every keyhole of the entry deleted in one write; DK rotated | REMOVED |
-| MEMBER | `team/delete` (representative), the last member's `team/leave`, or `sweep()` past `rules.inactiveDays` | the whole team, its entries, invites, notes, counters and wrapped keys deleted in one write; event `team-deleted` | ENDED (nothing is kept) |
+| MEMBER | `team/delete` (representative), the last member's `team/leave`, or `sweep()` when `rules.inactiveDays` have passed since both the last signed request and the writable-until date (0.28.1) | the whole team, its entries, invites, notes, counters and wrapped keys deleted in one write; event `team-deleted` | ENDED (nothing is kept) |
 | (none) | `teams.migrate` on the switch day | the team and unclaimed members in one write; the migration date | UNCLAIMED (one state per member) |
 | UNCLAIMED | `team/claim` with a live ticket of this member, a valid add and proof (the ticket spent once) | the entry (R parent, D child), the wrapped secret; event `member-claimed` | MEMBER |
 | UNCLAIMED | `team/claim` refused: `ticket_invalid`, `already_claimed`, `add_invalid`, `token_invalid`, `too_many_attempts` | nothing (a ticket stays usable until it is spent or its 10 minutes end) | UNCLAIMED (exit: a new ticket from the product, or `team/remove`) |

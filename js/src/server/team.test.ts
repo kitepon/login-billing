@@ -691,6 +691,57 @@ test("inactiveDays is required; sweep deletes a team with no signed team request
   assert.equal(JSON.stringify(s.store.record("team:" + a.team)), before);
 });
 
+test("sweep keeps a team that is still writable, and deletes it only when the date has been past longer than inactiveDays and nobody has opened it (12.4)", async () => {
+  const D = 86_400_000;
+  // until in the future, nobody opened it for longer than inactiveDays: kept, and its due rotation still runs
+  const a = setup({ inactiveDays: 30 });
+  const ra = await create(a, "alice");
+  await pay(a, ra, 200);
+  a.clock.t += 100 * D;
+  assert.deepEqual(await a.teams.sweep(), { rotated: 1, executed: 0, dropped: 0, deleted: 0 });
+  assert.ok(a.store.record("team:" + ra.team));
+  // until passed by less than inactiveDays: kept; by more, with no later request: deleted
+  const b = setup({ inactiveDays: 30 });
+  const rb = await create(b, "bob");
+  const until = await pay(b, rb, 31);
+  b.clock.t = until + 29 * D;
+  assert.equal((await b.teams.sweep()).deleted, 0, "29 days past the date");
+  b.clock.t = until + 30 * D;
+  assert.equal((await b.teams.sweep()).deleted, 0, "exactly inactiveDays is not more");
+  b.clock.t = until + 31 * D;
+  assert.equal((await b.teams.sweep()).deleted, 1);
+  assert.equal(b.store.record("team:" + rb.team), undefined);
+  assert.equal(b.events.at(-1)?.type, "team-deleted");
+  // a request after the date counts: the lastActive rule keeps it
+  const c = setup({ inactiveDays: 30 });
+  const rc = await create(c, "carol");
+  const uc = await pay(c, rc, 31);
+  c.clock.t = uc + 40 * D;
+  await c.call(rc.d, "team/me"); // lastActive = today
+  c.clock.t += 20 * D;
+  assert.equal((await c.teams.sweep()).deleted, 0);
+  // no until at all: the lastActive rule alone
+  const e = setup({ inactiveDays: 30 });
+  const re = await create(e, "erin");
+  e.clock.t += 31 * D;
+  assert.equal((await e.teams.sweep()).deleted, 1);
+  assert.equal(e.store.record("team:" + re.team), undefined);
+});
+
+test("sweep treats a migration date like a store date", async () => {
+  const D = 86_400_000;
+  const s = setup({ inactiveDays: 30 });
+  const nh = (n: string) => s.teams.nameHash(rid(), n); // any team id gives the same shape; the hash is only a record key here
+  const mk = async (name: string, days: number) => s.teams.migrate({ members: [{ nameHash: await nh(name), role: "representative" }], writableUntil: s.clock.t + days * D });
+  const kept = await mk("kept", 300), gone = await mk("gone", 30);
+  s.clock.t += 60 * D; // gone: date passed 30 days (not more), kept: date still ahead, nobody opened either
+  assert.equal((await s.teams.sweep()).deleted, 0);
+  s.clock.t += 1 * D;
+  assert.equal((await s.teams.sweep()).deleted, 1);
+  assert.ok(s.store.record("team:" + kept.team));
+  assert.equal(s.store.record("team:" + gone.team), undefined);
+});
+
 test("counters live at most 24 hours after the last attempt, and a lock still running keeps its counter", async () => {
   const s = setup();
   const { inv, bob } = await team3(s);
