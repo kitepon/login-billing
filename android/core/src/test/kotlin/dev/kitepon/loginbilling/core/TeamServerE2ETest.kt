@@ -228,6 +228,24 @@ class TeamServerE2ETest {
         assertEquals(team, again.client.recover(qrLink(team, alice.client.invite(team).let { TeamInvite(it.id, team, it.secret) }), "Alice", TeamProof.Password(password)).team)
     }
 
+    @Test fun theFixedInviteUrlJoinsAndRecoversWithoutAQrBecauseTheClientFetchesQ() = runBlocking {
+        val (alice, team, inv) = paidTeam()
+        val url = "https://app.example.com/join#lbi1:$team.${inv.secret}"
+        val bob = device()
+        assertEquals("member", bob.client.join(url, "Bob", TeamProof.Password("another long password")).role)
+        val bob2 = device()
+        assertEquals(team, bob2.client.recover(url, "Bob", TeamProof.Password("another long password")).team)
+        assertEquals("member", bob2.client.me(team).role)
+        assertEquals("an invite that was revoked", "invite_invalid", run {
+            val gone = alice.client.invite(team); alice.client.revokeInvite(team, gone.id)
+            code { device().client.join("https://app.example.com/join#lbi1:$team.${gone.secret}", "Carol", TeamProof.Password("a third long password")) }
+        })
+        assertEquals("a malformed invite", "invite_invalid", code { device().client.join("https://app.example.com/join#lbi1:nonsense", "Dave", TeamProof.Password("another long password")) })
+        // the team's date passes: no QR is shown, so no join
+        advance(40L * 86_400_000)
+        assertEquals("team_not_paid", code { device().client.join(url, "Erin", TeamProof.Password("another long password")) })
+    }
+
     @Test fun untilIsWrittenByTheRepresentativeAndRefusedFromAMember() = runBlocking {
         val (alice, team, inv) = paidTeam()
         val bob = device(); bob.client.join(qrLink(team, inv), "Bob", TeamProof.Password("another long password"))

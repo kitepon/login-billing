@@ -336,16 +336,37 @@ public final class TeamClient: @unchecked Sendable {
         return try await enrol(op: "claim", team: team, q: ticket, name: name, proof: proof)
     }
 
-    /// Joins the team of an lbt1 link (the QR or the same-phone link) as a member.
+    /// The lbt1 link as is, or (0.27.2, 12.2 same-phone path) the fixed lbi1 invite URL: then this asks the server for the current q itself (team/qr, unsigned), as the invite page does.
+    /// The invite's refusals are the server's: invite_invalid, team_not_paid.
+    private func linkOf(_ text: String) async throws -> TeamLink {
+        guard text.contains("#lbi1:") || text.hasPrefix("lbi1:") else { return try TeamLink.parse(text) }
+        let inv = try TeamInviteLink.parse(text)
+        guard let url = URL(string: base.absoluteString.hasSuffix("/") ? base.absoluteString + "team/qr" : base.absoluteString + "/team/qr") else { throw LoginBillingError(code: "bad_request") }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["team": inv.team, "invite": inv.secret])
+        let data: Data, response: URLResponse
+        do { (data, response) = try await session.data(for: request) } catch { throw LoginBillingError(code: "network") }
+        guard let http = response as? HTTPURLResponse else { throw LoginBillingError(code: "bad_response") }
+        guard (200..<300).contains(http.statusCode) else {
+            throw LoginBillingError(code: (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error ?? "internal", status: http.statusCode)
+        }
+        struct Q: Decodable { let q: String }
+        guard let q = (try? JSONDecoder().decode(Q.self, from: data))?.q, Binding.fromCanonicalB64u(q)?.count == 16 else { throw LoginBillingError(code: "bad_response", status: http.statusCode) }
+        return TeamLink(team: inv.team, q: q)
+    }
+
+    /// Joins the team of an lbt1 link (the QR or the same-phone link) as a member, or of the fixed lbi1 invite URL (0.27.2: the current q is fetched from team/qr).
     public func join(_ link: String, name: String, proof: TeamProof) async throws -> TeamJoined {
-        let l = try TeamLink.parse(link)
+        let l = try await linkOf(link)
         return try await enrol(op: "join", team: l.team, q: l.q, name: name, proof: proof)
     }
 
     /// A new device of an existing member: the name and the proof open R, which signs this device's key in. Answers the team and the member's entry.
     /// 12.3 (0.27.1): with `removeOthers` R also signs keys/others before it is wiped (a lost device): the server holds it for recoveryHoldHours after this recovery, an older device can cancel it, and the device recovered here stays.
     public func recover(_ link: String, name: String, proof: TeamProof, removeOthers: Bool = false) async throws -> TeamEntry {
-        let l = try TeamLink.parse(link), nameHash = try TeamCrypto.nameHash(appId: appId, team: l.team, name: name)
+        let l = try await linkOf(link), nameHash = try TeamCrypto.nameHash(appId: appId, team: l.team, name: name)
         try Self.check(proof)
         let d = try keys.makePending(), pub = Keyholes.publicKey(of: d)
         var adopted = false

@@ -237,6 +237,22 @@ struct TeamServerE2ETests {
         #expect(try await w.device().client.recover(try await w.link(team, inv), name: "Alice", proof: .password(E2E.pw)).team == team)
     }
 
+    @Test func theFixedInviteUrlJoinsAndRecoversWithoutAQrBecauseTheClientFetchesQ() async throws {
+        let w = try World(); defer { w.stop() }
+        let (alice, team, inv) = try await w.paidTeam()
+        let url = "https://app.example.com/join#lbi1:\(team).\(inv.secret)"
+        let bob = try w.device()
+        #expect(try await bob.client.join(url, name: "Bob", proof: .password(E2E.pw2)).role == .member)
+        let bob2 = try w.device()
+        #expect(try await bob2.client.recover(url, name: "Bob", proof: .password(E2E.pw2)).team == team)
+        #expect(try await bob2.client.me(team).role == .member)
+        let gone = try await alice.client.invite(team); try await alice.client.revokeInvite(team, id: gone.id)
+        #expect(await errorCode { _ = try await w.device().client.join("https://app.example.com/join#lbi1:\(team).\(gone.secret)", name: "Carol", proof: .password("a third long password")) } == "invite_invalid")
+        #expect(await errorCode { _ = try await w.device().client.join("https://app.example.com/join#lbi1:nonsense", name: "Dave", proof: .password(E2E.pw2)) } == "invite_invalid")
+        try await w.advance(40 * 86_400_000)
+        #expect(await errorCode { _ = try await w.device().client.join(url, name: "Erin", proof: .password(E2E.pw2)) } == "team_not_paid")
+    }
+
     @Test func untilIsWrittenByTheRepresentativeAndRefusedFromAMember() async throws {
         let w = try World(); defer { w.stop() }
         let (alice, team, inv) = try await w.paidTeam()

@@ -254,7 +254,7 @@ internal object TeamCodec {
  * (docs/keyholes.md), and the keys and records it makes on the device. [http] must be the wire of [origin], its base being the product's prefix (the routes `team/...` and `keys/accept` lie under it).
  * R, the key derivations and the data keys are zeroed after use (a String the platform makes, such as a password or a token, cannot be). Errors are codes only.
  */
-class TeamClient(origin: String, private val appId: String, private val keys: TeamKeys, http: WireClient, clock: Clock = Clock.systemUTC()) {
+class TeamClient(origin: String, private val appId: String, private val keys: TeamKeys, private val http: WireClient, clock: Clock = Clock.systemUTC()) {
     private val caller: SignedCaller
     private val ownOrigin: String
     private val random = SecureRandom()
@@ -333,8 +333,22 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
     /** team/create (the creator becomes the representative): [name] is the member's name in the team, [proof] the way back in. */
     suspend fun create(name: String, proof: TeamProof): TeamMembership = enter("create", Keyholes.b64u(bytes(16)), null, name, proof)
 
-    /** team/join with the lbt1 [link] the QR gave. */
-    suspend fun join(link: String, name: String, proof: TeamProof): TeamMembership = parseTeamLink(link).let { enter("join", it.team, it.q, name, proof) }
+    /**
+     * The lbt1 link as is, or (0.27.2, 12.2 same-phone path) the fixed lbi1 invite URL: then this asks the server for the current q itself (team/qr, unsigned), as the invite page does.
+     * The invite's refusals are the server's: invite_invalid, team_not_paid.
+     */
+    private suspend fun linkOf(text: String): TeamLink {
+        if (afterTag(text, "#lbi1:") == null) return parseTeamLink(text)
+        val inv = parseInvite(text)
+        val r = http.request(http.urlOf("team/qr"), "POST", wireJson.encodeToString(JsonObject.serializer(), buildJsonObject { put("team", inv.team); put("invite", inv.secret) }))
+        val answer = try { wireJson.parseToJsonElement(r.body) as? JsonObject } catch (_: IllegalArgumentException) { null }
+        if (r.status !in 200..299) throw LoginBillingException(errorCodeOf(r.body), r.status)
+        val q = answer?.str("q")?.takeIf { Keyholes.unb64u(it)?.size == 16 } ?: throw LoginBillingException("internal", r.status)
+        return TeamLink(inv.team, q)
+    }
+
+    /** team/join with the lbt1 [link] the QR gave, or with the fixed lbi1 invite URL (0.27.2: the current q is fetched from team/qr). */
+    suspend fun join(link: String, name: String, proof: TeamProof): TeamMembership = linkOf(link).let { enter("join", it.team, it.q, name, proof) }
 
     // create has no q (the team is the client's, the request's own nonce n takes q's place in the token nonce); join has the QR's q.
     private suspend fun enter(op: String, team: String, q: String?, name: String, proof: TeamProof): TeamMembership {
@@ -377,7 +391,7 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
      * 1.64 12.3 (0.27.1): with [removeOthers] R also signs keys/others (a lost device): the server holds it for recoveryHoldHours after this recovery, an older device can cancel it, and the device recovered here stays.
      */
     suspend fun recover(link: String, name: String, proof: TeamProof, removeOthers: Boolean = false): TeamMembership {
-        val l = parseTeamLink(link)
+        val l = linkOf(link)
         val hash = TeamCodec.nameHash(appId, l.team, TeamCodec.norm(name))
         checkProof(proof)
         return withPending { d ->
