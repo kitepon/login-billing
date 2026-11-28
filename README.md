@@ -123,7 +123,7 @@ team.writeUntilIfDue(teamId, local.teamPurchases())
 ```
 The overload with an explicit date (`writeUntilIfDue(team, storeUntil)` in Swift, `storeUntilMs` in Kotlin) stays, only for a team nobody pays through the store (a free account).
 
-**Ending:** `team/delete` (the representative), the last member's `team/leave` and `sweep()` past `rules.inactiveDays` delete the team, its entries, invites, notes, counters and wrapped keys in one write (event `team-deleted` names the keys whose connections to close).
+**Ending:** `team/delete` (the representative), the last member's `team/leave` and `sweep()` (when neither a signed request nor the writable-until date is newer than `rules.inactiveDays` days; a team that is paid and writable is kept) delete the team, its entries, invites, notes, counters and wrapped keys in one write (event `team-deleted` names the keys whose connections to close).
 
 **Tested against the real server (r39b):** `js/e2e/team-server.mjs` runs `createTeams` (MemoryTeamStore, keyWindow, a test JWKS for the provider path) on a loopback port; the Kotlin core test (`TeamServerE2ETest`) and the Swift test (`TeamServerE2ETests`) launch it with node and run the whole flow of a person: create, invite and QR, join by the QR and by the same-phone link (password and provider token), recover, cancel-recovery, until (written by the representative, refused from a member), records sealed across the server and the clients, remove with rotation, leave and delete. They need node and `cd js && npm run build`; without them they are skipped (Kotlin: `LB_NODE` names a node off the PATH; Swift on the Mac: `~/purika/tools/node-dl/node-v22.12.0-darwin-arm64/bin/node`, or `LB_NODE`).
 

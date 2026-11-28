@@ -12,7 +12,7 @@ import type { KeyWindow } from "./window.js";
 export type TeamRole = "representative" | "administrator" | "member";
 
 export interface TeamRules {
-  /** Required, no default: a team with no signed team request for longer than this many days is deleted by sweep() (the team record keeps lastActive, day precision). */
+  /** Required, no default: a team with no signed team request for longer than this many days AND whose writable-until (store or migration date) has been past for longer than this many days is deleted by sweep() (the team record keeps lastActive, day precision). A team paid and writable is kept however long nobody opens it. */
   inactiveDays: number;
   /** The Owner's "payment checked before a QR is shown": team/qr is refused while the team's writable-until has passed. Default true. */
   inviteNeedsPaid?: boolean;
@@ -586,7 +586,7 @@ export function createTeams(config: TeamsConfig): Teams {
   async function sweep() {
     let rotated = 0, executed = 0, dropped = 0, deleted = 0;
     for (const [, t] of await list<TeamRec>("team:")) {
-      if (now() - t.lastActive > rules.inactiveDays * DAY) { await deleteTeam(t.team); deleted++; continue; }
+      if (now() - Math.max(t.lastActive, t.until?.until ?? 0) > rules.inactiveDays * DAY) { await deleteTeam(t.team); deleted++; continue; }
       executed += await runDue(t.team);
       if (dkc.due(t.dk)) { await rotate(t.team); rotated++; }
     }
