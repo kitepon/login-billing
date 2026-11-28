@@ -57,7 +57,7 @@ try {
   const b = (s) => createHash("sha256").update(s).digest("base64url");
   const fields = (name) => ({ nameHash: b(name), kind: "password", v: randomBytes(32).toString("base64url"), kauth: randomBytes(32).toString("base64url"), rblob: randomBytes(60).toString("base64url") });
   const rep = device(), R1 = device();
-  const [cs, created] = await tpost(rep, "create", { add: addFor(R1, rep, Date.now()), ...fields("alice") });
+  const [cs, created] = await tpost(rep, "create", { team: randomBytes(16).toString("base64url"), add: addFor(R1, rep, Date.now()), ...fields("alice") });
   assert.equal(cs, 200); assert.equal(created.role, "representative");
   const until = Date.now() + 31 * 86400000, at = Date.now();
   const [us] = await tpost(rep, "until", { until, issued: at, signer: rep.pub, s: sig(rep, ["lbk1", "until", APP, created.team, until, at, rep.pub].join("\n")) });

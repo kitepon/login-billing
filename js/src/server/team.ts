@@ -232,9 +232,11 @@ export function createTeams(config: TeamsConfig): Teams {
     const { key, hole, nonce } = await keyholes.signed(req);
     if (hole) return refuse("already_in_entry");
     const nameHash = nameHashOf(body);
+    const team = isB64(body.team, 22) ? body.team : refuse("bad_request"); // the device picks it: nameHash, the PBKDF2 salt and the rblob aad all contain it
+    if (await get<TeamRec>("team:" + team)) return refuse("bad_request");
     const { rpub } = await takeRAdd(body, key);
     const secret = await proofOf(body, "create", key, nonce);
-    const team = b64u(random(16)), entry = b64u(random(16));
+    const entry = b64u(random(16));
     const at = now();
     const rec: TeamRec = { team, rep: entry, salt: b64u(random(16)), lastActive: Math.floor(at / DAY) * DAY, until: null, dk: { current: 1, items: [await newDk(team, 1)] }, created: at };
     const member: MemberRec = { entry, team, nameHash, role: "representative", secret: await wrapSecret(team, entry, secret), created: at };

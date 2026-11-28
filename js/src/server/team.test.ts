@@ -81,8 +81,10 @@ const secretFields = () => ({ kind: "password", v: rid(32), kauth: rid(32), rblo
 
 async function create(s: S, name = "alice"): Promise<Member> {
   const d = fresh(), R = fresh(), f = secretFields();
-  const r = await s.call(d, "team/create", { add: addOf(R, d.pub, s.clock.t), nameHash: sha(name), ...f });
+  const team = rid();
+  const r = await s.call(d, "team/create", { team, add: addOf(R, d.pub, s.clock.t), nameHash: sha(name), ...f });
   assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.team, team);
   return { d, R, team: r.body.team, entry: r.body.entry, kauth: f.kauth, v: f.v, name, rblob: f.rblob };
 }
 /** The representative gets a writable-until a month ahead. */
@@ -131,20 +133,23 @@ test("create: a key already in an entry, a bad add, a bad blob and a second R th
   const s = setup();
   const rep = await create(s);
   const R = fresh();
-  assert.equal((await s.call(rep.d, "team/create", { add: addOf(R, rep.d.pub, s.clock.t), nameHash: sha("x"), ...secretFields() })).body.error, "already_in_entry");
+  assert.equal((await s.call(rep.d, "team/create", { team: rid(), add: addOf(R, rep.d.pub, s.clock.t), nameHash: sha("x"), ...secretFields() })).body.error, "already_in_entry");
   const d = fresh();
   for (const [name, body, code] of [
-    ["add of another key", { add: addOf(R, fresh().pub, s.clock.t), nameHash: sha("x"), ...secretFields() }, "add_not_yours"],
-    ["add by a keyhole", { add: addOf(rep.R, d.pub, s.clock.t), nameHash: sha("x"), ...secretFields() }, "add_invalid"],
-    ["role parent", { add: addOf(R, d.pub, s.clock.t, "parent"), nameHash: sha("x"), ...secretFields() }, "add_invalid"],
-    ["old add", { add: addOf(R, d.pub, s.clock.t - 700_000), nameHash: sha("x"), ...secretFields() }, "time_off"],
-    ["short blob", { add: addOf(fresh(), d.pub, s.clock.t), nameHash: sha("x"), ...secretFields(), rblob: rid(10) }, "secret_invalid"],
-    ["bad hash", { add: addOf(fresh(), d.pub, s.clock.t), nameHash: "x", ...secretFields() }, "bad_request"],
+    ["add of another key", { team: rid(), add: addOf(R, fresh().pub, s.clock.t), nameHash: sha("x"), ...secretFields() }, "add_not_yours"],
+    ["add by a keyhole", { team: rid(), add: addOf(rep.R, d.pub, s.clock.t), nameHash: sha("x"), ...secretFields() }, "add_invalid"],
+    ["role parent", { team: rid(), add: addOf(R, d.pub, s.clock.t, "parent"), nameHash: sha("x"), ...secretFields() }, "add_invalid"],
+    ["old add", { team: rid(), add: addOf(R, d.pub, s.clock.t - 700_000), nameHash: sha("x"), ...secretFields() }, "time_off"],
+    ["short blob", { team: rid(), add: addOf(fresh(), d.pub, s.clock.t), nameHash: sha("x"), ...secretFields(), rblob: rid(10) }, "secret_invalid"],
+    ["bad hash", { team: rid(), add: addOf(fresh(), d.pub, s.clock.t), nameHash: "x", ...secretFields() }, "bad_request"],
   ] as const) assert.equal((await s.call(d, "team/create", body)).body.error, code, name);
   const add = addOf(R, d.pub, s.clock.t), f = secretFields();
-  assert.equal((await s.call(d, "team/create", { add, nameHash: sha("x"), ...f })).status, 200);
+  const teamId = rid();
+  assert.equal((await s.call(d, "team/create", { team: teamId, add, nameHash: sha("x"), ...f })).status, 200);
+  const d3 = fresh();
+  assert.equal((await s.call(d3, "team/create", { team: teamId, add: addOf(fresh(), d3.pub, s.clock.t), nameHash: sha("z"), ...secretFields() })).body.error, "bad_request", "a team id already used");
   const d2 = fresh();
-  assert.equal((await s.call(d2, "team/create", { add: addOf(R, d2.pub, s.clock.t), nameHash: sha("y"), ...secretFields() })).body.error, "add_invalid", "R is a keyhole now");
+  assert.equal((await s.call(d2, "team/create", { team: rid(), add: addOf(R, d2.pub, s.clock.t), nameHash: sha("y"), ...secretFields() })).body.error, "add_invalid", "R is a keyhole now");
 });
 
 test("invite and team/qr: refused while unpaid, q lives 10 minutes, a demoted or removed maker voids the URL, a revoked invite is dead", async () => {
@@ -265,17 +270,17 @@ test("a provider whose keys cannot be fetched is token_unavailable, not token_in
   const down = createTeams({ appId: APP, origin: ORIGIN, store: s.store, keyholes: s.kh, window: s.win, audiences: { google: ["g-aud"], apple: [] }, rules: { inactiveDays: 400 }, now: () => s.clock.t, fetch: (async () => { throw new Error("offline"); }) as unknown as typeof fetch });
   const d = fresh(), R = fresh();
   const n = rid();
-  const r = await down.handle(signedReq(d, "/p/team/create", { add: addOf(R, d.pub, s.clock.t), nameHash: sha("a"), kind: "google", v: rid(32), rblob: rid(60), token: token({ nonce: sha(`lbt1|create|${n}|${d.pub}`) }) }, s.clock.t, { n }));
+  const r = await down.handle(signedReq(d, "/p/team/create", { team: rid(), add: addOf(R, d.pub, s.clock.t), nameHash: sha("a"), kind: "google", v: rid(32), rblob: rid(60), token: token({ nonce: sha(`lbt1|create|${n}|${d.pub}`) }) }, s.clock.t, { n }));
   assert.equal(r.status, 503); assert.equal(((await r.json()) as any).error, "token_unavailable");
 });
 
 test("create on the provider path uses the request's own nonce as q", async () => {
   const s = setup();
   const d = fresh(), R = fresh(), n = rid();
-  const r = await s.call(d, "team/create", { add: addOf(R, d.pub, s.clock.t), nameHash: sha("a"), kind: "apple", v: rid(32), rblob: rid(60), token: token({ provider: "apple", nonce: sha(`lbt1|create|${n}|${d.pub}`) }) }, { n });
+  const r = await s.call(d, "team/create", { team: rid(), add: addOf(R, d.pub, s.clock.t), nameHash: sha("a"), kind: "apple", v: rid(32), rblob: rid(60), token: token({ provider: "apple", nonce: sha(`lbt1|create|${n}|${d.pub}`) }) }, { n });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   const d2 = fresh(), n2 = rid();
-  const bad = await s.call(d2, "team/create", { add: addOf(fresh(), d2.pub, s.clock.t), nameHash: sha("b"), kind: "apple", v: rid(32), rblob: rid(60), token: token({ provider: "apple", nonce: sha(`lbt1|create|${rid()}|${d2.pub}`) }) }, { n: n2 });
+  const bad = await s.call(d2, "team/create", { team: rid(), add: addOf(fresh(), d2.pub, s.clock.t), nameHash: sha("b"), kind: "apple", v: rid(32), rblob: rid(60), token: token({ provider: "apple", nonce: sha(`lbt1|create|${rid()}|${d2.pub}`) }) }, { n: n2 });
   assert.equal(bad.body.error, "token_invalid");
 });
 
@@ -617,7 +622,7 @@ test("a window that is down fails the call with window_unavailable and writes no
   const t = createTeams({ appId: APP, origin: ORIGIN, store: s.store, keyholes: s.kh, window: down as any, audiences: { google: [], apple: [] }, rules: { inactiveDays: 400 }, now: () => s.clock.t });
   const before = JSON.stringify([...s.store.records("")]);
   const d = fresh();
-  const r = await t.handle(signedReq(d, "/p/team/create", { add: addOf(fresh(), d.pub, s.clock.t), nameHash: sha("q"), ...secretFields() }, s.clock.t));
+  const r = await t.handle(signedReq(d, "/p/team/create", { team: rid(), add: addOf(fresh(), d.pub, s.clock.t), nameHash: sha("q"), ...secretFields() }, s.clock.t));
   assert.equal(r.status, 500, "an untyped window error is internal; a typed one keeps its code");
   assert.equal(JSON.stringify([...s.store.records("")]), before);
   void rep;
