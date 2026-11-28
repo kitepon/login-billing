@@ -9,8 +9,8 @@ import Testing
     private static let elsewhere: [LocalAddress.Network] = [("10.9.9.9", 24)]
     private static let denies: @Sendable (String, UInt16, TimeInterval) async throws -> LocalChannel = { _, _, _ in throw LoginBillingError(code: "local_network_denied") }
 
-    private func phone(networks: [LocalAddress.Network]? = LF.loopback, codeWait: TimeInterval = 5, connect: (@Sendable (String, UInt16, TimeInterval) async throws -> LocalChannel)? = nil) async throws -> LocalForm {
-        let d = LF.device(purchases: LF.purchase(), codeWait: codeWait, networks: networks, connect: connect)
+    private func phone(networks: [LocalAddress.Network]? = LF.loopback, codeWait: TimeInterval = 5, log: (@Sendable (String) -> Void)? = nil, connect: (@Sendable (String, UInt16, TimeInterval) async throws -> LocalChannel)? = nil) async throws -> LocalForm {
+        let d = LF.device(purchases: LF.purchase(), log: log, codeWait: codeWait, networks: networks, connect: connect)
         try await d.signInLocal("google")
         return d
     }
@@ -38,7 +38,52 @@ import Testing
     }
 
     @Test func theLiveNetworksAreInterfaceAddressesWithAPrefix() {
-        for n in LocalAddress.networks() { #expect(LocalAddress.inside(n.address, n) && (0...128).contains(n.prefix)) }
+        for n in LocalAddress.networks() { #expect(LocalAddress.inside(n.address, n) && (1...128).contains(n.prefix), "a live interface has a real prefix, not 0") }
+    }
+
+    /// 0.28.2, on the real machine (the Mac runner): the networks are not empty, and hold every private address this machine gives for the QR and the address the default route leaves from.
+    /// The empty list of v0.28.1 passed the test above; this one cannot be passed by it.
+    @Test func theLiveNetworksHoldTheAddressesTheQrIsMadeFromAndTheRouteAddress() {
+        let nets = Set(LocalAddress.networks().map(\.address))
+        let route = LocalAddress.routeAddresses(), qr = LocalAddress.current()
+        for a in qr + route { #expect(nets.contains(a), "networks() lost an address of this machine") }
+        if !(qr + route).isEmpty { #expect(!nets.isEmpty) }
+    }
+
+    /// A netmask sockaddr as BSD makes it: sa_len short, family 0, every byte past sa_len garbage (0xFF) that must not count.
+    private func prefix(len: Int, _ bytes: [UInt8], v6: Bool = false) -> Int {
+        let size = MemoryLayout<sockaddr_in6>.size
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 8)
+        defer { raw.deallocate() }
+        raw.initializeMemory(as: UInt8.self, repeating: 0xFF, count: size)
+        raw.storeBytes(of: UInt8(len), as: UInt8.self)
+        raw.storeBytes(of: 0, toByteOffset: 1, as: UInt8.self)
+        for (i, b) in bytes.enumerated() { raw.storeBytes(of: b, toByteOffset: (v6 ? 8 : 4) + i, as: UInt8.self) }
+        return LocalAddress.prefixLength(ofNetmask: raw.assumingMemoryBound(to: sockaddr.self), family: v6 ? AF_INET6 : AF_INET)
+    }
+
+    @Test func aShortNetmaskSockaddrIsCountedFromItsBytesAndNeverThroughText() {
+        #expect(prefix(len: 0, []) == 0) // /0: sa_len 0, nothing to read
+        #expect(prefix(len: 4, []) == 0) // up to the address and no further
+        #expect(prefix(len: 5, [255]) == 8) // 255.0.0.0 cut after its first byte; the 0xFF past sa_len does not count
+        #expect(prefix(len: 6, [255, 255]) == 16)
+        #expect(prefix(len: 7, [255, 255, 0]) == 16) // an explicit zero byte inside sa_len ends the count
+        #expect(prefix(len: 8, [255, 255, 255, 0]) == 24)
+        #expect(prefix(len: 8, [255, 255, 255, 128]) == 25)
+        #expect(prefix(len: 16, [255, 255, 255, 255]) == 32) // full length
+        #expect(prefix(len: 5, [0]) == 0)
+        #expect(prefix(len: 16, [255, 255, 255, 255, 255, 255, 255, 255], v6: true) == 64) // sa_len covers 8 of the 16 address bytes; the rest is zero
+        #expect(prefix(len: 18, [255, 255, 255, 255, 255, 255, 255, 255, 255, 0xF0], v6: true) == 76)
+        #expect(prefix(len: 28, Array(repeating: 255, count: 16), v6: true) == 128)
+    }
+
+    @Test func theDiagnosticIsCountsOnlyAndTellsNoNetworksFromAnotherNetwork() {
+        let qr = ["192.168.1.20", "fd12:3456:789a::5"]
+        #expect(LocalAddress.diagnostic(qr, networks: [], denied: false) == "phone networks v4=0 v6=0, qr addresses 2, inside 0, denied false")
+        #expect(LocalAddress.diagnostic(qr, networks: [("10.9.9.9", 24)], denied: false) == "phone networks v4=1 v6=0, qr addresses 2, inside 0, denied false")
+        let line = LocalAddress.diagnostic(qr, networks: [("192.168.1.7", 24), ("fd12:3456:789a::1", 64)], denied: true)
+        #expect(line == "phone networks v4=1 v6=1, qr addresses 2, inside 2, denied true")
+        #expect(!line.contains("192.168") && !line.contains("fd12") && !line.contains("24"))
     }
 
     @Test func theCodeOfNoConnectionIsDeniedThenNotAnsweringThenUnreachable() {
@@ -79,7 +124,34 @@ import Testing
         #expect(await LF.code { _ = try await phone(connect: Self.denies).answer(qr: qr, confirm: { true }) } == "local_network_denied") // wins over a network that holds the address
     }
 
+    // 0.28.2: the error says what the library saw, in counts only
+    private func detail(_ body: () async throws -> Void) async -> String? {
+        do { try await body(); return "no error" } catch let e as LoginBillingError { return e.detail } catch { return "other:\(error)" }
+    }
+
+    @Test func theQrPathCarriesTheCountsAsTheErrorsDetailAndLogsThemToo() async throws {
+        let (qr, _) = try await request(port: try await Peer.deadPort())
+        let log = Locked<[String]>([])
+        let sink: @Sendable (String) -> Void = { line in log.value.append(line) }
+        #expect(await detail { _ = try await phone(networks: Self.elsewhere, log: sink).answer(qr: qr, confirm: { true }) } == "phone networks v4=1 v6=0, qr addresses 1, inside 0, denied false")
+        #expect(await detail { _ = try await phone(networks: [], log: sink).answer(qr: qr, confirm: { true }) } == "phone networks v4=0 v6=0, qr addresses 1, inside 0, denied false")
+        #expect(await detail { _ = try await phone(log: sink).answer(qr: qr, confirm: { true }) } == "phone networks v4=1 v6=0, qr addresses 1, inside 1, denied false") // not_answering
+        #expect(await detail { _ = try await phone(log: sink, connect: Self.denies).answer(qr: qr, confirm: { true }) } == nil) // the platform's refusal needs no counts
+        #expect(log.value.count == 3 && log.value[0].hasPrefix("login-billing local: unreachable_same_wifi: phone networks v4=1"), "\(log.value)")
+        for l in log.value { #expect(!l.contains("127.0.0.1") && !l.contains("10.9.9.9")) }
+    }
+
     // MARK: the code path: the cause rides beside the return link
+
+    @Test func theCodePathLogsTheCountsBesideTheReturnLink() async throws {
+        let (_, code) = try await request(port: try await Peer.deadPort())
+        let log = Locked<[String]>([])
+        let sink: @Sendable (String) -> Void = { line in log.value.append(line) }
+        #expect(cause(try await phone(networks: Self.elsewhere, log: sink).answer(qr: code, confirm: { true })) == "unreachable_same_wifi")
+        #expect(cause(try await phone(log: sink).answer(qr: code, confirm: { true })) == "not_answering")
+        #expect(log.value == ["login-billing local: unreachable_same_wifi: phone networks v4=1 v6=0, qr addresses 1, inside 0, denied false",
+                              "login-billing local: not_answering: phone networks v4=1 v6=0, qr addresses 1, inside 1, denied false"])
+    }
 
     @Test func theThreeCausesOnTheCodePath() async throws {
         let (_, code) = try await request(port: try await Peer.deadPort())
