@@ -20,6 +20,15 @@ class QrScannerTest {
     private fun browser(prefix: String = "https://login-billing.kitepon.dev/join/app.example#") =
         prefix + "lbw1:" + b64u(16) + "." + Keyholes.newSoftwareKey().second + ".google.1795000600000." + b64u(64) + ".aaa.bbb.ccc" // 1.59: exp and the browser's consent signature before the token
 
+    // 1.64: the team's join link (lbt1) goes to the TeamClient; the scanner passes it as it passes the others, as a link only
+    private val teamId = b64u(16)
+    @Test fun passesATeamJoinLink() {
+        assertTrue(QrScanner.accepts("https://login-billing.kitepon.dev/join/app.example#lbt1:$teamId.$teamId"))
+        assertFalse(QrScanner.accepts("lbt1:$teamId.$teamId"))
+        assertFalse(QrScanner.accepts("https://login-billing.kitepon.dev/join/app.example#lbt1:$teamId"))
+        assertFalse(QrScanner.accepts("https://login-billing.kitepon.dev/join/app.example#lbi1:$teamId.$teamId"))
+    }
+
     @Test fun passesABrowsersJoinLink() = assertTrue(QrScanner.accepts(browser()))
 
     // 1.60: the join code and the return link are the library's too (as links only)

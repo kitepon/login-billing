@@ -56,7 +56,7 @@ object Keyholes {
     private val ORDER = BigInteger("FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551", 16)
     private val HALF_ORDER = ORDER.shiftRight(1)
 
-    private val curve: ECParameterSpec by lazy {
+    internal val curve: ECParameterSpec by lazy {
         AlgorithmParameters.getInstance("EC").apply { init(ECGenParameterSpec("secp256r1")) }.getParameterSpec(ECParameterSpec::class.java)
     }
 
@@ -174,7 +174,7 @@ object Keyholes {
         return pair.private to pointOf(pair.public as ECPublicKey)
     }
 
-    private fun fixed(v: BigInteger): ByteArray {
+    internal fun fixed(v: BigInteger): ByteArray {
         val raw = v.toByteArray()
         val out = ByteArray(32)
         val n = minOf(raw.size, 32)

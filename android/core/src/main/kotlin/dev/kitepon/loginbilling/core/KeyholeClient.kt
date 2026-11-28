@@ -16,8 +16,7 @@ import java.time.Clock
  */
 class KeyholeClient(origin: String, private val appId: String, private val keys: DeviceKeys, private val http: WireClient, private val clock: Clock = Clock.systemUTC()) : BrowserAdmit {
     private val origin: String = Keyholes.origin(origin) ?: throw LoginBillingException("bad_request")
-    private val random = SecureRandom()
-    @Volatile private var offsetMs = 0L
+    private val caller = SignedCaller(this.origin, appId, http, clock)
 
     init {
         Keyholes.checkAppId(appId)
@@ -32,21 +31,14 @@ class KeyholeClient(origin: String, private val appId: String, private val keys:
         if (Keyholes.origin(url) != origin) return null
         val path = Keyholes.pathOf(url) ?: return null
         val key = keys.current() ?: return null
-        return sign(key, method, path, body ?: ByteArray(0))
-    }
-
-    private fun sign(key: DeviceKey, method: String, path: String, body: ByteArray): String {
-        val t = clock.millis() + offsetMs
-        val nonce = Keyholes.b64u(ByteArray(16).also(random::nextBytes))
-        val pub = key.pub()
-        return Keyholes.headerValue(pub, t, nonce, key.sign(Keyholes.reqText(appId, pub, method, path, body, origin, t, nonce)))
+        return caller.sign(key, method, path, body ?: ByteArray(0))
     }
 
     /**
      * 1.48 11.10: for a product that signs its own calls with [header]: when its own call is refused with 401 time_off, give the answer's "now" (the server's ms,
      * from the JSON body { "error": "time_off", "now": ... }); every later header is signed with that clock. Then sign the call again with a new header, once.
      */
-    fun useServerTime(nowMs: Long) { offsetMs = nowMs - clock.millis() }
+    fun useServerTime(nowMs: Long) = caller.useServerTime(nowMs)
 
     /** keys/start: this device's key becomes the first keyhole of a new entry, its one parent. 1.49: call it only when the person chooses "start here" on the first device; the library never calls it. */
     suspend fun start(): KeyholeEntry = entry(post("start", buildJsonObject { put("role", "parent") }))
@@ -82,22 +74,50 @@ class KeyholeClient(origin: String, private val appId: String, private val keys:
     private fun entry(answer: JsonObject): KeyholeEntry =
         try { wireJson.decodeFromJsonElement(KeyholeEntry.serializer(), answer) } catch (_: IllegalArgumentException) { throw LoginBillingException("internal") }
 
-    /** One signed POST of [body] to keys/[route]; on time_off, once more with the server's now as the clock and a new nonce. */
-    private suspend fun post(route: String, body: JsonObject): JsonObject {
-        val url = http.urlOf("keys/$route")
+    /** One signed POST of [body] to keys/[route]. */
+    private suspend fun post(route: String, body: JsonObject): JsonObject =
+        caller.post("keys/$route", { body }, keys.current() ?: throw LoginBillingException("not_signed_in"))
+}
+
+/**
+ * The signed POST of docs/keyholes.md for any route under [http]'s base, shared by [KeyholeClient] and the team client. The clock offset is learned once from `time_off`.
+ * Nothing here logs; a key, a signature and a nonce never go into an error.
+ */
+internal class SignedCaller(private val origin: String, private val appId: String, private val http: WireClient, private val clock: Clock) {
+    private val random = SecureRandom()
+    @Volatile private var offsetMs = 0L
+
+    /** This device's clock moved by what the server taught it. */
+    fun nowMs() = clock.millis() + offsetMs
+
+    fun newNonce() = Keyholes.b64u(ByteArray(16).also(random::nextBytes))
+
+    fun useServerTime(nowMs: Long) { offsetMs = nowMs - clock.millis() }
+
+    fun sign(key: DeviceKey, method: String, path: String, body: ByteArray, nonce: String = newNonce()): String {
+        val t = nowMs()
+        val pub = key.pub()
+        return Keyholes.headerValue(pub, t, nonce, key.sign(Keyholes.reqText(appId, pub, method, path, body, origin, t, nonce)))
+    }
+
+    /**
+     * One signed POST to [route] with [key]; [body] is built again for the one retry (an add inside it takes the corrected clock). [nonce] fixes n when something
+     * (a provider token) is bound to it. On time_off, once more with the server's now as the clock (and a new nonce unless one was fixed).
+     */
+    suspend fun post(route: String, body: () -> JsonObject, key: DeviceKey, nonce: String? = null): JsonObject {
+        val url = http.urlOf(route)
         val path = Keyholes.pathOf(url) ?: throw LoginBillingException("bad_request")
-        val text = wireJson.encodeToString(JsonObject.serializer(), body)
         var retried = false
         while (true) {
-            val key = keys.current() ?: throw LoginBillingException("not_signed_in")
-            val r = http.request(url, "POST", text, headers = mapOf(KEYHOLE_HEADER to sign(key, "POST", path, text.toByteArray(Charsets.UTF_8))))
+            val text = wireJson.encodeToString(JsonObject.serializer(), body())
+            val r = http.request(url, "POST", text, headers = mapOf(KEYHOLE_HEADER to sign(key, "POST", path, text.toByteArray(Charsets.UTF_8), nonce ?: newNonce())))
             if (r.status in 200..299) {
                 return try { wireJson.parseToJsonElement(r.body) as? JsonObject } catch (_: IllegalArgumentException) { null } ?: throw LoginBillingException("internal", r.status)
             }
             val code = errorCodeOf(r.body)
             val serverNow = if (code == "time_off") serverNow(r.body) else null
             if (serverNow == null || retried) throw LoginBillingException(code, r.status)
-            offsetMs = serverNow - clock.millis()
+            useServerTime(serverNow)
             retried = true
         }
     }
