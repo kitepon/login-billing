@@ -90,6 +90,11 @@ class DotnetLocalForm(context: Context, serverClientId: String, configJson: Stri
         buildJsonObject { put("handle", handle); put("qr", r.qr); put("code", r.code); put("expiresAt", r.expiresAt.toString()) }.toString() // 1.60: code is null with no app id
     }
 
+    fun boundCode(activity: Activity, handle: String, cb: Callback) = bridge.run(cb) {
+        val request = requests[handle] ?: throw LoginBillingException("request_gone")
+        local.boundCode(activity, request)
+    }
+
     /** 1.60, 1.63: { joined, add?, paid?, refused? } once the return link's reply was taken (the request ends as if taken over the LAN); a refused store proof is `refused`, not an error; the checks before the reply are awaitOutcome's. */
     fun take(text: String, cb: Callback) = bridge.run(cb) { local.take(text).json().toString() }
 

@@ -240,8 +240,14 @@ private fun qrFromJson(o: JsonObject, addressOk: (InetAddress) -> Boolean, withH
 
 /** 1.60: what a join code carries: the QR's fields (no hash), the hello's token, device key and role, and the wanting app's own app id (null: no return link). */
 class LocalCode(val qr: LocalQr, val token: String, val deviceKey: String?, val role: String?, val wantingAppId: String?) {
+    internal val identityNonce: String get() =
+        if (deviceKey != null && role != null) codeIdentityNonce(qr.id, deviceKey, role) else localNonce("lbl2", qr.id)
+
     override fun toString() = "LocalCode"
 }
+
+internal fun codeIdentityNonce(id: String, deviceKey: String, role: String): String =
+    localNonce("lbl2-code", "$id|$deviceKey|$role")
 
 /** 1.60: the code text, [token] and the device key and role being the hello's. The join link of [parentAppId]; null when it does not fit an app id (a code needs the link). */
 fun makeCode(parentAppId: String?, id: String, key: ByteArray, addresses: List<String>, port: Int, token: String, deviceKey: String?, role: String?, wantingAppId: String?): String? {
@@ -350,6 +356,7 @@ class LocalListener private constructor(
     val port: Int = sockets[0].localPort
     private val outcome = CompletableDeferred<Unit>()
     private val closed = AtomicBoolean()
+    internal fun isOpen(): Boolean = !closed.get() && clock.instant().isBefore(expiresAt)
     private val claimed = AtomicBoolean()
     private var settled = false // under this monitor: the reply was written, so no failure may replace it (1.44 F2)
     private val live = AtomicInteger() // loops still accepting (1.44 F1)
@@ -701,9 +708,9 @@ class LocalPhone(
      * the phone's own sign-in, [confirm] (null when declined: nothing is sent), the sign-in again, then the reply. [own] is read before the confirm (null or not Google: signin_required; another subject: other_account)
      * and again after it (1.48: none: signin_required; another account than the one checked: other_account).
      */
-    private suspend fun prepare(id: String, t: String, k: String?, role: String?, own: () -> Pair<String, String>?, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): Prepared? {
+    private suspend fun prepare(id: String, t: String, k: String?, role: String?, own: () -> Pair<String, String>?, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply, tokenNonce: String = localNonce("lbl2", id)): Prepared? {
         val claims = withContext(Dispatchers.IO) {
-            try { verifyIdentityToken(t, "google", jwks.keys("google"), audiences, localNonce("lbl2", id), clock.instant()) }
+            try { verifyIdentityToken(t, "google", jwks.keys("google"), audiences, tokenNonce, clock.instant()) }
             catch (e: LoginBillingException) { if (e.code == "request_invalid" && identityProvider(t) == "apple") throw LoginBillingException("other_account") else throw e }
         }
         val checked = own()?.takeIf { it.first == "google" } ?: throw LoginBillingException("signin_required")
@@ -740,7 +747,7 @@ class LocalPhone(
 
     /** [answerCode] for a code that was read already. */
     suspend fun answerCode(code: LocalCode, own: () -> Pair<String, String>?, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered {
-        val prepared = prepare(code.qr.id, code.token, code.deviceKey, code.role, own, confirm, reply) ?: return LocalAnswered.Declined
+        val prepared = prepare(code.qr.id, code.token, code.deviceKey, code.role, own, confirm, reply, code.identityNonce) ?: return LocalAnswered.Declined
         if (connector.onThisPhone(code.qr)) { // 1.61 (0.25.1): the wanting app is on this phone and suspended: no LAN try, no wait, no cause; with no way back there is nothing to give
             val w = code.wantingAppId ?: throw LoginBillingException("qr_invalid")
             return LocalAnswered.ReturnLink(makeReturnLink(w, code.qr.id, code.qr.key, prepared.json))

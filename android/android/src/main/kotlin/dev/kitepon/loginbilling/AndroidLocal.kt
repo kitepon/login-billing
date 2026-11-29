@@ -149,6 +149,12 @@ class AndroidLocal(
         return form.makeRequest(provider, handOver, parentAppId, wantingAppId) // 1.60: [LocalRequest.code] is the join link to [parentAppId] (else this app's own id); 1.62: its return link opens [wantingAppId] (else this app)
     }
 
+    /** Gets a sign-in for this request's bound join code using the current activity. */
+    suspend fun boundCode(activity: Activity, request: LocalRequest): String {
+        this.activity = WeakReference(activity)
+        return request.boundCode()
+    }
+
     /** 1.60: the wanting device takes the phone's reply from a return link (opened in this app, or pasted); the request ends as if taken over the LAN. See [LocalForm.take]. */
     suspend fun take(text: String): LocalOutcome = form.take(text)
 

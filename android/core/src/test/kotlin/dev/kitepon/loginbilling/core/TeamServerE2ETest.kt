@@ -138,15 +138,21 @@ class TeamServerE2ETest {
             val newKeys = MemoryDeviceKeys()
             val replacement = KeyholeClient(base, appId, newKeys, wire)
             val target = newKeys.keyFor(provider, "same")
-            val id = Binding.b64u(ByteArray(16) { it.toByte() })
-            val key = ByteArray(16) { (it + 16).toByte() }
-            val join = makeCode(appId, id, key, listOf("192.168.1.3"), 4321, token("same", localNonce("lbl2", id), provider), target.pub(), "child", appId)!!
-            val ret = parseReturn(form.answerReplacementCode(join) { it == "child" }!!)
-            val reply = Json.parseToJsonElement(LocalFrames.openBody(key, id, "reply", ret.sealed)).jsonObject
-            val add = wireJson.decodeFromJsonElement(Add.serializer(), reply["add"]!!)
+            val address = AddressSource { listOf(java.net.InetAddress.getByName("192.168.1.3")) }
+            val wanting = LocalForm(cfg, GoogleTokenSource(issue), AppleTokenSource(issue), MemoryPassStore(), JwksFetcher { keySet }, addresses = address, clock = clock, keyholes = LocalKeyholes(appId, newKeys))
+            val request = wanting.makeRequest(provider)
+            val join = request.boundCode()
+            assertEquals(null, request.code)
+            val fields = parseCode(join)
+            var asked = false
+            for ((key, role) in listOf(target.pub() to "parent", childKey.pub() to "child")) {
+                val altered = makeCode(appId, fields.qr.id, fields.qr.key, fields.qr.addresses, fields.qr.port, fields.token, key, role, appId)!!
+                assertEquals("other_request", code { form.answerReplacementCode(altered) { asked = true; true } })
+            }
+            assertFalse(asked)
+            val link = form.answerReplacementCode(join) { it == "child" }!!
+            val add = wanting.take(link).add!!
             assertEquals(childKey.pub(), add.signer)
-            val pt = reply["pt"]!!.jsonPrimitive.content
-            assertEquals("same", verifyIdentityToken(pt, provider, keySet, cfg.audiences, Keyholes.addNonce(id, add.signer)!!, clock.instant()).sub)
             assertEquals(entry, replacement.sendAdd(add).entry)
         }
     }

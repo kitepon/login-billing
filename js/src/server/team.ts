@@ -4,7 +4,7 @@
 import { b64u, fromB64u, randomBytes, sha256, utf8 } from "../crypto.js";
 import { dataKeys, zero, type DataKeys, type DkRec } from "./datakeys.js";
 import { refuse, TeamError } from "./errors.js";
-import { canonical, importPub, KeyholeError, parseBody, readAdd, verifies, type Keyholes, type KeyholeRequest } from "./keyholes.js";
+import { canonical, importPub, KeyholeError, parseBody, readAdd, serializeKeyholes, verifies, type Keyholes, type KeyholeRequest, type KeyholePolicy } from "./keyholes.js";
 import { tokenChecker, type Provider } from "../identity.js";
 import type { TeamOps, TeamStore } from "./teamstore.js";
 import type { KeyWindow } from "./window.js";
@@ -73,7 +73,6 @@ export interface Teams {
 const MIN = 60_000, HOUR = 3_600_000, DAY = 86_400_000;
 const Q_MS = 10 * MIN, ADD_WINDOW_MS = 10 * MIN, NOTE_MS = 30 * DAY, UNTIL_SKEW_MS = 10 * MIN, UNTIL_CAP_MS = 400 * DAY, LOCK_FIRST_MS = 15 * MIN, LOCK_MAX_MS = 24 * HOUR;
 const ROUTE = /\/(team\/(create|claim|qr|join|recover\/begin|recover\/authorize|recover|cancel-recovery|rekey|invite\/revoke|invite\/list|invite|role|remove|leave|delete|until|me|key)|keys\/(start|accept|admit|others|leave|me|recovery|recover))$/;
-const HEAD_K = /^v1 k=([A-Za-z0-9_-]{87}) /;
 
 interface TeamRec { team: string; rep: string; salt: string; lastActive: number; until: Until | MigrationUntil | null; dk: DkRec; created: number }
 interface Until { until: number; issued: number; signer: string; s: string }
@@ -187,14 +186,14 @@ export function createTeams(config: TeamsConfig): Teams {
   }
 
   /** Executes the removals of other devices that keys/others by R asked for and whose hold has passed. */
-  async function runDue(teamId: string): Promise<number> {
+  async function runDue(teamId: string, publish = emit): Promise<number> {
     let executed = 0;
     for (const [k, note] of await list<NoteRec>(`note:${teamId}:`)) {
-      if (!note.pendingOthers || note.pendingOthers.at + holdMs > now()) continue;
+      if (!note.pendingOthers || note.at + holdMs > now()) continue;
       const gone = (await store.keys(note.entry)).filter((h) => h.role !== "parent" && h.key !== note.newKey); // the recovered device is the one that asked: it stays
       const rest = { ...note }; delete rest.pendingOthers;
       await store.write({ set: [], delete: gone.map((h) => h.key), put: [[k, rest]] });
-      await emit({ type: "recovered", team: teamId, member: note.entry, keys: gone.map((h) => h.key) });
+      await publish({ type: "recovered", team: teamId, member: note.entry, keys: gone.map((h) => h.key) });
       executed++;
     }
     return executed;
@@ -331,15 +330,15 @@ export function createTeams(config: TeamsConfig): Teams {
     const member = await get<MemberRec>("member:" + rec.entry);
     if (sponsor?.entry !== rec.entry || sponsor.role !== "child" || member?.team !== team ||
         member.nameHash !== nameHash || member.claimed === false || rec.exp <= now()) return refuse("replacement_invalid");
-    return { member, rec };
+    return member;
   }
 
   async function recoveryMember(team: string, nameHash: string, key: string, body: Record<string, unknown>) {
     if (body.replacement !== undefined) {
       if (body.q !== undefined || !isB64(body.replacement, 22)) return refuse("bad_request");
       const id = `replacement:${await sha(body.replacement)}`;
-      const { member } = await replacementFor(team, nameHash, key, id);
-      const current = await runDue(team) ? (await replacementFor(team, nameHash, key, id)).member : member;
+      const member = await replacementFor(team, nameHash, key, id);
+      const current = await runDue(team) ? await replacementFor(team, nameHash, key, id) : member;
       return { member: current, nonce: body.replacement, id };
     }
     await useQ(team, body.q, false);
@@ -395,15 +394,14 @@ export function createTeams(config: TeamsConfig): Teams {
       const at = now();
       const note: NoteRec = { team, entry: m.entry, newKey: key, at, olderKeys: keys.filter((h) => h.role !== "parent").map((h) => h.key) };
       if (access.id) {
-        const { member, rec } = await replacementFor(team, nameHash, key, access.id);
-        if (member.secret?.blob !== m.secret?.blob || await store.keyhole(key) ||
-            !(await store.useOnce("used:" + access.id, rec.exp))) return refuse("replacement_invalid");
+        const member = await replacementFor(team, nameHash, key, access.id);
+        if (member.secret?.blob !== m.secret?.blob || await store.keyhole(key)) return refuse("replacement_invalid");
       }
       const noteId = `note:${team}:${m.entry}:${at}` + (access.id ? ":" + key : "");
       await store.write({ set: [], delete: [], put: [[noteId, note]], ...(access.id ? { remove: [access.id] } : {}) });
       return parent.key;
     };
-    const rpub = access.id ? await locked(team, commit) : await commit();
+    const rpub = access.id ? await serializeKeyholes(store, commit) : await commit();
     await touch(team);
     await emit({ type: "recovered", team, member: m.entry, keys: [] });
     return { entry: m.entry, rpub, rblob: s.rblob };
@@ -655,34 +653,34 @@ export function createTeams(config: TeamsConfig): Teams {
   }
 
   // ---- keys/* inside team entries (docs/team.md): the rules first, then section 11 unchanged
-  const kPub = (req: KeyholeRequest): string | undefined => {
-    const h = req.headers as Headers | Record<string, string | readonly string[] | undefined>;
-    const v = typeof (h as Headers).get === "function" ? (h as Headers).get("login-billing-key") : (Object.entries(h).find(([k]) => k.toLowerCase() === "login-billing-key")?.[1] as string | undefined);
-    return typeof v === "string" ? HEAD_K.exec(v)?.[1] : undefined;
-  };
-  const isTeamEntry = async (entry: string | undefined) => !!entry && !!(await get<MemberRec>("member:" + entry));
-
-  async function keysRoute(route: string, req: KeyholeRequest): Promise<Response> {
-    const k = kPub(req);
-    const callerHole = k ? await store.keyhole(k) : undefined;
-    if ((route === "admit" || route === "recovery" || route === "recover") && (await isTeamEntry(callerHole?.entry))) return refuse("team_entry");
-    if (route === "accept") {
-      let signer: string | undefined, role: unknown;
-      try { const add = (parseBody(req).add ?? {}) as Record<string, unknown>; signer = typeof add.signer === "string" ? add.signer : undefined; role = add.role; } catch { /* section 11 answers bad_request */ }
-      if (signer && (await isTeamEntry((await store.keyhole(signer))?.entry)) && (role !== "child" || callerHole)) return refuse("team_entry");
-    }
-    if (route === "others" && callerHole?.role === "parent" && (await isTeamEntry(callerHole.entry))) {
-      const m = (await get<MemberRec>("member:" + callerHole.entry))!;
-      const notes = await openNotes(m.team, m.entry);
-      if (notes.length) {
-        await ctxOf(req); // the signed request, once: section 11 would check it again, so this call answers itself
-        parseBody(req);
-        const [nk, newest] = notes.sort((a, b) => b[1].at - a[1].at)[0]!;
-        await store.write({ set: [], delete: [], put: [[nk, { ...newest, pendingOthers: newest.pendingOthers ?? { at: now() } }]] });
-        return json(200, { removed: 0, pending: true, executeAt: newest.at + holdMs });
+  async function keysRoute(req: KeyholeRequest): Promise<Response> {
+    const events: TeamEvent[] = [];
+    const teamPolicy: KeyholePolicy = async (route, { hole }, body) => {
+      if (route === "accept") {
+        const { role, signer } = readAdd(body);
+        const into = await store.keyhole(signer);
+        const target = into && await get<MemberRec>("member:" + into.entry);
+        if (target && (role !== "child" || hole)) return json(403, { error: "team_entry" });
       }
-    }
-    return keyholes.handle(req);
+      if (!hole || !["admit", "recovery", "recover", "others"].includes(route)) return undefined;
+      const member = await get<MemberRec>("member:" + hole.entry);
+      if (!member) return undefined;
+      if (route !== "others") return json(403, { error: "team_entry" });
+      if (hole.role !== "parent") return undefined; // the ordinary operation rejects a child
+      const notes = await openNotes(member.team, member.entry);
+      if (!notes.length) return undefined;
+      await runDue(member.team, async (...due) => { events.push(...due); });
+      await touch(member.team);
+      const current = await openNotes(member.team, member.entry);
+      const next = current.sort((a, b) => b[1].at - a[1].at)[0];
+      if (!next) return undefined;
+      const [id, note] = next;
+      await store.write({ set: [], delete: [], put: [[id, { ...note, pendingOthers: note.pendingOthers ?? { at: now() } }]] });
+      return json(200, { removed: 0, pending: true, executeAt: note.at + holdMs });
+    };
+    const response = await keyholes.handle(req, teamPolicy);
+    await emit(...events);
+    return response;
   }
 
   const json = (status: number, body: unknown, extra: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store", ...extra } });
@@ -691,7 +689,7 @@ export function createTeams(config: TeamsConfig): Teams {
     try {
       const route = req.method.toUpperCase() === "POST" ? ROUTE.exec(req.path.split("?")[0]!)?.[1] : undefined;
       if (!route) return refuse("not_found");
-      if (route.startsWith("keys/")) return await keysRoute(route.slice(5), req);
+      if (route.startsWith("keys/")) return await keysRoute(req);
       const body = parseBody(req);
       const r = route.slice(5);
       switch (r) {

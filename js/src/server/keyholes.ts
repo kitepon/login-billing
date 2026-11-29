@@ -68,10 +68,13 @@ export interface Keyholes {
   /** For the product's own routes: `{ entry, key, role }` or a thrown KeyholeError. */
   verify(request: KeyholeRequest): Promise<{ entry: string; key: string; role: KeyholeRole }>;
   /** keys/start, keys/accept, keys/admit, keys/others, keys/leave, keys/me, keys/recovery, keys/recover (matched on the end of the path). */
-  handle(request: KeyholeRequest): Promise<Response>;
+  handle(request: KeyholeRequest, policy?: KeyholePolicy): Promise<Response>;
   /** The signed-request check alone (0.27.0, for the team routes): the key, its keyhole if it has one, and the request's nonce. A key in no entry is no error here. */
   signed(request: KeyholeRequest): Promise<{ key: string; hole: Keyhole | undefined; nonce: string }>;
 }
+
+/** A policy may decline or handle an operation after verification, while the current keyhole is still serialized. */
+export type KeyholePolicy = (route: string, who: { key: string; hole: Keyhole | undefined }, body: Record<string, unknown>) => Promise<Response | undefined>;
 
 const STATUS = {
   bad_request: 400,
@@ -175,7 +178,7 @@ export function readAdd(body: Record<string, unknown>): Add {
 
 // Serialize the reads and writes of mutating routes sharing a store in this process.
 const mutations = new WeakMap<KeyholeStore, Promise<void>>();
-function mutate<T>(store: KeyholeStore, run: () => Promise<T>): Promise<T> {
+export function serializeKeyholes<T>(store: KeyholeStore, run: () => Promise<T>): Promise<T> {
   const result = (mutations.get(store) ?? Promise.resolve()).then(run);
   mutations.set(store, result.then(() => undefined, () => undefined));
   return result;
@@ -345,33 +348,32 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
 
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
-  async function handle(req: KeyholeRequest): Promise<Response> {
+  async function handle(req: KeyholeRequest, policy?: KeyholePolicy): Promise<Response> {
     try {
       const route = req.method.toUpperCase() === "POST" ? ROUTE.exec(req.path.split("?")[0]!)?.[1] : undefined;
       if (!route) return fail("not_found");
-      if (route === "me") {
-        const who = await verify(req);
-        parseBody(req);
-        return json(200, { entry: who.entry, role: who.role });
-      }
       const events: KeyholeEvent[] = [];
-      const answer = await mutate(store, async () => {
-        if (route === "others" || route === "leave" || route === "recovery" || route === "recover") {
-          const who = await verify(req);
-          const body = parseBody(req);
+      const answer = await serializeKeyholes(store, async () => {
+        const { key, hole } = await check(req);
+        const needsHole = route === "others" || route === "leave" || route === "recovery" || route === "recover" || route === "me";
+        if (needsHole && !hole) return fail("not_signed_in");
+        const body = parseBody(req);
+        const decision = await policy?.(route, { key, hole }, body);
+        if (decision) return decision;
+        if (needsHole && hole) {
+          const who = { key, ...hole };
           if (route === "others") return others(who, events);
           if (route === "leave") return leave(who, events);
           if (route === "recovery") return recovery(who);
-          return recover(who, body, events);
+          if (route === "recover") return recover(who, body, events);
+          return { entry: who.entry, role: who.role };
         }
-        const { key, hole } = await check(req);
-        const body = parseBody(req);
         if (route === "start") return start(key, hole, body, events);
         if (route === "admit") return admit(key, body, events);
         return accept(key, body, events);
       });
       await emit(events);
-      return json(200, answer);
+      return answer instanceof Response ? answer : json(200, answer);
     } catch (e) {
       if (e instanceof KeyholeError) return json(e.status, e.body());
       return json(STATUS.internal, { error: "internal" });

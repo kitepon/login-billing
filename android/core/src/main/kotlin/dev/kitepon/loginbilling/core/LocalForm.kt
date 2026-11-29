@@ -123,9 +123,13 @@ class LocalRequest internal constructor(val qr: String, val expiresAt: Instant, 
     /** 1.60: the join code (docs/local-form.md): the join link to the parent app that carries the QR's fields and the hello; show it beside the QR with a copy button. Null when there is no app id to address it to. */
     val code: String? = null,
     private val outcomeOf: () -> LocalOutcome? = { null },
+    private val bind: suspend () -> String = { throw LoginBillingException("request_gone") },
 ) {
     val add: Add? get() = addOf()
     suspend fun awaitPaid(): LocalPaid = wait()
+
+    /** A join code with fresh identity proof bound to this request's device key and role. */
+    suspend fun boundCode(): String = bind()
 
     /**
      * 1.63: the outcome of the reply once one was taken (over the LAN or by [LocalForm.take]): a refused store proof, a none reply and a paid reply all answer here. Throws only when no reply was taken
@@ -246,7 +250,7 @@ class LocalForm(
         val role = code.role ?: throw LoginBillingException("request_invalid")
         val provider = identityProvider(code.token) ?: throw LoginBillingException("request_invalid")
         val subject = withContext(Dispatchers.IO) {
-            verifyIdentityToken(code.token, provider, jwks.keys(provider), config.audiences, localNonce("lbl2", code.qr.id), clock.instant()).sub
+            verifyIdentityToken(code.token, provider, jwks.keys(provider), config.audiences, code.identityNonce, clock.instant()).sub
         }
         val kh = keyholes ?: throw LoginBillingException("no_key")
         val pub = kh.keys.keptFor(provider, subject)?.pub() ?: throw LoginBillingException("other_account")
@@ -311,8 +315,19 @@ class LocalForm(
             val ownAppId = config.appId ?: keyholes?.appId
             val qr = joinLink(ownAppId, makeQr(id, key, listener.addresses, listener.port, Keyholes.helloHash(token, open.k, open.role)))
             // 1.60: the code goes to [parentAppId] (the app that will answer; else this app's own id) and names [wantingAppId] (else this app) for the return; the QR stays this app's
-            val code = makeCode(parentAppId ?: ownAppId, id, key, listener.addresses, listener.port, token, open.k, open.role, wantingAppId ?: ownAppId)
-            return LocalRequest(qr, listener.expiresAt, { listener.await(); open.paid ?: throw LoginBillingException("request_gone") }, listener::close, { open.add }, { keepRequestSignIn(open) }, code, { open.outcome })
+            fun buildCode(proof: String) = makeCode(parentAppId ?: ownAppId, id, key, listener.addresses, listener.port, proof, open.k, open.role, wantingAppId ?: ownAppId)
+            val code = if (open.k == null) buildCode(token) else null
+            return LocalRequest(qr, listener.expiresAt, { listener.await(); open.paid ?: throw LoginBillingException("request_gone") }, listener::close, { open.add }, { keepRequestSignIn(open) }, code, { open.outcome }) {
+                if (current !== open || !listener.isOpen()) throw LoginBillingException("request_gone")
+                if (code != null) return@LocalRequest code
+                val pub = open.k ?: throw LoginBillingException("bad_request")
+                val role = open.role ?: throw LoginBillingException("bad_request")
+                if (buildCode("") == null) throw LoginBillingException("bad_request")
+                val (proof, verified) = identify(provider, codeIdentityNonce(id, pub, role))
+                if (current !== open || !listener.isOpen()) throw LoginBillingException("request_gone")
+                if (verified.sub != sub || keyholes?.keys?.keptFor(provider, sub)?.pub() != pub) throw LoginBillingException("other_account")
+                buildCode(proof) ?: throw LoginBillingException("bad_request")
+            }
         } catch (e: Throwable) {
             listener.close(); throw e
         }

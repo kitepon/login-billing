@@ -262,6 +262,15 @@ struct LocalCode: Equatable, Sendable {
     let role: String?
     let wantingAppId: String?
 
+    var identityNonce: String {
+        guard let deviceKey, let role else { return localNonce(prefix: "lbl2", id: qr.id) }
+        return Self.identityNonce(id: qr.id, deviceKey: deviceKey, role: role)
+    }
+
+    static func identityNonce(id: String, deviceKey: String, role: String) -> String {
+        localNonce(prefix: "lbl2-code", id: id + "|" + deviceKey + "|" + role)
+    }
+
     static let prefix = "lbc1:"
 
     /// The code text for the join link of `parentAppId`; nil when it does not fit an app id (a code needs the link). `token`, `deviceKey` and `role` are the hello's.
