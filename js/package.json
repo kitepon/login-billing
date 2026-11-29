@@ -1,6 +1,6 @@
 {
   "name": "@kitepon/login-billing",
-  "version": "0.29.3",
+  "version": "0.29.4",
   "private": true,
   "type": "module",
   "description": "Shared login and billing library: the server part of the keyholes (WebCrypto only) and the browser part.",

@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using Android.Content;
 using Dev.Kitepon.Loginbilling.Dotnet;
@@ -17,13 +19,42 @@ internal sealed record RemovedAnswer(int Removed);
 
 /// <summary>
 /// This device's key and its calls to a product server (contract 1.47). The key is an EC P-256 key in the Android Keystore that never leaves it.
-/// One per deployment, under the same <paramref name="storageName"/> as the rest. Answers arrive on the main thread.
+/// One per deployment, under the same storage name as the local form. Answers arrive on the main thread.
 /// </summary>
-/// <param name="baseUrl">The product's keys prefix: the routes are baseUrl/keys/start, /accept, /others and /leave.</param>
-/// <param name="appId">The product's app id, as the server is configured with it (at most 128 characters, no new line).</param>
-public sealed class Keyholes(Context context, string baseUrl, string appId, string? storageName = null)
+public sealed class Keyholes
 {
-    private readonly DotnetKeyholes kh = new(context.ApplicationContext ?? context, baseUrl, appId, storageName);
+    private readonly DotnetKeyholes kh;
+
+    /// <summary>Uses the library’s default JVM sender.</summary>
+    /// <param name="baseUrl">The product's keys prefix: the routes are baseUrl/keys/start, /accept, /others and /leave.</param>
+    /// <param name="appId">The product's app id, as the server is configured with it (at most 128 characters, no new line).</param>
+    public Keyholes(Context context, string baseUrl, string appId, string? storageName = null)
+    {
+        kh = new(context.ApplicationContext ?? context, baseUrl, appId, storageName);
+    }
+
+    /// <summary>Uses the product's existing cookie jar on the configured HTTPS origin. The optional authorization callback supplies that origin's current credential.</summary>
+    public Keyholes(Context context, string baseUrl, string appId, string? storageName, CookieContainer sessionCookies,
+        Func<Uri, AuthenticationHeaderValue?>? authorization = null)
+    {
+        var session = new SessionBridge(new KeyholeSessionTransport(baseUrl, sessionCookies, authorization));
+        kh = new(context.ApplicationContext ?? context, baseUrl, appId, storageName, session);
+    }
+
+    private sealed class SessionBridge(KeyholeSessionTransport transport) : Java.Lang.Object, IHttpsTransport
+    {
+        public void Send(string url, string method, byte[]? body, string keyHeader, IHttpsReply reply) =>
+            _ = SendAsync(url, method, body, keyHeader, reply);
+
+        private async Task SendAsync(string url, string method, byte[]? body, string keyHeader, IHttpsReply reply)
+        {
+            (int Status, string Body) result;
+            try { result = await transport.SendAsync(url, method, body, keyHeader).ConfigureAwait(false); }
+            catch (LoginBillingException error) { reply.Fail(error.Code, error.Status); return; }
+            catch (Exception) { reply.Fail("unreachable", 0); return; }
+            reply.Complete(result.Status, result.Body);
+        }
+    }
 
     internal static KeyholeEntry Entry(string? json) => JsonSerializer.Deserialize(json!, Wire.Default.KeyholeEntry)!;
 

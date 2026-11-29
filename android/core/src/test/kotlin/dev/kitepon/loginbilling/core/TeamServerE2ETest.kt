@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -17,6 +18,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
+import java.util.Base64
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -34,6 +36,7 @@ class TeamServerE2ETest {
     private val password = "correct horse battery"
     private var proc: Process? = null
     private lateinit var base: String
+    private lateinit var keyholeOrigin: String
     private val http = HttpClient.newHttpClient()
     private val clock = SkewClock()
 
@@ -53,7 +56,9 @@ class TeamServerE2ETest {
         val p = ProcessBuilder(node, File(root(), "js/e2e/team-server.mjs").path).redirectError(ProcessBuilder.Redirect.INHERIT).start()
         proc = p
         val line = p.inputStream.bufferedReader().readLine() ?: error("the test server did not start")
-        base = Json.parseToJsonElement(line).jsonObject["origin"]!!.jsonPrimitive.content
+        val fixture = Json.parseToJsonElement(line).jsonObject
+        base = fixture["origin"]!!.jsonPrimitive.content
+        keyholeOrigin = fixture["keyholeOrigin"]!!.jsonPrimitive.content
     }
 
     @After fun stop() { proc?.let { it.outputStream.close(); it.destroy(); it.waitFor() } }
@@ -87,21 +92,68 @@ class TeamServerE2ETest {
     private fun qrLink(team: String, inv: TeamInvite): String { val (s, b) = unsignedQr(team, inv.secret); assertEquals(b.toString(), 200, s); return linkOf(team, b["q"]!!.jsonPrimitive.content) }
 
     @Test fun existingChildrenRecoverAfterAReadOnlyProviderSignIn() = runBlocking {
+        val driver = System.getenv("LB_TEST_DOTNET_TRANSPORT")
+        if (driver == null) {
+            recoverAndReplace(WireClient("$base/p/"))
+            return@runBlocking
+        }
+
+        val dotnet = ProcessBuilder("dotnet", driver, keyholeOrigin).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+        try {
+            val input = dotnet.outputStream.bufferedWriter()
+            val output = dotnet.inputStream.bufferedReader()
+            val paths = mutableListOf<String>()
+            val transport = WireTransport { url, method, body, headers ->
+                if (URI(url).path == "/p/keys/recover") {
+                    val fields = Json.parseToJsonElement(body!!.toString(Charsets.UTF_8)).jsonObject.keys
+                    assertTrue(fields == setOf("entry", "parent") || fields == setOf("entry", "parents"))
+                }
+                val request = buildJsonObject {
+                    put("Url", url)
+                    put("Method", method)
+                    put("Body", body?.let { Base64.getEncoder().encodeToString(it) })
+                    put("KeyHeader", headers[KEYHOLE_HEADER])
+                }
+                input.write(request.toString())
+                input.newLine()
+                input.flush()
+                val result = Json.parseToJsonElement(output.readLine() ?: error("managed transport ended")).jsonObject
+                val status = result["Status"]!!.jsonPrimitive.content.toInt()
+                val error = result["Error"]?.jsonPrimitive?.contentOrNull
+                if (error != null) throw LoginBillingException(error, status)
+                paths.add(URI(url).path)
+                WireClient.HttpResult(status, result["Body"]!!.jsonPrimitive.content)
+            }
+            val wire = WireClient("$keyholeOrigin/p/", transport)
+            recoverAndReplace(wire)
+            for (route in listOf("start", "me", "accept", "admit", "recovery", "recover", "leave")) {
+                assertTrue("missing session route: $route", "/p/keys/$route" in paths)
+            }
+            assertEquals("bad_response", code {
+                wire.request("$keyholeOrigin/p/redirect", "POST", "{}", mapOf(KEYHOLE_HEADER to "fixture"))
+            })
+        } finally {
+            dotnet.outputStream.close()
+            dotnet.destroy()
+            dotnet.waitFor()
+        }
+    }
+
+    private suspend fun recoverAndReplace(wire: WireClient) {
         for (provider in listOf("google", "apple")) {
-            val wire = WireClient("$base/p/")
             val oldKeys = MemoryDeviceKeys()
-            val old = KeyholeClient(base, appId, oldKeys, wire)
+            val old = KeyholeClient(keyholeOrigin, appId, oldKeys, wire)
             val oldKey = oldKeys.keyFor(provider, "same")
             val entry = old.start().entry
             val legacyKeys = MemoryDeviceKeys()
-            val legacy = KeyholeClient(base, appId, legacyKeys, wire)
+            val legacy = KeyholeClient(keyholeOrigin, appId, legacyKeys, wire)
             if (provider == "google") {
                 val legacyPub = legacyKeys.keyFor(provider, "same").pub()
                 assertEquals(200, rawPost("/test/legacy", obj("entry" to entry, "key" to legacyPub)).first)
                 assertEquals("parent", legacy.me().role)
             }
             val childKeys = MemoryDeviceKeys()
-            val child = KeyholeClient(base, appId, childKeys, wire)
+            val child = KeyholeClient(keyholeOrigin, appId, childKeys, wire)
             val childKey = childKeys.keyFor(provider, "same")
             child.sendAdd(Keyholes.signAdd(appId, oldKey, childKey.pub(), "child", clock.millis()))
 
@@ -136,7 +188,7 @@ class TeamServerE2ETest {
             assertEquals(null, store.get())
 
             val newKeys = MemoryDeviceKeys()
-            val replacement = KeyholeClient(base, appId, newKeys, wire)
+            val replacement = KeyholeClient(keyholeOrigin, appId, newKeys, wire)
             val target = newKeys.keyFor(provider, "same")
             val address = AddressSource { listOf(java.net.InetAddress.getByName("192.168.1.3")) }
             val wanting = LocalForm(cfg, GoogleTokenSource(issue), AppleTokenSource(issue), MemoryPassStore(), JwksFetcher { keySet }, addresses = address, clock = clock, keyholes = LocalKeyholes(appId, newKeys))
@@ -154,6 +206,17 @@ class TeamServerE2ETest {
             val add = wanting.take(link).add!!
             assertEquals(childKey.pub(), add.signer)
             assertEquals(entry, replacement.sendAdd(add).entry)
+            assertTrue(replacement.leave())
+
+            val browserKeys = MemoryDeviceKeys()
+            val browserKey = browserKeys.keyFor(provider, "same")
+            val browser = KeyholeClient(keyholeOrigin, appId, browserKeys, wire)
+            val id = Binding.b64u(randomBytes(16))
+            val now = clock.millis()
+            val exp = now + 60_000
+            val consent = AdmitConsent(id, exp, browserKey.sign("lbk1/admit-consent/$appId/${browserKey.pub()}/$id/$exp"))
+            child.admit(Keyholes.signAdd(appId, childKey, browserKey.pub(), "child", now), consent)
+            assertEquals(KeyholeEntry(entry, "child"), browser.me())
         }
     }
 
