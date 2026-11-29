@@ -1,4 +1,4 @@
-# Data flow (library 0.28.2, contract 1.64; states in docs/state-diagram.md)
+# Data flow (library 0.29.0, contract 1.65; states in docs/state-diagram.md)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -17,6 +17,12 @@ Each flow names the function and everything written. The library writes nothing 
 3. Every later request carries `Login-Billing-Key` (key, time, nonce, signature over method, path with query, body hash, origin): the server answers entry, key, role. Wrong time: time_off with its now, one retry.
 4. `keys/others` (a parent: every other keyhole of the entry removed), `keys/leave` (own keyhole; then the device deletes its key, also when the server cannot be reached). Another account signing in on a device: leave, delete, a new key; the local form does this itself at each sign-in it makes (1.48). The server's used-add record is SHA-256 of the add's signed text; high-s and non-canonical encodings are refused (1.48 K3).
 Written on the server: entry id, public keys, roles, used numbers (2 minutes) and used adds (10 minutes). No name, label, provider id, token or payment state. Written on the device: its key, and the account hash with it (in the key store's own record; on Windows 1.56: in one small file beside the key, as the key store refuses a custom property).
+
+## Recover an unavailable parent (1.65; docs/keyholes.md)
+1. A registered child reads its local key and obtains the entry, role and current parent (or null) from `keys/recovery`, signing with that key. The provider used for recovery is chosen on the device; the checked identity must hash to the binding of the original key.
+2. The client obtains a fresh nonce-bound identity token directly from Apple or Google. It checks the signature with provider keys, issuer, audience, expiry and nonce, then checks the same local account and key again. The token is read only in memory. No sign-in, purchase, or key record is overwritten.
+3. The child signs `keys/recover { entry, parent }` with that same key. Under serialized keyhole writes the server rechecks the registration and parent and commits one write setting the child to parent and deleting the old parent if present. Other records are untouched. After commit it emits `removed` for the former parent. The response contains the existing entry and the new role. A later read can confirm a commit whose response was lost.
+4. The replacement signs in and presents its own QR or join code. A scanner-free parent can paste the code and produce the sealed return link, including an add and the fresh same-account proof tied to it, independently of its store capability. The replacement verifies it, takes the add and sends it with its own key through `keys/accept`. No recovery token, subject or account hash enters the product's server.
 
 ## A browser as a child (1.57; docs/keyholes.md "A browser as a child")
 A browser cannot listen on the local network, so a parent's phone admits it through the product's server. The server keeps one new keyhole, the used-add record and the spent-consent record; no token, subject, provider or payment.

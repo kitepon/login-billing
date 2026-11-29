@@ -1,4 +1,4 @@
-# Function diagram (library 0.28.2, contract 1.64)
+# Function diagram (library 0.29.0, contract 1.65)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -99,6 +99,16 @@ A browser cannot listen on the local network, so it shows an lbw1 QR (its key, i
 | every part | `isLibraryQR` / scanner / parser: the lbw1 join link per `vectors/browser/cases.json` (Kotlin core `parseBrowserQr`, android `QrScanner` through it, .NET through core, Swift `BrowserQR` and `scannerAccepts`, desktop `IsLibraryQR` and `LocalWire.ParseBrowserQr`) | - |
 The taken gap (1.57): when the add was taken and the store proof is then refused, the wanting device still sends `taken` and `awaitPaid` ends with the proof's own code: Kotlin `LocalListener.serve(…, takenOnRefusal)` (sent before the failure when the request's add is set), Swift `LocalRequest.awaitPaid` (sends in the catch when the add is set, then rethrows), desktop `LocalRequest.Serve` (sends Taken in the catch when Add is set, then settles). A failure before the add is taken sends nothing (the phone: `device_refused`).
 The join outcome (1.63): every part answers a taken reply as `LocalOutcome { joined, add, paid, refused }` through `awaitOutcome` and `take(text)`: Kotlin `Open.outcome` (set at the none reply, at the store proof's refusal after the add, and after the write; `LocalRequest.awaitOutcome` and `LocalForm.take` read it when the wait ends in an error), android `AndroidLocal.take`, .NET Android `DotnetLocalForm.awaitOutcome` / `take` (JSON, `LocalOutcome.json()`), Swift `LocalRequest.awaitOutcome` (the refusal recorded by `acceptChecked`'s `onRefused`; `LocalServer.answerReturn` carries the outcome of `take`), desktop `LocalRequest.AwaitOutcomeAsync` (`NoneReply`, `RefusedCode` set in `AcceptOne`). `joined` is `add != null`. `awaitPaid` is unchanged. A product reads `joined`, never an error code.
+
+## Recover an unavailable parent (contract 1.65 §11.13)
+| Part | Public entry point and ownership |
+|---|---|
+| Swift, JVM core, Android, .NET Android, .NET Desktop | `LocalForm.recoverParent` / `RecoverParentAsync` (desktop `DesktopLocal`): use the current account-bound device key, read its entry and parent through its `KeyholeClient`, verify a fresh Apple or Google sign-in without keeping it, then sign recovery with the same key and expose the confirmed entry and role. Android and .NET Android forward the same operation. |
+| Browser | `BrowserDevice.recoverParent`: the original IndexedDB key and account hash, provider popup and local JWKS verification, then the same signed recovery calls. `BrowserDevice.answerCode` accepts a pasted join code and returns a sealed reply for the replacement. |
+| Recovered parent without a scanner | The same join code can be pasted into the phone answer path; JVM core also provides the key-only answer without a store, and .NET Desktop and browser produce the existing return link with a same-account token and a signed add. The replacement applies it with `take`, then sends the add with `keys/accept`. |
+| JS keyhole part | `keys/recovery` reads entry, role and current parent key; `keys/recover` compares that snapshot and atomically promotes the same child key and removes the former parent. The existing `removed` event goes to the product after commit. |
+| Team router | Team entries continue through section 12 recovery. The router rejects section 11 recovery for a team entry. |
+| Product | Chooses when to show recovery and how to handle removal. Standalone local sign-in and store restoration need no keyhole server. Device-independent data remains associated with the same entry or team. |
 
 ## The join code and the return link (contract 1.60, library 0.25.0; wire in docs/local-form.md)
 | Part | Functions | Reads / writes |

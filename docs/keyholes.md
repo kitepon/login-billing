@@ -151,6 +151,13 @@ A valid consent keeps 1.57's move and join as documented below. A QR made by 0.2
 
 **Errors** are `{ "error": code }` with the status above. Bad JSON, a role other than parent or child, or an add with fields of the wrong type is 400 `bad_request`; a malformed signer key or add signature is 403 `add_invalid`. A failing store is 500 `internal`. The handler never echoes input.
 
+## Recover an unavailable parent (contract 1.65 §11.13)
+
+- `keys/recovery {}` returns `{ entry, role, parent }` for a registered key. `parent` is the entry's current parent public point, or null.
+- `keys/recover { entry, parent }` is signed with the same key that read the snapshot. The client first verifies a fresh nonce-bound provider sign-in locally and rechecks its original key and account binding. The server verifies key possession, entry and parent. The token and account binding never travel to it.
+- A changed entry or parent returns `recovery_changed` (409); a missing registration returns `not_signed_in`; an already-parent signer cannot promote itself. Success returns `{ entry, role: "parent" }`. A read after a lost response can recognize success. The existing removed event reports only the removed parent, after commit. The team router requires the separate team recovery path.
+- A recovered parent can authorize a replacement using the existing signed add. For clients without a scanner, paste the replacement's join code and give it back the sealed return link. For key-only answers the reply's store is `none`; the add still requires the provider's token with the existing add nonce.
+
 ## A browser as a child (contract 1.57, library 0.24.0; 1.59, library 0.24.1)
 A browser is a device with a key and a keyhole like any other, but it cannot listen on the local network, so a phone admits it through the product's server. The server still checks no sign-in and no payment and keeps only keyholes. The browser's part is the web part (`@kitepon/login-billing/web`, `js/src/web`, one dependency: qrcode-generator 2.0.4). Paid state is the product's, not the library's.
 
