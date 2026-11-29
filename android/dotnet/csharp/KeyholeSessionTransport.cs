@@ -48,7 +48,10 @@ internal sealed class KeyholeSessionTransport
         using var request = new HttpRequestMessage(new HttpMethod(method), uri);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         request.Headers.Add("Login-Billing-Key", keyHeader);
-        request.Headers.Authorization = authorization?.Invoke(uri);
+        AuthenticationHeaderValue? credential;
+        try { credential = authorization?.Invoke(uri); }
+        catch (Exception) { throw new LoginBillingException("authorization_failed", 0); }
+        request.Headers.Authorization = credential;
         if (body is not null)
         {
             request.Content = new ByteArrayContent(body);
