@@ -126,7 +126,7 @@ class TeamServerE2ETest {
             }
             val wire = WireClient("$keyholeOrigin/p/", transport)
             recoverAndReplace(wire)
-            for (route in listOf("start", "me", "accept", "recovery", "recover", "leave")) {
+            for (route in listOf("start", "me", "accept", "admit", "recovery", "recover", "leave")) {
                 assertTrue("missing session route: $route", "/p/keys/$route" in paths)
             }
             assertEquals("bad_response", code {
@@ -207,6 +207,16 @@ class TeamServerE2ETest {
             assertEquals(childKey.pub(), add.signer)
             assertEquals(entry, replacement.sendAdd(add).entry)
             assertTrue(replacement.leave())
+
+            val browserKeys = MemoryDeviceKeys()
+            val browserKey = browserKeys.keyFor(provider, "same")
+            val browser = KeyholeClient(keyholeOrigin, appId, browserKeys, wire)
+            val id = Binding.b64u(randomBytes(16))
+            val now = clock.millis()
+            val exp = now + 60_000
+            val consent = AdmitConsent(id, exp, browserKey.sign("lbk1/admit-consent/$appId/${browserKey.pub()}/$id/$exp"))
+            child.admit(Keyholes.signAdd(appId, childKey, browserKey.pub(), "child", now), consent)
+            assertEquals(KeyholeEntry(entry, "child"), browser.me())
         }
     }
 
