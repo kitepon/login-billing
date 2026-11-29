@@ -1,4 +1,4 @@
-# Function diagram (library 0.29.2, contract 1.66)
+# Function diagram (library 0.29.3, contract 1.66)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 

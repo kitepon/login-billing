@@ -56,14 +56,15 @@ export function dataKeys(o: DataKeyConfig) {
     return { current: dk.current, keys };
   }
 
-  function rotate(id: string): Promise<number> {
-    return o.locked(id, async () => {
-      let n = 0;
-      await o.update(id, async (dk) => { n = dk.current + 1; return { current: n, items: [...dk.items, await newItem(id, n)] }; });
+  async function rotate(id: string): Promise<number> {
+    const n = await o.locked(id, async () => {
+      let next = 0;
+      await o.update(id, async (dk) => { next = dk.current + 1; return { current: next, items: [...dk.items, await newItem(id, next)] }; });
       drop(id);
-      await o.onRotated?.(id, n);
-      return n;
+      return next;
     });
+    await o.onRotated?.(id, n);
+    return n;
   }
 
   async function withDataKey<T>(id: string, fn: (k: DataKeys) => T | Promise<T>): Promise<T> {

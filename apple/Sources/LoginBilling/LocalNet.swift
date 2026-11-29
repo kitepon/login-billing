@@ -151,7 +151,7 @@ final class LocalServer: @unchecked Sendable {
     private var allowed: Set<String> = []
     private var channels: [ObjectIdentifier: LocalChannel] = [:]
     private var outcome: Result<LocalDelivery, LoginBillingError>?
-    private var waiter: CheckedContinuation<LocalDelivery, Error>?
+    private var waiter: (id: UUID, continuation: CheckedContinuation<LocalDelivery, Error>)?
     private var claimed = false
     /// 1.60: a return link took the one claim (as a connection's reply does with closed) and its answer is still to come.
     private var returning = false
@@ -272,8 +272,7 @@ final class LocalServer: @unchecked Sendable {
             guard !closed else { return (false, nil) }
             closed = true
             outcome = .success(.connection(reply, channel))
-            let w = waiter; waiter = nil
-            return (true, w)
+            return (true, takeWaiter())
         }
         // 1.38: only the winning call shuts the others down; a loser would cancel the winner's channel.
         guard won else { return channel.cancel() }
@@ -301,8 +300,7 @@ final class LocalServer: @unchecked Sendable {
     func answerReturn(_ result: Result<LocalOutcome, Error>) {
         let waiting: CheckedContinuation<LocalDelivery, Error>? = lock.withLock {
             outcome = .success(.returned(result))
-            defer { waiter = nil }
-            return waiter
+            return takeWaiter()
         }
         waiting?.resume(returning: .returned(result))
     }
@@ -322,8 +320,7 @@ final class LocalServer: @unchecked Sendable {
             guard !closed else { return (false, nil) }
             closed = true
             outcome = .failure(error)
-            let w = waiter; waiter = nil
-            return (true, w)
+            return (true, takeWaiter())
         }
         guard first else { return }
         shutdown(except: nil)
@@ -343,24 +340,36 @@ final class LocalServer: @unchecked Sendable {
         return (reply, channel)
     }
 
-    /// 1.60: what ended the request with a reply, from a connection or a return link; a second call, or a request that ended, throws.
+    /// Called under lock when a delivery or terminal error wins the wait.
+    private func takeWaiter() -> CheckedContinuation<LocalDelivery, Error>? {
+        guard let waiter else { return nil }
+        self.waiter = nil
+        claimed = true
+        return waiter.continuation
+    }
+
+    /// A wait can be cancelled independently of the live request and its single reply.
     func firstDelivery() async throws -> LocalDelivery {
-        try await withTaskCancellationHandler {
+        let id = UUID()
+        return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let ready: Result<LocalDelivery, LoginBillingError>? = lock.withLock {
-                    if claimed { return .failure(LoginBillingError(code: "request_gone")) }
-                    if let outcome { claimed = true; return outcome }
+                let ready: Result<LocalDelivery, Error>? = lock.withLock {
+                    if Task.isCancelled { return .failure(CancellationError()) }
+                    if claimed || waiter != nil { return .failure(LoginBillingError(code: "request_gone")) }
+                    if let outcome { claimed = true; return outcome.mapError { $0 as Error } }
                     if closed && !returning { return .failure(LoginBillingError(code: "request_gone")) }
-                    waiter = continuation
-                    claimed = true
+                    waiter = (id, continuation)
                     return nil
                 }
-                switch ready {
-                case .success(let r): continuation.resume(returning: r)
-                case .failure(let e): continuation.resume(throwing: e)
-                case nil: break
-                }
+                if let ready { continuation.resume(with: ready) }
             }
-        } onCancel: { finish(LoginBillingError(code: "request_gone")) }
+        } onCancel: {
+            let cancelled = lock.withLock {
+                guard let waiter, waiter.id == id else { return nil as CheckedContinuation<LocalDelivery, Error>? }
+                self.waiter = nil
+                return waiter.continuation
+            }
+            cancelled?.resume(throwing: CancellationError())
+        }
     }
 }
