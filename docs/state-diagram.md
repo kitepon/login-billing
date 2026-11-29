@@ -1,4 +1,4 @@
-# State diagram (library 0.29.2, contract 1.66)
+# State diagram (library 0.29.3, contract 1.66)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -32,6 +32,7 @@ Part names: JVM = JVM core (`android/core`, also used by android and .NET Androi
 | MAKING | the sheet done | registered, the 10 minutes start; JVM ends any earlier open request (`request_gone`) | LISTENING |
 | LISTENING | the last listening socket fails (1.44 F1) | `request_expired` | EXPIRED |
 | LISTENING | the first reply naming this request id | claimed | CHECKING |
+| LISTENING, CHECKING | Swift wait task is cancelled before its delivery | detach only that waiter; a new wait or return link can continue | same request state |
 | LISTENING | 10 minutes | `request_expired` | EXPIRED |
 | LISTENING | `close()` / `Dispose` | JVM and Swift `request_gone`; C# ObjectDisposedException | CLOSED |
 | LISTENING, CHECKING | `signOutLocal`, or `signInLocal` of another account or with nothing kept (serialized; JVM and Swift raise an epoch, C# settles the request) | nothing written | ENDED |
@@ -110,6 +111,8 @@ PARSE (`qr_invalid`; a QR without a token hash or a hello without `t`: `request_
 | Parent | Confirm a same-account device's QR or pasted code; replacement takes the signed add. | Replacement admitted or handed the parent role by existing `keys/accept` |
 
 Team keyhole routes use one transition from verified signed request to current membership policy to operation, under the same serialization. A denied policy changes no keyhole. A new eligible call uses a fresh signed nonce.
+
+The same serialization orders member removal, leave and team deletion with keyhole decisions and recovery. Removal first leaves no registered signer or target entry for recovery. Recovery first can admit the replacement, which is then deleted with the rest of the removed entry. Ordinary entries keep the section 11 operations.
 
 ## 6. A browser as a child (contract 1.57; docs/keyholes.md)
 

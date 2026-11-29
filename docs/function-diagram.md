@@ -1,4 +1,4 @@
-# Function diagram (library 0.29.2, contract 1.66)
+# Function diagram (library 0.29.3, contract 1.66)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -18,6 +18,8 @@ Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/librar
 | product (not in the library) | - | what is sold, prices, screens and wording, its own routes, the keyholes storage adapter | - |
 
 ## Server part (keyholes only)
+
+The team route handler and keyhole handler use the same store-level serialization for recovery and the removal of a member or team. The Swift `LocalRequest` owns the live request. A call to `awaitOutcome` or `awaitPaid` owns only its waiter.
 | Module | Functions | Depends on |
 |---|---|---|
 | shared `js/src/crypto.ts` | what keyholes uses: b64u / fromB64u, randomBytes, sha256, utf8 | WebCrypto |

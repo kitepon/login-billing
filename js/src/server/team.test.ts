@@ -1073,3 +1073,59 @@ test("a failed sponsored recovery write preserves the reference for a new signed
   assert.equal(s.store.records("replacement:").length, 0);
   assert.equal((await s.call(replacement, "team/recover", body)).body.error, "replacement_invalid");
 });
+
+for (const ending of ["team/remove", "team/leave", "team/delete"] as const) {
+  for (const acceptFirst of [false, true]) {
+    test(`${ending} and a recovered device accept in ${acceptFirst ? "accept-first" : "removal-first"} order`, async () => {
+      const s = setup();
+      const { rep, bob, inv } = await team3(s);
+      const replacement = await recoverPlan(s, inv, bob);
+      const add = { add: addOf(bob.R, replacement.d.pub, s.clock.t) };
+      const accept = () => s.call(replacement.d, "keys/accept", add);
+      const remove = () => s.call(ending === "team/leave" ? bob.d : rep.d, ending, { member: bob.entry });
+
+      // Pause the first write after its decision, before any of it reaches storage.
+      const write = s.store.write.bind(s.store);
+      let pauseWrite!: () => void;
+      let resumeWrite!: () => void;
+      let laterWrite!: () => void;
+      const paused = new Promise<void>((resolve) => { pauseWrite = resolve; });
+      const resume = new Promise<void>((resolve) => { resumeWrite = resolve; });
+      const nextWrite = new Promise<void>((resolve) => { laterWrite = resolve; });
+      let held = false;
+      s.store.write = async (ops) => {
+        const adding = ops.set.some(([key]) => key === replacement.d.pub);
+        const removing = ops.delete.includes(bob.d.pub);
+        if (!held && (acceptFirst ? adding : removing)) {
+          held = true;
+          pauseWrite();
+          await resume;
+        } else if (adding || removing) {
+          laterWrite();
+        }
+        write(ops);
+      };
+      const first = acceptFirst ? accept() : remove();
+      await paused;
+      const second = acceptFirst ? remove() : accept();
+      try {
+        // The queued operation cannot write while the first holds the store decision.
+        const early = await Promise.race([nextWrite.then(() => true), new Promise<false>((resolve) => setTimeout(() => resolve(false), 25))]);
+        assert.equal(early, false);
+      } finally {
+        resumeWrite();
+        await Promise.all([first, second]);
+      }
+      const accepted = await (acceptFirst ? first : second);
+      assert.equal(accepted.status, acceptFirst ? 200 : 403, JSON.stringify(accepted.body));
+      assert.equal((await (acceptFirst ? second : first)).status, 200);
+      assert.deepEqual(s.store.keys(bob.entry), []);
+      assert.equal(s.store.record("member:" + bob.entry), undefined);
+      assert.equal(s.store.record(`name:${bob.team}:${sha(bob.name)}`), undefined);
+      assert.deepEqual(s.store.records(`note:${bob.team}:${bob.entry}:`), []);
+      assert.equal(!!s.store.record("team:" + bob.team), ending !== "team/delete");
+      const event = s.events.find((e) => e.type === (ending === "team/delete" ? "team-deleted" : ending === "team/leave" ? "member-left" : "member-removed"));
+      assert.equal(event && "keys" in event && event.keys.includes(replacement.d.pub), acceptFirst);
+    });
+  }
+}

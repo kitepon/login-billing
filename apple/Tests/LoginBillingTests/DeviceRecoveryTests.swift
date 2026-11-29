@@ -66,10 +66,18 @@ struct DeviceRecoveryTests {
             } == "other_request")
         }
         #expect(!asked.value)
+        let waiting = Task { try await request.awaitOutcome() }
+        waiting.cancel()
+        do {
+            _ = try await waiting.value
+            Issue.record("the cancelled waiter returned an outcome")
+        } catch is CancellationError {}
         let reply = try await form.answerReplacementCode(code) { $0 == .child }
         let link = try #require(reply)
         let result = try await replacementForm.take(link)
         #expect(result.joined && result.paid == nil)
+        #expect(try await request.awaitOutcome().add?.key == result.add?.key)
+        #expect(await errorCode { _ = try await replacementForm.take(link) } == "request_gone")
         let add = try #require(result.add)
         #expect(add.signer == childPub)
         #expect(add.key == (try replacementKey.publicKey()))
