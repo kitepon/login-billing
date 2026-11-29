@@ -111,7 +111,7 @@ add
 | `keys/others` | `{}` | caller is a parent | 200 `{ removed: n }`; child: 403 `not_parent` |
 | `keys/leave` | `{}` | caller in an entry | 200 `{}` |
 | `keys/admit` (1.57) | `{ "add": {…}, "consent": { "id", "exp", "s" } }` | the caller is a parent and signs an add for a browser's key as a child, and carries that browser's own consent (1.59); see "admit" below | 200 `{ entry, role: "child" }` |
-| `keys/recovery` (1.66) | `{}` | registered caller | 200 `{ entry, role, parents, parent? }` |
+| `keys/recovery` (1.66) | `{}` | registered caller | 200 `{ entry, role, parent }` for zero or one parent, or `{ entry, role, parents }` for several |
 | `keys/recover` (1.66) | `{ entry, parents }` or legacy `{ entry, parent }` | registered child of this entry, matching the complete parent set | 200 `{ entry, role: "parent" }`; 403 `not_child`; 409 `recovery_changed` |
 | `keys/me` (1.57) | `{}` | the caller is a keyhole | 200 `{ entry, role }`; a key in no entry: 401 `not_signed_in` |
 
@@ -155,7 +155,7 @@ A valid consent keeps 1.57's move and join as documented below. A QR made by 0.2
 
 ## Recover an unavailable parent (contract 1.66 §11.13)
 
-- `keys/recovery {}` returns `{ entry, role, parents, parent? }` for a registered key. `parents` is the sorted array of current parent points, empty for no parent. For 0.29.0 clients `parent` is also returned when the set has zero or one element, as null or that element.
+- `keys/recovery {}` returns the 0.29.0 object `{ entry, role, parent }` when there is at most one parent. Its `parent` is a public point or null. A legacy entry with multiple parents returns `{ entry, role, parents }` with the complete sorted set of parent points.
 - `keys/recover { entry, parents }` (or the 0.29.0 single-parent body) is signed with the same key that read the snapshot. The client first verifies a fresh nonce-bound provider sign-in locally and rechecks its original key and account binding. The server verifies key possession, entry and exact parent set. The token and account binding never travel to it.
 - A changed entry or parent set returns `recovery_changed` (409); a missing registration returns `not_signed_in`; an already-parent signer cannot promote itself. Success returns `{ entry, role: "parent" }`. A read after a lost response can recognize success. The existing removed event is emitted per deleted parent after commit. The existing children are retained. The product explains that recovery signs out the prior parent devices. The team router requires the separate team recovery path.
 - A recovered parent can authorize a replacement using the existing signed add. For clients without a scanner, paste the replacement's join code and give it back the sealed return link. For key-only answers the reply's store is `none`; the add still requires the provider's token with the existing add nonce.

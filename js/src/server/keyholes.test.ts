@@ -669,7 +669,7 @@ test("recovery serializes competing children, removes just the expected parent, 
   const { entry } = (await s.call(parent, "start", { role: "parent" })).body;
   for (const d of [child, stranger]) {
     assert.equal((await s.call(d, "accept", { add: makeAdd(parent, d.pub, "child", s.clock.t) })).status, 200);
-    assert.deepEqual((await s.call(d, "recovery")).body, { entry, role: "child", parent: parent.pub, parents: [parent.pub] });
+    assert.deepEqual((await s.call(d, "recovery")).body, { entry, role: "child", parent: parent.pub });
     assert.deepEqual((await s.call(d, "me")).body, { entry, role: "child" });
   }
   const uses = [child, stranger].map((d) => signedReq(d, "POST", "/p/keys/recover", { entry, parent: parent.pub }, s.clock.t));
@@ -680,7 +680,7 @@ test("recovery serializes competing children, removes just the expected parent, 
   const loser = [child, stranger][1 - won]!;
   assert.deepEqual(await rs[won]!.json(), { entry, role: "parent" });
   assert.deepEqual(await rs[1 - won]!.json(), { error: "recovery_changed" });
-  assert.deepEqual((await s.call(winner, "recovery")).body, { entry, role: "parent", parent: winner.pub, parents: [winner.pub] });
+  assert.deepEqual((await s.call(winner, "recovery")).body, { entry, role: "parent", parent: winner.pub });
   assert.deepEqual((await s.call(loser, "me")).body, { entry, role: "child" });
   assert.deepEqual((await s.call(parent, "me")).body, { error: "not_signed_in" });
   assert.deepEqual(await (await s.kh.handle(uses[won]!)).json(), { error: "key_replayed" });
@@ -697,7 +697,7 @@ test("recovery requires the registered child and exact entry and still works wit
   assert.deepEqual((await s.call(child, "recover", { ...previous, entry: "another" })).body, { error: "recovery_changed" });
   await s.call(parent, "leave");
   assert.deepEqual((await s.call(child, "recover", previous)).body, { error: "recovery_changed" });
-  assert.deepEqual((await s.call(child, "recovery")).body, { entry, role: "child", parent: null, parents: [] });
+  assert.deepEqual((await s.call(child, "recovery")).body, { entry, role: "child", parent: null });
   assert.deepEqual((await s.call(child, "recover", { entry, parent: null })).body, { entry, role: "parent" });
   assert.equal(s.events.filter((e) => e.type === "removed").length, 1);
 });

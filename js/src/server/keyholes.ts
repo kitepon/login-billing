@@ -313,9 +313,13 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
     return {};
   }
 
+  async function parentKeys(entry: string): Promise<string[]> {
+    return (await store.keys(entry)).filter((hole) => hole.role === "parent").map((hole) => hole.key).sort();
+  }
+
   async function recovery({ entry, role }: Signed) {
-    const parents = (await store.keys(entry)).filter((hole) => hole.role === "parent").map((hole) => hole.key).sort();
-    return { entry, role, parents, ...(parents.length <= 1 ? { parent: parents[0] ?? null } : {}) };
+    const parents = await parentKeys(entry);
+    return { entry, role, ...(parents.length <= 1 ? { parent: parents[0] ?? null } : { parents }) };
   }
 
   async function recover(who: Signed, body: Record<string, unknown>, events: KeyholeEvent[]) {
@@ -332,7 +336,7 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
     }
     if (who.entry !== entry) return fail("recovery_changed");
     if (who.role !== "child") return fail("not_child");
-    const current = (await recovery(who)).parents;
+    const current = await parentKeys(who.entry);
     if (current.length !== expected.length || current.some((key, i) => key !== expected[i])) return fail("recovery_changed");
     await store.write({ set: [[who.key, { entry, role: "parent" }]], delete: current });
     for (const key of current) events.push({ type: "removed", entry, key, role: "parent" });
