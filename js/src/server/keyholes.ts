@@ -314,19 +314,28 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
   }
 
   async function recovery({ entry, role }: Signed) {
-    const parents = (await store.keys(entry)).filter((hole) => hole.role === "parent");
-    if (parents.length > 1) return fail("recovery_changed");
-    return { entry, role, parent: parents[0]?.key ?? null };
+    const parents = (await store.keys(entry)).filter((hole) => hole.role === "parent").map((hole) => hole.key).sort();
+    return { entry, role, parents, ...(parents.length <= 1 ? { parent: parents[0] ?? null } : {}) };
   }
 
   async function recover(who: Signed, body: Record<string, unknown>, events: KeyholeEvent[]) {
-    const { entry, parent } = body;
-    if (typeof entry !== "string" || (parent !== null && (typeof parent !== "string" || !PUB.test(parent) || !canonical(parent)))) return fail("bad_request");
+    const { entry, parent, parents } = body;
+    const point = (value: unknown): value is string => typeof value === "string" && PUB.test(value) && canonical(value);
+    if (typeof entry !== "string") return fail("bad_request");
+    let expected: string[];
+    if (parents !== undefined) {
+      if (parent !== undefined || !Array.isArray(parents) || !parents.every(point) || new Set(parents).size !== parents.length) return fail("bad_request");
+      expected = [...parents].sort();
+    } else {
+      if (parent !== null && !point(parent)) return fail("bad_request");
+      expected = parent === null ? [] : [parent];
+    }
     if (who.entry !== entry) return fail("recovery_changed");
     if (who.role !== "child") return fail("not_child");
-    if ((await recovery(who)).parent !== parent) return fail("recovery_changed");
-    await store.write({ set: [[who.key, { entry, role: "parent" }]], delete: parent === null ? [] : [parent] });
-    if (parent !== null) events.push({ type: "removed", entry, key: parent, role: "parent" });
+    const current = (await recovery(who)).parents;
+    if (current.length !== expected.length || current.some((key, i) => key !== expected[i])) return fail("recovery_changed");
+    await store.write({ set: [[who.key, { entry, role: "parent" }]], delete: current });
+    for (const key of current) events.push({ type: "removed", entry, key, role: "parent" });
     return { entry, role: "parent" };
   }
 

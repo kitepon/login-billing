@@ -16,8 +16,14 @@ struct DeviceRecoveryTests {
         let (oldKey, old) = try device()
         let (childKey, child) = try device()
         let (siblingKey, sibling) = try device()
+        let (legacyKey, legacy) = try device()
         _ = try await oldKey.use(provider: provider, subject: "acct-1", leave: {})
         let entry = try await old.start().entry
+        if provider == "apple" {
+            let legacyPub = try await legacyKey.use(provider: provider, subject: "acct-1", leave: {})
+            #expect(try await w.post("/test/legacy", ["entry": entry, "key": legacyPub]).0 == 200)
+            #expect(try await legacy.me().role == .parent)
+        }
         let childPub = try await childKey.use(provider: provider, subject: "acct-1", leave: {})
         let siblingPub = try await siblingKey.use(provider: provider, subject: "acct-1", leave: {})
         for (key, client) in [(childPub, child), (siblingPub, sibling)] {
@@ -38,6 +44,7 @@ struct DeviceRecoveryTests {
         #expect(await form.keptSignIn() == nil)
         #expect(try await sibling.me() == KeyholeEntry(entry: entry, role: .child))
         #expect(await errorCode { _ = try await old.me() } == "not_signed_in")
+        if provider == "apple" { #expect(await errorCode { _ = try await legacy.me() } == "not_signed_in") }
 
         let (replacementKey, replacement) = try device()
         let replacementForm = LF.device(clock: clock, keyholes: try LocalKeyholes(appId: E2E.appId, keys: replacementKey))

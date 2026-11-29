@@ -93,6 +93,13 @@ class TeamServerE2ETest {
             val old = KeyholeClient(base, appId, oldKeys, wire)
             val oldKey = oldKeys.keyFor(provider, "same")
             val entry = old.start().entry
+            val legacyKeys = MemoryDeviceKeys()
+            val legacy = KeyholeClient(base, appId, legacyKeys, wire)
+            if (provider == "google") {
+                val legacyPub = legacyKeys.keyFor(provider, "same").pub()
+                assertEquals(200, rawPost("/test/legacy", obj("entry" to entry, "key" to legacyPub)).first)
+                assertEquals("parent", legacy.me().role)
+            }
             val childKeys = MemoryDeviceKeys()
             val child = KeyholeClient(base, appId, childKeys, wire)
             val childKey = childKeys.keyFor(provider, "same")
@@ -125,6 +132,7 @@ class TeamServerE2ETest {
             assertEquals(entry, recovered.entry)
             assertEquals("parent", recovered.role)
             assertEquals("not_signed_in", code { old.me() })
+            if (provider == "google") assertEquals("not_signed_in", code { legacy.me() })
             assertEquals(null, store.get())
 
             val newKeys = MemoryDeviceKeys()
@@ -141,6 +149,25 @@ class TeamServerE2ETest {
             assertEquals("same", verifyIdentityToken(pt, provider, keySet, cfg.audiences, Keyholes.addNonce(id, add.signer)!!, clock.instant()).sub)
             assertEquals(entry, replacement.sendAdd(add).entry)
         }
+    }
+
+    @Test fun aGoogleMemberReplacesItsDeviceWithoutALiveInvite() = runBlocking {
+        val old = device().client
+        val proof = google("same-account")
+        val joined = old.create("Alice", proof)
+        val invite = old.invite(joined.team)
+        old.revokeInvite(joined.team, invite.id)
+        assertTrue(old.listInvites(joined.team).isEmpty())
+
+        val fresh = device().client
+        val recovered = fresh.recoverSponsored(joined.team, "Alice", proof,
+            authorize = { key -> old.authorizeReplacement(joined.team, key) }, removeOthers = true)
+        assertEquals(joined.entry, recovered.entry)
+        assertEquals("representative", fresh.me(joined.team).role)
+        assertEquals(joined.entry, old.me(joined.team).entry)
+        advance(73 * 3_600_000L)
+        assertEquals("not_signed_in", code { old.me(joined.team) })
+        assertEquals(joined.entry, fresh.me(joined.team).entry)
     }
 
     @Test fun createInviteAndQrThenJoinByTheQrAndByTheSamePhoneLink() = runBlocking {

@@ -140,10 +140,10 @@ export class BrowserDevice {
     return now;
   }
 
-  private async recoveryResponse(r: Response): Promise<Entry & { parent?: unknown }> {
-    const v = (await r.json().catch(() => ({}))) as { entry?: string; role?: Role; parent?: unknown; error?: string } | null;
+  private async recoveryResponse(r: Response): Promise<Entry & { parent?: unknown; parents?: unknown }> {
+    const v = (await r.json().catch(() => ({}))) as { entry?: string; role?: Role; parent?: unknown; parents?: unknown; error?: string } | null;
     if (r.ok && typeof v?.entry === "string" && (v.role === "parent" || v.role === "child")) {
-      return { entry: v.entry, role: v.role, parent: v.parent };
+      return { entry: v.entry, role: v.role, parent: v.parent, parents: v.parents };
     }
     throw new BrowserError(typeof v?.error === "string" ? v.error : "request_failed");
   }
@@ -153,13 +153,20 @@ export class BrowserDevice {
     const kept = await this.store.get();
     if (!kept) throw new BrowserError("no_key");
     const pub = await this.rawPub(kept.pair.publicKey);
-    const { entry, role, parent } = await this.recoveryResponse(await this.post("recovery", "{}", kept));
+    const { entry, role, parent, parents } = await this.recoveryResponse(await this.post("recovery", "{}", kept));
     if (role === "parent") return { entry, role };
-    if (parent !== null && typeof parent !== "string") throw new BrowserError("request_failed");
+    let expected: { parents: string[] } | { parent: string | null };
+    if (parents !== undefined) {
+      if (!Array.isArray(parents) || !parents.every((p): p is string => typeof p === "string")) throw new BrowserError("request_failed");
+      expected = parents.length > 1 ? { parents } : { parent: parents[0] ?? null };
+    } else {
+      if (parent !== null && typeof parent !== "string") throw new BrowserError("request_failed");
+      expected = { parent };
+    }
     const nonce = b64u(await sha256(utf8("lbk1-recover|" + b64u(randomBytes(16)))));
     if (await this.checkedAccount(o.provider, await o.signIn(nonce), nonce) !== kept.account) throw new BrowserError("other_account");
     const current = await this.requireKept(kept, pub);
-    const confirmed = await this.recoveryResponse(await this.post("recover", JSON.stringify({ entry, parent }), current));
+    const confirmed = await this.recoveryResponse(await this.post("recover", JSON.stringify({ entry, ...expected }), current));
     return { entry: confirmed.entry, role: confirmed.role };
   }
 

@@ -180,3 +180,32 @@ test("team recovery still requires a live team invite and rejects section 11 rec
   assert.equal((await recovery.me(team)).entry, entry);
   assert.equal((await recovery.me(team)).role, "representative");
 });
+
+test("a surviving browser device replaces its own existing team membership and retains the dataset after revoking the only invite", async () => {
+  const w = world();
+  const old = w.device();
+  const password = "correct horse battery";
+  const { team, entry } = await old.create("Alice", password);
+  const inv = await old.invite(team);
+  let link = "";
+  const page = new InvitePage({ appId: APP, teamUrl: ORIGIN + "/p/team/", team, invite: inv.secret, fetch: w.f, onQr: (q) => { link ||= q.link; } });
+  await page.start();
+  page.stop();
+  const sibling = w.device();
+  await sibling.recover(link, "Alice", password);
+  await old.dataKeys(team);
+  const data = await old.seal(team, "record", new TextEncoder().encode("retained"));
+  await old.revokeInvite(team, inv.id);
+  assert.deepEqual(await old.listInvites(team), []);
+  const replacement = w.device();
+  const authorize = (key: string) => old.authorizeReplacement(team, key);
+  await assert.rejects(replacement.recoverSponsored(team, "Alice", "wrong password", authorize), { code: "recover_failed" });
+  assert.deepEqual(await replacement.recoverSponsored(team, "Alice", password, authorize), { team, entry });
+  for (const device of [old, sibling, replacement]) {
+    const me = await device.me(team);
+    assert.equal(me.entry, entry);
+    assert.equal(me.role, "representative");
+    await device.dataKeys(team);
+    assert.equal(new TextDecoder().decode(await device.open(team, "record", data)), "retained");
+  }
+});

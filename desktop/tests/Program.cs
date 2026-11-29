@@ -590,13 +590,15 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             var device = new DeviceKeys(new MemoryDeviceKeyStore());
             var child = await device.ForAccountAsync("google", "subject-A");
             var previous = await new DeviceKeys(new MemoryDeviceKeyStore()).ForAccountAsync("google", "subject-A");
+            var second = await new DeviceKeys(new MemoryDeviceKeyStore()).ForAccountAsync("google", "subject-A");
+            var parents = new JsonArray(previous, second);
             var recovered = false;
             var keyTransport = new FakeHttp((request, body) =>
             {
                 Check(request.Headers.GetValues("Login-Billing-Key").Single().StartsWith("v1 k=" + child + " "), "1.65: recovery is signed with the existing key");
                 if (request.RequestUri!.AbsolutePath.EndsWith("/recovery"))
-                    return Reply(200, new JsonObject { ["entry"] = "old-entry", ["role"] = "child", ["parent"] = previous }.ToJsonString());
-                Check(JsonNode.DeepEquals(JsonNode.Parse(body), new JsonObject { ["entry"] = "old-entry", ["parent"] = previous }), "1.65: recovery body carries only the entry and parent");
+                    return Reply(200, new JsonObject { ["entry"] = "old-entry", ["role"] = "child", ["parents"] = parents.DeepClone() }.ToJsonString());
+                Check(JsonNode.DeepEquals(JsonNode.Parse(body), new JsonObject { ["entry"] = "old-entry", ["parents"] = parents.DeepClone() }), "1.66: recovery body carries the entry and both old parents");
                 recovered = true;
                 return Reply(200, "{\"entry\":\"old-entry\",\"role\":\"parent\"}");
             });

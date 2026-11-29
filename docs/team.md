@@ -39,10 +39,11 @@ Signed text (type `until`, in the docs/keyholes.md form): `"lbk1\nuntil\n" + app
 | `name:<team>:<nameHash>` | `{ entry }` |
 | `invite:<idHash>` | `{ team, member: <entry of its maker>, created }` (idHash = b64u(SHA-256(secret bytes))) |
 | `q:<qHash>` | `{ team, idHash, exp }` (qHash = b64u(SHA-256(q bytes)); kept 10 minutes, swept when past) |
-| `note:<team>:<entry>:<at>` | `{ team, entry, newKey, at, olderKeys: [pub], pendingOthers?: { at } }` (kept 30 days) |
+| `replacement:<hash>` | `{ team, entry, sponsor, key, exp }` (SHA-256 of the reference text, ten minutes) |
+| `note:<team>:<entry>:<at>` (invite) or `note:<team>:<entry>:<at>:<key>` (sponsored) | `{ team, entry, newKey, at, olderKeys: [pub], pendingOthers?: { at } }` (kept 30 days) |
 | `rate:<team>:<nameHash>`, `rateq:<qHash>`, `rateinv:<idHash>` | counters (below) |
 
-`TeamStore extends KeyholeStore`: `record(key)`, `records(prefix)` (all `[key, value]` whose key starts with prefix) and `write(ops)` with `ops = { set, delete, put?: [key, value][], remove?: key[] }`: one atomic, serialized write of keyholes and records together (deletes first, then sets and puts), `useOnce` as keyholes. The device-side counters are the only writes outside the one write of a change.
+`TeamStore extends KeyholeStore`: `record(key)`, `records(prefix)` (all `[key, value]` whose key starts with prefix) and `write(ops)` with `ops = { set, delete, put?: [key, value][], remove?: key[] }`: one atomic, serialized write of keyholes and records together (deletes first, then sets and puts), `useOnce` as keyholes. The rate counters and single-use records are written through the existing store operations.
 
 ## Routes (POST, JSON, every call a signed request except team/qr; under the product's prefix; answers carry `cache-control: no-store`)
 Common checks, in order: the signed request (docs/keyholes.md: `key_invalid`, `time_off`, `key_replayed`), then the route's own. A key in no entry may call `team/create`, `team/join`, `team/recover/begin`, `team/recover` only; the others answer 401 `not_signed_in`. `team` in a body is the team id.

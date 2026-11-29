@@ -383,31 +383,58 @@ public final class TeamClient: @unchecked Sendable {
     /// A new device of an existing member: the name and the proof open R, which signs this device's key in. Answers the team and the member's entry.
     /// 12.3 (0.27.1): with `removeOthers` R also signs keys/others before it is wiped (a lost device): the server holds it for recoveryHoldHours after this recovery, an older device can cancel it, and the device recovered here stays.
     public func recover(_ link: String, name: String, proof: TeamProof, removeOthers: Bool = false) async throws -> TeamEntry {
-        let l = try await linkOf(link), nameHash = try TeamCrypto.nameHash(appId: appId, team: l.team, name: name)
+        let l = try await linkOf(link)
+        return try await recoverWith(l.team, name: name, proof: proof, removeOthers: removeOthers) { _ in ("q", l.q) }
+    }
+
+    /// From a surviving device: authorize a replacement key for this device's own membership.
+    public func authorizeReplacement(_ team: String, key: String) async throws -> String {
+        struct Answer: Decodable { let replacement: String }
+        let answer: Answer = try await signed(team, "team/recover/authorize", ["team": team, "key": key])
+        guard Binding.fromCanonicalB64u(answer.replacement)?.count == 16 else { throw LoginBillingError(code: "bad_response") }
+        return answer.replacement
+    }
+
+    /// On the replacement: exchange the pending public key for the surviving device's reference, then prove the existing membership.
+    public func recoverSponsored(_ team: String, name: String, proof: TeamProof,
+                                 authorize: @Sendable (String) async throws -> String, removeOthers: Bool = false) async throws -> TeamEntry {
+        guard Binding.fromCanonicalB64u(team)?.count == 16 else { throw LoginBillingError(code: "qr_invalid") }
+        return try await recoverWith(team, name: name, proof: proof, removeOthers: removeOthers) { key in
+            let reference = try await authorize(key)
+            guard Binding.fromCanonicalB64u(reference)?.count == 16 else { throw LoginBillingError(code: "replacement_invalid") }
+            return ("replacement", reference)
+        }
+    }
+
+    private func recoverWith(_ team: String, name: String, proof: TeamProof, removeOthers: Bool,
+                             authorize: (String) async throws -> (field: String, reference: String)) async throws -> TeamEntry {
+        let nameHash = try TeamCrypto.nameHash(appId: appId, team: team, name: name)
         try Self.check(proof)
         let d = try keys.makePending(), pub = Keyholes.publicKey(of: d)
         var adopted = false
         defer { if !adopted { try? keys.discardPending(d) } }
         struct Begin: Decodable { let kind: String, v: String }
         struct Opened: Decodable { let entry: String, rpub: String, rblob: String }
-        let begin: Begin = try await post("team/recover/begin", ["team": l.team, "q": l.q, "nameHash": nameHash], key: d)
-        // an unknown name answers a password kind (docs/team.md): a proof of another kind fails the way a wrong proof does
+        let (field, reference) = try await authorize(pub)
+        var body = ["team": team, field: reference, "nameHash": nameHash]
+        let begin: Begin = try await post("team/recover/begin", body, key: d)
+        // An unknown invite-based name answers a password kind. A proof of another kind fails like a wrong proof.
         guard begin.kind == Self.kind(proof), let v = Binding.fromCanonicalB64u(begin.v), v.count == 32 else { throw LoginBillingError(code: "recover_failed") }
-        var proved = try await prove(proof, op: "recover", team: l.team, nameHash: nameHash, v: begin.v, q: l.q, signer: pub)
+        var proved = try await prove(proof, op: "recover", team: team, nameHash: nameHash, v: begin.v, q: reference, signer: pub)
         defer { proved.kenc.resetBytes(in: 0..<proved.kenc.count) }
-        struct Proof: Encodable { let team: String, q: String, nameHash: String; var kauth: String?, token: String? }
-        let opened: Opened = try await post("team/recover", Proof(team: l.team, q: l.q, nameHash: nameHash, kauth: proved.kauth, token: proved.token), key: d)
-        // R comes out of the blob, signs one add for this device's key and is wiped
-        try await openR(opened.rblob, kenc: proved.kenc, team: l.team, rpub: opened.rpub) { (r: P256.Signing.PrivateKey) async throws -> Void in
+        body["kauth"] = proved.kauth
+        body["token"] = proved.token
+        let opened: Opened = try await post("team/recover", body, key: d)
+        try await openR(opened.rblob, kenc: proved.kenc, team: team, rpub: opened.rpub) { (r: P256.Signing.PrivateKey) async throws -> Void in
             let add = try Keyholes.signAdd(appId: appId, key: pub, role: .child, issued: now(), signer: r)
             let accepted: KeyholeEntry = try await post("keys/accept", ["add": add], key: d)
             guard accepted.entry == opened.entry else { throw LoginBillingError(code: "bad_response") }
-            try keys.adopt(d, team: l.team, entry: opened.entry, nameHash: nameHash)
+            try keys.adopt(d, team: team, entry: opened.entry, nameHash: nameHash)
             adopted = true
-            // the device is in already, so a refusal here is thrown after the recovery stands
+            // The device is in already, so a refusal here is thrown after the recovery stands.
             if removeOthers { _ = try await post("keys/others", Empty(), key: r) as Empty }
         }
-        return TeamEntry(team: l.team, entry: opened.entry)
+        return TeamEntry(team: team, entry: opened.entry)
     }
 
     /// 12.3 cancel: an older device key of the member re-keys the membership (new R, new v, new record) and drops the recovery's new key. proof is the member's.

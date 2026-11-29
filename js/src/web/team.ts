@@ -326,22 +326,47 @@ export class TeamDevice {
   async recover(link: string, name: string, proof: TeamProof, removeOthers = false): Promise<{ team: string; entry: string }> {
     const l = parseTeamLink(link);
     if (!l) throw new BrowserError("link_invalid");
-    const nameHash = await nameHashOf(this.appId, l.team, await this.checked(name, proof));
-    return this.withPending(l.team, nameHash, async (pair, key, adopt) => {
+    return this.recoverWith(l.team, name, proof, removeOthers, async () => ["q", l.q]);
+  }
+
+  /** From a surviving device: authorize a replacement key for this device's own membership. */
+  async authorizeReplacement(team: string, key: string): Promise<string> {
+    const { replacement } = await this.call(team, "recover/authorize", { team, key });
+    if (typeof replacement !== "string" || !canon(replacement, 16)) throw new BrowserError("request_failed");
+    return replacement;
+  }
+
+  /** On the replacement: exchange the pending public key for the surviving device's reference, then prove the existing membership. */
+  async recoverSponsored(team: string, name: string, proof: TeamProof, authorize: (key: string) => Promise<string>, removeOthers = false) {
+    if (!canon(team, 16)) throw new BrowserError("link_invalid");
+    return this.recoverWith(team, name, proof, removeOthers, async (key) => {
+      const reference = await authorize(key);
+      if (!canon(reference, 16)) throw new BrowserError("replacement_invalid");
+      return ["replacement", reference];
+    });
+  }
+
+  private async recoverWith(team: string, name: string, proof: TeamProof, removeOthers: boolean,
+      authorize: (key: string) => Promise<["q" | "replacement", string]>): Promise<{ team: string; entry: string }> {
+    const nameHash = await nameHashOf(this.appId, team, await this.checked(name, proof));
+    return this.withPending(team, nameHash, async (pair, key, adopt) => {
+      const [field, reference] = await authorize(key);
+      const body = { team, [field]: reference, nameHash };
       const url = this.options.teamUrl;
-      const b = await this.post(url + "recover/begin", pair, { team: l.team, q: l.q, nameHash });
+      const b = await this.post(url + "recover/begin", pair, body);
       if (!canon(b.v, 32) || b.kind !== (typeof proof === "string" ? "password" : proof.provider)) throw new BrowserError("recover_failed");
-      const p = await prove(proof, this.appId, l.team, nameHash, b.v as string, await tokenNonce("recover", l.q, key));
+      const p = await prove(proof, this.appId, team, nameHash, b.v as string, await tokenNonce("recover", reference, key));
       try {
-        const a = await this.post(url + "recover", pair, { team: l.team, q: l.q, nameHash, ...p.secret });
-        const rpub = a.rpub, rblob = canon(a.rblob, 60);
-        if (typeof a.entry !== "string" || !canon(rpub, 65) || !rblob) throw new BrowserError("request_failed");
-        await withOpenedR(this.appId, l.team, p.kenc, rpub as string, rblob, key, Date.now() + this.offsetMs, async (add, r) => {
-          await this.post(this.options.keysUrl + "accept", pair, { add });
-          await adopt(a.entry as string);
+        const a = await this.post(url + "recover", pair, { ...body, ...p.secret });
+        const { entry, rpub } = a, rblob = canon(a.rblob, 60);
+        if (typeof entry !== "string" || !canon(rpub, 65) || !rblob) throw new BrowserError("request_failed");
+        await withOpenedR(this.appId, team, p.kenc, rpub as string, rblob, key, Date.now() + this.offsetMs, async (add, r) => {
+          const accepted = await this.post(this.options.keysUrl + "accept", pair, { add });
+          if (accepted.entry !== entry) throw new BrowserError("request_failed");
+          await adopt(entry);
           if (removeOthers) await this.post(this.options.keysUrl + "others", await r(), {});
         });
-        return { team: l.team, entry: a.entry };
+        return { team, entry };
       } finally { p.kenc.fill(0); }
     });
   }

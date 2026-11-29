@@ -1,6 +1,7 @@
 package dev.kitepon.loginbilling.core
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -12,7 +13,8 @@ import java.security.SecureRandom
 import java.time.Clock
 
 @Serializable
-internal class KeyholeRecovery(val entry: String, val role: String, val parent: String?) {
+internal class KeyholeRecovery(val entry: String, val role: String, val parent: String? = null, val parents: List<String>? = null) {
+    fun parentSet(): List<String> = parents ?: listOfNotNull(parent)
     fun result() = KeyholeEntry(entry, role)
 }
 
@@ -65,7 +67,9 @@ class KeyholeClient(origin: String, private val appId: String, private val keys:
         val answer = caller.post("keys/recover", {
             buildJsonObject {
                 put("entry", snapshot.entry)
-                put("parent", snapshot.parent?.let(::JsonPrimitive) ?: JsonNull)
+                val parents = snapshot.parentSet()
+                if (parents.size <= 1) put("parent", parents.firstOrNull()?.let(::JsonPrimitive) ?: JsonNull)
+                else put("parents", JsonArray(parents.map(::JsonPrimitive)))
             }
         }, recoveryKey(pub)) {
             keys.keptFor(provider, subject)?.takeIf { it.pub() == pub } ?: throw LoginBillingException("account_changed")

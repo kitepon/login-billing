@@ -948,3 +948,53 @@ test("a ticket used by two claims at once is spent once", async () => {
   const [x, y] = await Promise.all([claimAs(s, team, "bob", { ticket }), claimAs(s, team, "bob", { ticket })]);
   assert.deepEqual([x.r.status, y.r.status].sort(), [200, 403].sort(), JSON.stringify([x.r.body, y.r.body]));
 });
+
+test("a registered team child authorizes only its own current membership and a fresh replacement key", async () => {
+  const s = setup();
+  const { rep, bob, inv } = await team3(s);
+  const issued = await s.call(bob.d, "team/recover/authorize", { team: bob.team, key: bob.d.pub });
+  assert.equal(issued.body.error, "already_in_entry");
+  const next = fresh(), other = fresh();
+  assert.equal((await s.call(bob.R, "team/recover/authorize", { team: bob.team, key: next.pub })).body.error, "not_allowed");
+
+  const { replacement } = (await s.call(bob.d, "team/recover/authorize", { team: bob.team, key: next.pub })).body;
+  const recovery = { team: bob.team, nameHash: sha(bob.name), replacement };
+  assert.equal((await s.call(other, "team/recover/begin", recovery)).body.error, "replacement_invalid");
+  assert.equal((await s.call(next, "team/recover/begin", { ...recovery, nameHash: sha(rep.name) })).body.error, "replacement_invalid");
+  assert.equal((await s.call(next, "team/join", { ...recovery, q: replacement })).body.error, "qr_expired");
+  const newTeam = await create(s, "other");
+  assert.equal((await s.call(next, "team/recover/begin", { ...recovery, team: newTeam.team })).body.error, "replacement_invalid");
+  assert.equal((await s.call(bob.d, "team/recover/authorize", { team: newTeam.team, key: next.pub })).body.error, "not_member");
+
+  assert.equal((await s.call(rep.d, "team/invite/revoke", { id: inv.id })).status, 200);
+  assert.deepEqual((await s.call(next, "team/recover/begin", recovery)).body, { kind: "password", v: bob.v });
+  assert.equal((await s.call(next, "team/recover", { ...recovery, kauth: rid(32) })).body.error, "recover_failed");
+  const proof = { ...recovery, kauth: bob.kauth };
+  const concurrent = await Promise.all([s.call(next, "team/recover", proof), s.call(next, "team/recover", proof)]);
+  assert.deepEqual(concurrent.map((result) => result.status).sort(), [200, 403]);
+  const success = concurrent.find((result) => result.status === 200)!;
+  assert.deepEqual(success.body, { entry: bob.entry, rpub: bob.R.pub, rblob: bob.rblob });
+  assert.equal((await s.call(next, "team/recover", proof)).body.error, "replacement_invalid");
+  assert.equal((await s.call(next, "keys/accept", { add: addOf(bob.R, next.pub, s.clock.t) })).status, 200);
+  for (const d of [bob.d, next]) {
+    const { entry, role } = (await s.call(d, "team/me")).body;
+    assert.deepEqual({ entry, role }, { entry: bob.entry, role: "member" });
+  }
+});
+
+test("expired team replacement references and references whose sponsor no longer belongs cannot recover", async () => {
+  const s = setup();
+  const rep = await create(s);
+  const next = fresh();
+  const sponsor = async () => (await s.call(rep.d, "team/recover/authorize", { team: rep.team, key: next.pub })).body.replacement;
+  const body = { team: rep.team, nameHash: sha(rep.name), replacement: await sponsor() };
+  s.clock.t += 600_000;
+  assert.equal((await s.call(next, "team/recover/begin", body)).body.error, "replacement_invalid");
+  await s.teams.sweep();
+  assert.equal(s.store.records("replacement:").length, 0);
+  body.replacement = await sponsor();
+  assert.equal((await s.call(next, "team/recover/begin", body)).status, 200);
+  await s.call(rep.d, "keys/leave");
+  assert.equal((await s.call(next, "team/recover", { ...body, kauth: rep.kauth })).body.error, "replacement_invalid");
+  assert.equal(s.store.keyhole(next.pub), undefined);
+});
