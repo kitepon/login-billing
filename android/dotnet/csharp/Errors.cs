@@ -10,4 +10,3 @@ public sealed class LoginBillingException(string code, int status, int? reason =
     public int? Reason { get; } = reason;
     public string? Detail { get; } = detail;
 }
-
