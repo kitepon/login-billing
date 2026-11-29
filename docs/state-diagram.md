@@ -1,4 +1,4 @@
-# State diagram (library 0.28.2, contract 1.64)
+# State diagram (library 0.29.0, contract 1.65)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -97,6 +97,17 @@ PARSE (`qr_invalid`; a QR without a token hash or a hello without `t`: `request_
 - Signed request guards: key_invalid, time_off (exit: one retry with the server's now), key_replayed (exit: a new nonce), not_signed_in (exit: start, or a parent's QR). accept guards: add_not_yours, add_invalid (1.49: also a self-add), signer_not_parent (1.49: also a child's add; exit: the product says so on its screen, the QR read by the parent), time_off, add_used (exit for each: a new QR read by the parent). others by a child: not_parent (exit: a parent). Every guard protects against a stranger or a replay moving or adding a keyhole; each leaves by a new signed call. 1.48: high-s or non-canonical signatures and keys are key_invalid / add_invalid (exit: the part signs again, always low s); the wanting device's add without the phone's same-account pt is no add (exit: a new QR read by the person's own phone).
 
 - 1.57: `keys/admit` and `keys/me` guards and the browser device: section 6. A browser's key is always a child; it reaches PARENT only by a hand-over add like any child, never by admit.
+
+### 5a. Recover an unavailable parent (1.65)
+| From | Trigger and writes | To |
+|---|---|---|
+| Registered child | Explicit recovery reads entry and parent under the existing signed key; ordinary sign-in and calls never start this transition. | Checking identity |
+| Checking identity | Cancellation, invalid token, different account, or changed local key: write nothing. | Previous local state; choose recovery again |
+| Checking identity | Fresh verified account matches original key binding; sign request for the read entry and parent. | Pending server result |
+| Pending server result | Key removed or entry/parent changed: no keyhole write. | Refresh entry and role before a new choice; use another registered device if this key is gone |
+| Pending server result | Still a child of the expected entry with the expected parent: promote this child and delete only that parent in a single write. Emit the old parent's removal after commit. | Parent, same key and entry |
+| Pending server result | Response lost: read current role with the same key. | Parent if the write committed; otherwise retry explicitly |
+| Parent | Confirm a same-account device's QR or pasted code; replacement takes the signed add. | Replacement admitted or handed the parent role by existing `keys/accept` |
 
 ## 6. A browser as a child (contract 1.57; docs/keyholes.md)
 

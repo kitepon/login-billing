@@ -663,3 +663,41 @@ test("admit 1.59: a spent consent stays spent until its exp is past, so it canno
   assert.deepEqual(await call(parent, "admit", { add: makeAdd(parent, child.pub, "child", clock.t + 1), consent: c }), refused, "a browser that left needs a new consent");
   assert.equal((await call(parent, "admit", { add: makeAdd(parent, child.pub, "child", clock.t + 2), consent: consentFor(child, rid(), exp) })).status, 200);
 });
+
+test("recovery serializes competing children, removes just the expected parent, and rejects replay", async () => {
+  const s = setup();
+  const { entry } = (await s.call(parent, "start", { role: "parent" })).body;
+  for (const d of [child, stranger]) {
+    assert.equal((await s.call(d, "accept", { add: makeAdd(parent, d.pub, "child", s.clock.t) })).status, 200);
+    assert.deepEqual((await s.call(d, "recovery")).body, { entry, role: "child", parent: parent.pub });
+    assert.deepEqual((await s.call(d, "me")).body, { entry, role: "child" });
+  }
+  const uses = [child, stranger].map((d) => signedReq(d, "POST", "/p/keys/recover", { entry, parent: parent.pub }, s.clock.t));
+  const rs = await Promise.all(uses.map((req) => s.kh.handle(req)));
+  assert.deepEqual(rs.map((r) => r.status).sort(), [200, 409]);
+  const won = rs.findIndex((r) => r.ok);
+  const winner = [child, stranger][won]!;
+  const loser = [child, stranger][1 - won]!;
+  assert.deepEqual(await rs[won]!.json(), { entry, role: "parent" });
+  assert.deepEqual(await rs[1 - won]!.json(), { error: "recovery_changed" });
+  assert.deepEqual((await s.call(winner, "recovery")).body, { entry, role: "parent", parent: winner.pub });
+  assert.deepEqual((await s.call(loser, "me")).body, { entry, role: "child" });
+  assert.deepEqual((await s.call(parent, "me")).body, { error: "not_signed_in" });
+  assert.deepEqual(await (await s.kh.handle(uses[won]!)).json(), { error: "key_replayed" });
+  assert.deepEqual(s.events.filter((e) => e.type === "removed"), [{ type: "removed", entry, key: parent.pub, role: "parent" }]);
+});
+
+test("recovery requires the registered child and exact entry and still works without a parent", async () => {
+  const s = setup();
+  const { entry } = (await s.call(parent, "start", { role: "parent" })).body;
+  await s.call(child, "accept", { add: makeAdd(parent, child.pub, "child", s.clock.t) });
+  const previous = { entry, parent: parent.pub };
+  assert.deepEqual((await s.call(stranger, "recover", previous)).body, { error: "not_signed_in" });
+  assert.deepEqual((await s.call(parent, "recover", previous)).body, { error: "not_child" });
+  assert.deepEqual((await s.call(child, "recover", { ...previous, entry: "another" })).body, { error: "recovery_changed" });
+  await s.call(parent, "leave");
+  assert.deepEqual((await s.call(child, "recover", previous)).body, { error: "recovery_changed" });
+  assert.deepEqual((await s.call(child, "recovery")).body, { entry, role: "child", parent: null });
+  assert.deepEqual((await s.call(child, "recover", { entry, parent: null })).body, { entry, role: "parent" });
+  assert.equal(s.events.filter((e) => e.type === "removed").length, 1);
+});

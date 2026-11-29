@@ -265,6 +265,37 @@ public actor LocalForm {
         _ = try await signIn(provider, nonce: localNonce(prefix: "lbl2", id: Binding.b64u(seams.ids().id)))
     }
 
+    /// Recover the same entry with the registered key and a fresh, read-only check of its bound account.
+    public func recoverParent(_ provider: String, using client: KeyholeClient) async throws -> KeyholeEntry {
+        guard let keys = keyholes?.keys, let pub = try keys.publicKey() else { throw LoginBillingError(code: "no_key") }
+        let before = try await client.recovery(key: pub)
+        if before.role == .parent { return before.result }
+        let nonce = localNonce(prefix: "lbk1-recover", id: Keyholes.newNonce())
+        let own = try await identify(provider, nonce: nonce)
+        guard let key = try keys.privateKey(provider: provider, subject: own.subject),
+              Keyholes.publicKey(of: key) == pub else { throw LoginBillingError(code: "other_account") }
+        return try await client.recover(before, key: pub, provider: provider, subject: own.subject)
+    }
+
+    /// Answer a pasted replacement code with a sealed key-only return link after confirmation.
+    public func answerReplacementCode(_ text: String, confirm: @Sendable (KeyholeRole) async -> Bool) async throws -> String? {
+        let code = try LocalCode.parse(text, allow: seams.allow)
+        guard let w = code.wantingAppId, let target = code.deviceKey, let role = code.role.flatMap(KeyholeRole.init(rawValue:)),
+              let provider = Self.provider(of: code.token) else { throw LoginBillingError(code: "request_invalid") }
+        let sub = try await verify(code.token, provider: provider, nonce: localNonce(prefix: "lbl2", id: code.qr.id)).sub
+        guard let kh = keyholes, let kept = try kh.keys.privateKey(provider: provider, subject: sub) else { throw LoginBillingError(code: "other_account") }
+        let pub = Keyholes.publicKey(of: kept)
+        guard await confirm(role) else { return nil }
+        guard let raw = Binding.fromCanonicalB64u(pub) else { throw LoginBillingError(code: "no_key") }
+        let own = try await identify(provider, nonce: Keyholes.addNonce(id: code.qr.id, signer: raw))
+        guard own.subject == sub, let key = try kh.keys.privateKey(provider: provider, subject: sub),
+              Keyholes.publicKey(of: key) == pub else { throw LoginBillingError(code: "other_account") }
+        var reply = LocalReply(id: code.qr.id, s: "none")
+        reply.pt = own.token
+        reply.add = try Keyholes.signAdd(appId: kh.appId, key: target, role: role, issued: Int64(seams.now().timeIntervalSince1970 * 1000), signer: key)
+        return try LocalReturn.link(wantingAppId: w, id: code.qr.id, key: code.qr.key, reply: JSONEncoder().encode(reply))
+    }
+
     /// 1.48: the sign-in's account decides the key, not the product.
     private func switchKey(_ provider: String, _ subject: String) async -> String? { await keyholes?.switchTo(provider: provider, subject: subject) }
 

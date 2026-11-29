@@ -704,7 +704,7 @@ class LocalPhone(
     private suspend fun prepare(id: String, t: String, k: String?, role: String?, own: () -> Pair<String, String>?, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): Prepared? {
         val claims = withContext(Dispatchers.IO) {
             try { verifyIdentityToken(t, "google", jwks.keys("google"), audiences, localNonce("lbl2", id), clock.instant()) }
-            catch (e: LoginBillingException) { if (e.code == "request_invalid" && issuerOf(t) in appleIssuers) throw LoginBillingException("other_account") else throw e }
+            catch (e: LoginBillingException) { if (e.code == "request_invalid" && identityProvider(t) == "apple") throw LoginBillingException("other_account") else throw e }
         }
         val checked = own()?.takeIf { it.first == "google" } ?: throw LoginBillingException("signin_required")
         if (claims.sub != checked.second) throw LoginBillingException("other_account")
@@ -781,10 +781,14 @@ class LocalPhone(
         return LocalAnswered.Taken
     }
 
-    private val appleIssuers = listOf("https://appleid.apple.com")
-
-    // Unverified: it only picks the name of a refusal that is already decided (the token did not pass as Google's).
-    private fun issuerOf(token: String): String? = try {
-        localJsonOf(String(Binding.fromB64u(token.split('.')[1])!!, Charsets.UTF_8)).str("iss")
-    } catch (_: Exception) { null }
 }
+
+// The issuer only selects a verifier. The verifier checks it again after verifying the signature.
+internal fun identityProvider(token: String): String? = try {
+    val issuer = localJsonOf(String(Binding.fromB64u(token.split('.')[1])!!, Charsets.UTF_8)).str("iss")
+    when (issuer) {
+        "https://appleid.apple.com" -> "apple"
+        "https://accounts.google.com", "accounts.google.com" -> "google"
+        else -> null
+    }
+} catch (_: Exception) { null }

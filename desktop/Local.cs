@@ -86,6 +86,21 @@ public static class LocalProofs
         catch (Exception e) when (IsBadInput(e)) { throw new LoginBillingException("request_invalid"); }
     }
 
+    // The unverified issuer selects a verifier, which checks it after verifying the signature.
+    internal static string IdentityProvider(string token)
+    {
+        try
+        {
+            return Split(token, "request_invalid").Payload["iss"]?.GetValue<string>() switch
+            {
+                "https://appleid.apple.com" => "apple",
+                "https://accounts.google.com" or "accounts.google.com" => "google",
+                _ => throw Invalid("request_invalid")
+            };
+        }
+        catch (Exception e) when (IsBadInput(e)) { throw Invalid("request_invalid"); }
+    }
+
     // Malformed input surfaces as one of these from base64, JSON, the node accessors and the crypto classes; 1.38: NullReferenceException is a claim or part that is missing or null.
     internal static bool IsBadInput(Exception e) => e is FormatException or JsonException or InvalidOperationException or InvalidCastException or ArgumentException or CryptographicException or NullReferenceException;
 

@@ -16,6 +16,23 @@ public struct KeyholeEntry: Decodable, Equatable, Sendable {
     public let role: KeyholeRole
 }
 
+struct KeyholeRecovery: Decodable {
+    let entry: String
+    let role: KeyholeRole
+    let parent: String?
+
+    var result: KeyholeEntry { KeyholeEntry(entry: entry, role: role) }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        entry = try fields.decode(String.self, forKey: .entry)
+        role = try fields.decode(KeyholeRole.self, forKey: .role)
+        parent = try fields.decode(String?.self, forKey: .parent)
+    }
+
+    private enum CodingKeys: String, CodingKey { case entry, role, parent }
+}
+
 /// The client of the keyholes routes (contract 1.47, docs/keyholes.md): every call is a signed request (Login-Billing-Key) to the product's base.
 /// The key is never sent to another origin. Nothing here logs; no key, signature or nonce goes into an error.
 public final class KeyholeClient: @unchecked Sendable {
@@ -47,7 +64,12 @@ public final class KeyholeClient: @unchecked Sendable {
 
     /// The Login-Billing-Key value for a product's own HTTP stack: only for the configured origin, and nil when the device has no key.
     public func header(method: String, url: URL, body: Data) -> String? {
-        guard homeAudience(of: url) == audience, let key = try? keys.privateKey(),
+        guard let key = try? keys.privateKey() else { return nil }
+        return header(method: method, url: url, body: body, key: key)
+    }
+
+    private func header(method: String, url: URL, body: Data, key: P256.Signing.PrivateKey) -> String? {
+        guard homeAudience(of: url) == audience,
               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         let path = (parts.percentEncodedPath.isEmpty ? "/" : parts.percentEncodedPath) + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")
         let pub = Keyholes.publicKey(of: key), t = clock() + lock.withLock { offset }, nonce = Keyholes.newNonce()
@@ -62,6 +84,36 @@ public final class KeyholeClient: @unchecked Sendable {
 
     /// The first device of an entry, its one parent. Answers the new entry. 1.49: call it only when the person chooses "start here" on the first device; the library never calls it.
     public func start() async throws -> KeyholeEntry { try await post("keys/start", ["role": "parent"]) }
+
+    /// The entry and current server-side role of this device's registered key.
+    public func me() async throws -> KeyholeEntry { try await post("keys/me", Empty()) }
+
+    func recovery(key: String) async throws -> KeyholeRecovery {
+        try await post("keys/recovery", Empty(), signing: { try self.requireKey(key) })
+    }
+
+    func recover(_ snapshot: KeyholeRecovery, key: String, provider: String, subject: String) async throws -> KeyholeEntry {
+        struct Body: Encodable {
+            let snapshot: KeyholeRecovery
+            func encode(to encoder: Encoder) throws {
+                var fields = encoder.container(keyedBy: CodingKeys.self)
+                try fields.encode(snapshot.entry, forKey: .entry)
+                try fields.encode(snapshot.parent, forKey: .parent)
+            }
+            enum CodingKeys: String, CodingKey { case entry, parent }
+        }
+        return try await post("keys/recover", Body(snapshot: snapshot), signing: {
+            guard let bound = try self.keys.privateKey(provider: provider, subject: subject),
+                  Keyholes.publicKey(of: bound) == key else { throw LoginBillingError(code: "account_changed") }
+            return bound
+        })
+    }
+
+    private func requireKey(_ pub: String) throws -> P256.Signing.PrivateKey {
+        let key = try keys.privateKey()
+        guard Keyholes.publicKey(of: key) == pub else { throw LoginBillingError(code: "account_changed") }
+        return key
+    }
 
     /// The wanting device sends the parent's add (the reply's `add`). Answers the entry the key went into.
     public func sendAdd(_ add: Add) async throws -> KeyholeEntry { try await post("keys/accept", ["add": add]) }
@@ -87,10 +139,11 @@ public final class KeyholeClient: @unchecked Sendable {
     }
 
     /// One retry on time_off: the offset becomes the server's now minus this clock, and the call is signed again with a new nonce.
-    private func post<B: Encodable, R: Decodable>(_ route: String, _ body: B) async throws -> R {
+    private func post<B: Encodable, R: Decodable>(_ route: String, _ body: B, signing: (() throws -> P256.Signing.PrivateKey)? = nil) async throws -> R {
         let bytes = try JSONEncoder().encode(body), url = base.appending(path: route)
         for attempt in 0..<2 {
-            guard let value = header(method: "POST", url: url, body: bytes) else { throw LoginBillingError(code: "key_missing") }
+            let value = try signing.map { try header(method: "POST", url: url, body: bytes, key: $0()) } ?? header(method: "POST", url: url, body: bytes)
+            guard let value else { throw LoginBillingError(code: "key_missing") }
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")

@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { createHash, createPublicKey, verify } from "node:crypto";
+import { createDecipheriv, createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from "node:crypto";
 import { createKeyholes, MemoryKeyholeStore, KeyholeError } from "../server/index.js";
-import { BrowserDevice, BrowserError, MemoryKeyStore, type KeyStore, type Provider } from "./index.js";
+import { BrowserDevice, BrowserError, MemoryKeyStore, type BrowserDeviceOptions, type KeyStore, type Provider } from "./index.js";
 
 const APP = "dev.example.app";
 const ORIGIN = "https://api.example.com";
@@ -17,17 +17,22 @@ const jwt = (claims: Record<string, unknown>) => [part({ alg: "RS256", kid: "k1"
 const nonceOf = (id: string, key: string) => createHash("sha256").update("lbw1|" + id + "|" + key).digest("base64url");
 
 /** The server side of me and leave: the library's keyholes behind a fetch. */
-function world() {
+function world(identity?: BrowserDeviceOptions["identity"]) {
   const store = new MemoryKeyholeStore();
   const kh = createKeyholes({ appId: APP, origin: ORIGIN, store });
   const calls: string[] = [];
+  const bodies: unknown[] = [];
+  let dropRecovery = false;
   const fakeFetch = (async (input: string, init: RequestInit) => {
     const u = new URL(input);
     calls.push(u.pathname);
-    return kh.handle({ method: init.method!, path: u.pathname + u.search, headers: new Headers(init.headers), body: new TextEncoder().encode(init.body as string) });
+    bodies.push(JSON.parse(String(init.body)));
+    const response = await kh.handle({ method: init.method!, path: u.pathname + u.search, headers: new Headers(init.headers), body: new TextEncoder().encode(init.body as string) });
+    if (dropRecovery && u.pathname.endsWith("/recover") && response.ok) throw new Error("response lost after commit");
+    return response;
   }) as unknown as typeof fetch;
-  const device = (store: KeyStore = new MemoryKeyStore()) => new BrowserDevice(APP, store, { keysUrl: KEYS, fetch: fakeFetch });
-  return { store, kh, calls, device };
+  const device = (store: KeyStore = new MemoryKeyStore()) => new BrowserDevice(APP, store, { keysUrl: KEYS, fetch: fakeFetch, identity });
+  return { store, kh, calls, bodies, device, dropNextRecoveryResponse: () => { dropRecovery = true; } };
 }
 
 /** A fake sign-in: the token carries the nonce it was asked for and the subject. */
@@ -280,5 +285,69 @@ test("the web part imports nothing from node: and reaches the server part only t
     const text = readFileSync(new URL(f, dir), "utf8");
     assert.ok(!/from "node:|require\(/.test(text), f);
     assert.ok(!/from "\.\.\/server/.test(text), f);
+  }
+});
+
+test("existing Apple and Google browser registrations recover without writing local state and admit a replacement by pasted code", async () => {
+  const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwk = { ...rsa.publicKey.export({ format: "jwk" }), kid: "k1" };
+  for (const provider of ["google", "apple"] as const) {
+    const issue = (nonce: string, sub = "my-account", options: Record<string, unknown> = {}) => {
+      const iat = Math.floor(Date.now() / 1000) - 1;
+      const issuer = provider === "google" ? "https://accounts.google.com" : "https://appleid.apple.com";
+      const data = [part({ alg: "RS256", kid: "k1" }), part({ iss: issuer, aud: "web", exp: iat + 600, iat, sub, nonce, ...options })].join(".");
+      return data + "." + b64u(sign("sha256", Buffer.from(data), rsa.privateKey));
+    };
+    const w = world({ audiences: { google: ["web"], apple: ["web"] }, fetch: async () => Response.json({ keys: [jwk] }) });
+    const disk = new MemoryKeyStore();
+    const oldClient = w.device(disk);
+    await oldClient.makeRequest({ provider, signIn: async (nonce) => issue(nonce) });
+    const before = (await oldClient.pub())!;
+    const prior = w.device(), sibling = w.device(), replacement = w.device();
+    await Promise.all([prior, sibling, replacement].map((d) => d.makeRequest({ provider, signIn: async (nonce) => issue(nonce) })));
+    const parent = (await prior.pub())!, other = (await sibling.pub())!, target = (await replacement.pub())!;
+    w.store.write({ set: [[before, { entry: "E", role: "child" }], [parent, { entry: "E", role: "parent" }], [other, { entry: "E", role: "child" }]], delete: [] });
+    const upgraded = w.device(disk);
+    const recover = (signIn: (nonce: string) => Promise<string>) => upgraded.recoverParent({ provider, signIn });
+
+    await assert.rejects(recover(async () => { throw new BrowserError("signin_cancelled"); }), { code: "signin_cancelled" });
+    await assert.rejects(recover(async (nonce) => issue(nonce, "different-account")), { code: "other_account" });
+    await assert.rejects(recover(async (nonce) => issue(nonce, "my-account", { aud: "wrong-app" })), { code: "token_invalid" });
+    await assert.rejects(recover(async () => issue("wrong-nonce")), { code: "token_invalid" });
+    await assert.rejects(recover(async (nonce) => issue(nonce, "my-account", { exp: 1 })), { code: "token_invalid" });
+    await assert.rejects(recover(async (nonce) => issue(nonce).replace(/\.[^.]+$/, ".YQ")), { code: "token_invalid" });
+    assert.equal(await upgraded.pub(), before);
+    assert.equal((await upgraded.me())?.role, "child");
+    assert.ok(!w.calls.some((route) => route.endsWith("/recover")));
+
+    w.dropNextRecoveryResponse();
+    await assert.rejects(recover(async (nonce) => issue(nonce)), /response lost after commit/);
+    assert.deepEqual(w.bodies[w.bodies.length - 1], { entry: "E", parent });
+    assert.deepEqual(await recover(async () => { throw new Error("already recovered"); }), { entry: "E", role: "parent" });
+    assert.equal(await upgraded.pub(), before);
+    assert.equal(await prior.me(), undefined);
+    assert.deepEqual(await sibling.me(), { entry: "E", role: "child" });
+
+    const linkKey = randomBytes(16), id = b64u(randomBytes(16));
+    const nonce = createHash("sha256").update("lbl2|" + id).digest("base64url");
+    const code = "https://login-billing.kitepon.dev/join/" + APP + "#lbc1:" +
+      part({ v: 1, id, k: b64u(linkKey), a: ["192.168.1.2"], p: 4321, t: issue(nonce), dk: target, r: "parent", w: APP });
+    assert.equal(await upgraded.answerCode(code, { provider, signIn: async () => { throw new Error("declined"); } }, () => false), undefined);
+    const link = await upgraded.answerCode(code, { provider, signIn: async (n) => issue(n) }, (role) => role === "parent");
+    assert.ok(link?.startsWith("https://login-billing.kitepon.dev/join/" + APP + "#lbr1:" + id + "."));
+    const sealed = Buffer.from(link!.split(".").at(-1)!, "base64url");
+    const gcm = createDecipheriv("aes-128-gcm", linkKey, sealed.subarray(0, 12));
+    gcm.setAAD(Buffer.from("lbl2|" + id + "|reply"));
+    gcm.setAuthTag(sealed.subarray(-16));
+    const reply = JSON.parse(Buffer.concat([gcm.update(sealed.subarray(12, -16)), gcm.final()]).toString("utf8"));
+    assert.equal(reply.s, "none");
+    assert.equal(reply.add.signer, before);
+    assert.equal(reply.add.key, target);
+    const bytes = JSON.stringify({ add: reply.add });
+    const header = await replacement.header("POST", KEYS + "accept", bytes);
+    const response = await w.kh.handle({ method: "POST", path: "/p/keys/accept", headers: { "Login-Billing-Key": header }, body: new TextEncoder().encode(bytes) });
+    assert.deepEqual(await response.json(), { entry: "E", role: "parent" });
+    assert.deepEqual(await upgraded.me(), { entry: "E", role: "child" });
+    assert.deepEqual(await sibling.me(), { entry: "E", role: "child" });
   }
 });

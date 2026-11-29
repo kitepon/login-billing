@@ -211,7 +211,7 @@ class LocalForm(
     suspend fun signInLocal(provider: String) {
         if (provider != "google" && provider != "apple") throw LoginBillingException("provider_unsupported")
         val nonce = Binding.b64u(randomBytes(16))
-        val claims = withContext(Dispatchers.IO) { verifyIdentityToken(ownToken(provider, nonce), provider, jwks.keys(provider), ownAudiences(provider), nonce, clock.instant()) }
+        val (_, claims) = identify(provider, nonce)
         keyFor(provider, claims.sub)
         synchronized(lock) {
             val old = kept()
@@ -220,6 +220,47 @@ class LocalForm(
             endOpen()
             store.set(buildJsonObject { put("p", provider); put("sub", claims.sub) }.toString())
         }
+    }
+
+    /** Recover the same entry with the registered key and a fresh, read-only check of its bound account. */
+    suspend fun recoverParent(provider: String, client: KeyholeClient): KeyholeEntry {
+        val keys = keyholes?.keys ?: throw LoginBillingException("no_key")
+        val pub = keys.current()?.pub() ?: throw LoginBillingException("no_key")
+        val before = client.recovery(pub)
+        if (before.role == "parent") return before.result()
+        val (_, claims) = identify(provider, localNonce("lbk1-recover", Binding.b64u(randomBytes(16))))
+        if (keys.keptFor(provider, claims.sub)?.pub() != pub) throw LoginBillingException("other_account")
+        return client.recover(before, pub, provider, claims.sub)
+    }
+
+    private suspend fun identify(provider: String, nonce: String): Pair<String, IdentityClaims> = withContext(Dispatchers.IO) {
+        val token = ownToken(provider, nonce)
+        token to verifyIdentityToken(token, provider, jwks.keys(provider), ownAudiences(provider), nonce, clock.instant())
+    }
+
+    /** Answer a pasted replacement code with a sealed key-only return link after confirmation. */
+    suspend fun answerReplacementCode(text: String, confirm: suspend (role: String) -> Boolean): String? {
+        val code = parseCode(text)
+        val w = code.wantingAppId ?: throw LoginBillingException("request_invalid")
+        val target = code.deviceKey ?: throw LoginBillingException("request_invalid")
+        val role = code.role ?: throw LoginBillingException("request_invalid")
+        val provider = identityProvider(code.token) ?: throw LoginBillingException("request_invalid")
+        val subject = withContext(Dispatchers.IO) {
+            verifyIdentityToken(code.token, provider, jwks.keys(provider), config.audiences, localNonce("lbl2", code.qr.id), clock.instant()).sub
+        }
+        val kh = keyholes ?: throw LoginBillingException("no_key")
+        val pub = kh.keys.keptFor(provider, subject)?.pub() ?: throw LoginBillingException("other_account")
+        if (!confirm(role)) return null
+        val nonce = Keyholes.addNonce(code.qr.id, pub) ?: throw LoginBillingException("no_key")
+        val (token, own) = identify(provider, nonce)
+        val signer = kh.keys.keptFor(provider, subject)?.takeIf { own.sub == subject && it.pub() == pub }
+            ?: throw LoginBillingException("other_account")
+        val add = Keyholes.signAdd(kh.appId, signer, target, role, clock.millis())
+        val reply = buildJsonObject {
+            put("v", 1); put("id", code.qr.id); put("s", "none"); put("pt", token)
+            put("add", wireJson.encodeToJsonElement(Add.serializer(), add))
+        }
+        return makeReturnLink(w, code.qr.id, code.qr.key, reply.toString())
     }
 
     /** 1.52: the open request's own sign-in kept through signInLocal's keep (same account: the paid record stays; another: it replaces it), then the request ends. */

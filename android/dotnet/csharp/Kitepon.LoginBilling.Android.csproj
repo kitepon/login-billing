@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Kitepon.LoginBilling</RootNamespace>
     <PackageId>Kitepon.LoginBilling.Android</PackageId>
-    <Version>0.28.2</Version>
+    <Version>0.29.0</Version>
     <Authors>kitepon</Authors>
     <Description>login-billing for .NET Android: the local form (Google and Apple sign-in, Play purchases checked between the person's own devices) and the keyholes, through the library's Kotlin android part.</Description>
     <LibVersion>$(Version)</LibVersion>

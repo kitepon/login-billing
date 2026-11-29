@@ -25,7 +25,12 @@ public sealed class Keyholes(Context context, string baseUrl, string appId, stri
 {
     private readonly DotnetKeyholes kh = new(context.ApplicationContext ?? context, baseUrl, appId, storageName);
 
-    private static KeyholeEntry Entry(string? json) => JsonSerializer.Deserialize(json!, Wire.Default.KeyholeEntry)!;
+    internal static KeyholeEntry Entry(string? json) => JsonSerializer.Deserialize(json!, Wire.Default.KeyholeEntry)!;
+
+    internal DotnetKeyholes Native => kh;
+
+    /// <summary>The entry and current server-side role of the original device key.</summary>
+    public async Task<KeyholeEntry> MeAsync() => Entry(await Calls.Call(kh.Me));
 
     /// <summary>For the product's own HTTP stack: the value of the Login-Billing-Key header for a request to <paramref name="url"/>, signed now. Null for any other origin than baseUrl's, and while no key is kept.</summary>
     public string? Header(string method, string url, byte[]? body = null) => kh.Header(method, url, body);

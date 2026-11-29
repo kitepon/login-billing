@@ -1,6 +1,6 @@
 // Keyholes (contract 1.47, docs/keyholes.md): a device is known by its own key. The store holds only entry ids, public keys with roles and used numbers.
 // WebCrypto only (Node >= 22 and workerd). No node: imports. Nothing is ever logged and no input is echoed.
-import { b64u, fromB64u, randomBytes, sha256, utf8 } from "./crypto.js";
+import { b64u, fromB64u, randomBytes, sha256, utf8 } from "../crypto.js";
 
 export type KeyholeRole = "parent" | "child";
 export interface Keyhole { entry: string; role: KeyholeRole }
@@ -16,7 +16,7 @@ export interface KeyholeStore {
   useOnce(id: string, untilMs: number): Maybe<boolean>;
 }
 
-/** For tests only (1.48): it does not serialize concurrent requests, which a product's store must (docs/keyholes.md "The store"). Expired used-number records are dropped on the next call. */
+/** For tests only (1.48): it has no cross-process serialization, which a product sharing storage must provide (docs/keyholes.md "The store"). Expired used-number records are dropped on the next call. */
 export class MemoryKeyholeStore implements KeyholeStore {
   private holes = new Map<string, Keyhole>();
   private used = new Map<string, number>();
@@ -67,7 +67,7 @@ export interface KeyholesConfig {
 export interface Keyholes {
   /** For the product's own routes: `{ entry, key, role }` or a thrown KeyholeError. */
   verify(request: KeyholeRequest): Promise<{ entry: string; key: string; role: KeyholeRole }>;
-  /** keys/start, keys/accept, keys/admit, keys/others, keys/leave, keys/me (matched on the end of the path). */
+  /** keys/start, keys/accept, keys/admit, keys/others, keys/leave, keys/me, keys/recovery, keys/recover (matched on the end of the path). */
   handle(request: KeyholeRequest): Promise<Response>;
   /** The signed-request check alone (0.27.0, for the team routes): the key, its keyhole if it has one, and the request's nonce. A key in no entry is no error here. */
   signed(request: KeyholeRequest): Promise<{ key: string; hole: Keyhole | undefined; nonce: string }>;
@@ -80,12 +80,14 @@ const STATUS = {
   key_replayed: 401,
   not_signed_in: 401,
   not_parent: 403,
+  not_child: 403,
   add_not_yours: 403,
   add_invalid: 403,
   consent_invalid: 403,
   signer_not_parent: 403,
   not_found: 404,
   already_in_entry: 409,
+  recovery_changed: 409,
   add_used: 409,
   internal: 500,
 } as const;
@@ -114,7 +116,7 @@ const CONSENT_AHEAD_MS = 1_200_000;
 const HEADER = /^v1 k=([A-Za-z0-9_-]{87}) t=(0|[1-9][0-9]{0,14}) n=([A-Za-z0-9_-]{22}) s=([A-Za-z0-9_-]{86})$/;
 const PUB = /^[A-Za-z0-9_-]{87}$/;
 const SIG = /^[A-Za-z0-9_-]{86}$/;
-const ROUTE = /\/keys\/(start|accept|admit|others|leave|me)$/;
+const ROUTE = /\/keys\/(start|accept|admit|others|leave|me|recovery|recover)$/;
 const utf8Strict = new TextDecoder("utf-8", { fatal: true });
 
 const buf = (b: Uint8Array): ArrayBuffer => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
@@ -171,6 +173,14 @@ export function readAdd(body: Record<string, unknown>): Add {
   return { key, role, issued, signer, s };
 }
 
+// Serialize the reads and writes of mutating routes sharing a store in this process.
+const mutations = new WeakMap<KeyholeStore, Promise<void>>();
+function mutate<T>(store: KeyholeStore, run: () => Promise<T>): Promise<T> {
+  const result = (mutations.get(store) ?? Promise.resolve()).then(run);
+  mutations.set(store, result.then(() => undefined, () => undefined));
+  return result;
+}
+
 export function createKeyholes(config: KeyholesConfig): Keyholes {
   const { appId, store, onEvent } = config;
   const now = config.now ?? Date.now;
@@ -207,20 +217,19 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
 
   const newEntry = () => b64u(random(16));
 
-  async function start(key: string, hole: Keyhole | undefined, body: Record<string, unknown>) {
+  async function start(key: string, hole: Keyhole | undefined, body: Record<string, unknown>, events: KeyholeEvent[]) {
     if (!isRole(body.role)) return fail("bad_request");
     if (hole) return fail("already_in_entry");
     if (body.role !== "parent") return fail("not_parent");
     const entry = newEntry();
     await store.write({ set: [[key, { entry, role: "parent" }]], delete: [] });
-    await emit([{ type: "added", entry, key, role: "parent" }]);
+    events.push({ type: "added", entry, key, role: "parent" });
     return { entry, role: "parent" };
   }
 
   /** The tail shared by accept and admit (1.49, 11.12): one parent per entry. `role` "parent" is a hand-over: the key becomes the entry's parent and the signer a child. A parent of another entry brings that entry's devices along as children; its old entry is gone (joined). */
-  async function join(key: string, role: KeyholeRole, signer: string, E: string) {
+  async function join(key: string, role: KeyholeRole, signer: string, E: string, events: KeyholeEvent[]) {
     const cur = await store.keyhole(key);
-    const events: KeyholeEvent[] = [];
     const ops: KeyholeOps = { set: [[key, { entry: E, role }]], delete: [] };
     if (role === "parent") ops.set.push([signer, { entry: E, role: "child" }]);
     if (!cur) {
@@ -236,7 +245,6 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
       events.push({ type: "joined", from: cur.entry, into: E });
     }
     if (ops.set.length) await store.write(ops);
-    await emit(events);
     return { entry: E, role };
   }
 
@@ -254,12 +262,12 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
     return into;
   }
 
-  async function accept(key: string, body: Record<string, unknown>) {
+  async function accept(key: string, body: Record<string, unknown>, events: KeyholeEvent[]) {
     const add = readAdd(body);
     if (add.key !== key) return fail("add_not_yours");
     if (add.key === add.signer) return fail("add_invalid"); // 1.49: a parent never adds itself (as a child it would leave its entry with no parent)
     const into = await takeAdd(add);
-    return join(key, add.role, add.signer, into.entry);
+    return join(key, add.role, add.signer, into.entry, events);
   }
 
   /** 1.59: the browser's own consent (body.consent), verified under the key being admitted; undefined on any fault. It is not spent here. */
@@ -274,7 +282,7 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
   }
 
   /** 1.57: a browser's key is admitted as a child by a parent through the product's server; the caller is the parent, the add names the browser's key. 1.59: and the browser's own consent. */
-  async function admit(key: string, body: Record<string, unknown>) {
+  async function admit(key: string, body: Record<string, unknown>, events: KeyholeEvent[]) {
     const add = readAdd(body);
     if (!(await importPub(add.key))) return fail("bad_request");
     if (add.role !== "child" || add.key === key) return fail("add_invalid");
@@ -286,22 +294,40 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
     const into = await takeAdd(add);
     // Spent last: a refusal above leaves it usable until exp; the record is per (appId, key, id), whatever the exp.
     if (!(await store.useOnce(`c:${b64u(await sha256(utf8([appId, add.key, consent.id].join("\n"))))}`, consent.exp))) return fail("consent_invalid");
-    return join(add.key, "child", key, into.entry);
+    return join(add.key, "child", key, into.entry, events);
   }
 
-  async function others({ entry, key, role }: Signed) {
+  async function others({ entry, key, role }: Signed, events: KeyholeEvent[]) {
     if (role !== "parent") return fail("not_parent");
     const gone = (await store.keys(entry)).filter((h) => h.key !== key);
     if (gone.length) await store.write({ set: [], delete: gone.map((h) => h.key) });
-    await emit(gone.map((h): KeyholeEvent => ({ type: "removed", entry, key: h.key, role: h.role })));
+    for (const h of gone) events.push({ type: "removed", entry, key: h.key, role: h.role });
     return { removed: gone.length };
   }
 
-  async function leave({ entry, key, role }: Signed) {
+  async function leave({ entry, key, role }: Signed, events: KeyholeEvent[]) {
     const last = (await store.keys(entry)).every((h) => h.key === key);
     await store.write({ set: [], delete: [key] });
-    await emit([{ type: "removed", entry, key, role }, ...(last ? [{ type: "emptied", entry } as const] : [])]);
+    events.push({ type: "removed", entry, key, role });
+    if (last) events.push({ type: "emptied", entry });
     return {};
+  }
+
+  async function recovery({ entry, role }: Signed) {
+    const parents = (await store.keys(entry)).filter((hole) => hole.role === "parent");
+    if (parents.length > 1) return fail("recovery_changed");
+    return { entry, role, parent: parents[0]?.key ?? null };
+  }
+
+  async function recover(who: Signed, body: Record<string, unknown>, events: KeyholeEvent[]) {
+    const { entry, parent } = body;
+    if (typeof entry !== "string" || (parent !== null && (typeof parent !== "string" || !PUB.test(parent) || !canonical(parent)))) return fail("bad_request");
+    if (who.entry !== entry) return fail("recovery_changed");
+    if (who.role !== "child") return fail("not_child");
+    if ((await recovery(who)).parent !== parent) return fail("recovery_changed");
+    await store.write({ set: [[who.key, { entry, role: "parent" }]], delete: parent === null ? [] : [parent] });
+    if (parent !== null) events.push({ type: "removed", entry, key: parent, role: "parent" });
+    return { entry, role: "parent" };
   }
 
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
@@ -310,14 +336,29 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
     try {
       const route = req.method.toUpperCase() === "POST" ? ROUTE.exec(req.path.split("?")[0]!)?.[1] : undefined;
       if (!route) return fail("not_found");
-      if (route === "others" || route === "leave" || route === "me") {
+      if (route === "me") {
         const who = await verify(req);
         parseBody(req);
-        return json(200, route === "others" ? await others(who) : route === "leave" ? await leave(who) : { entry: who.entry, role: who.role });
+        return json(200, { entry: who.entry, role: who.role });
       }
-      const { key, hole } = await check(req);
-      const body = parseBody(req);
-      return json(200, route === "start" ? await start(key, hole, body) : route === "admit" ? await admit(key, body) : await accept(key, body));
+      const events: KeyholeEvent[] = [];
+      const answer = await mutate(store, async () => {
+        if (route === "others" || route === "leave" || route === "recovery" || route === "recover") {
+          const who = await verify(req);
+          const body = parseBody(req);
+          if (route === "others") return others(who, events);
+          if (route === "leave") return leave(who, events);
+          if (route === "recovery") return recovery(who);
+          return recover(who, body, events);
+        }
+        const { key, hole } = await check(req);
+        const body = parseBody(req);
+        if (route === "start") return start(key, hole, body, events);
+        if (route === "admit") return admit(key, body, events);
+        return accept(key, body, events);
+      });
+      await emit(events);
+      return json(200, answer);
     } catch (e) {
       if (e instanceof KeyholeError) return json(e.status, e.body());
       return json(STATUS.internal, { error: "internal" });

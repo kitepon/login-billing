@@ -1,11 +1,11 @@
 // The team model (contract 1.64 section 12, docs/team.md). WebCrypto only (Node >= 22 and workerd). No node: imports.
 // The server keeps per member a one-way name hash, a role and one secret record wrapped through the master-key window; it checks an identity token inside one request
 // and keeps nothing of it. Nothing is ever logged and no input is echoed: errors carry codes only.
-import { b64u, fromB64u, randomBytes, sha256, utf8 } from "./crypto.js";
+import { b64u, fromB64u, randomBytes, sha256, utf8 } from "../crypto.js";
 import { dataKeys, zero, type DataKeys, type DkRec } from "./datakeys.js";
 import { refuse, TeamError } from "./errors.js";
 import { canonical, importPub, KeyholeError, parseBody, readAdd, verifies, type Keyholes, type KeyholeRequest } from "./keyholes.js";
-import { tokenChecker, type Provider } from "./token.js";
+import { tokenChecker, type Provider } from "../identity.js";
 import type { TeamOps, TeamStore } from "./teamstore.js";
 import type { KeyWindow } from "./window.js";
 
@@ -72,7 +72,7 @@ export interface Teams {
 
 const MIN = 60_000, HOUR = 3_600_000, DAY = 86_400_000;
 const Q_MS = 10 * MIN, ADD_WINDOW_MS = 10 * MIN, NOTE_MS = 30 * DAY, UNTIL_SKEW_MS = 10 * MIN, UNTIL_CAP_MS = 400 * DAY, LOCK_FIRST_MS = 15 * MIN, LOCK_MAX_MS = 24 * HOUR;
-const ROUTE = /\/(team\/(create|claim|qr|join|recover\/begin|recover|cancel-recovery|rekey|invite\/revoke|invite\/list|invite|role|remove|leave|delete|until|me|key)|keys\/(start|accept|admit|others|leave|me))$/;
+const ROUTE = /\/(team\/(create|claim|qr|join|recover\/begin|recover|cancel-recovery|rekey|invite\/revoke|invite\/list|invite|role|remove|leave|delete|until|me|key)|keys\/(start|accept|admit|others|leave|me|recovery|recover))$/;
 const HEAD_K = /^v1 k=([A-Za-z0-9_-]{87}) /;
 
 interface TeamRec { team: string; rep: string; salt: string; lastActive: number; until: Until | MigrationUntil | null; dk: DkRec; created: number }
@@ -108,7 +108,7 @@ export function createTeams(config: TeamsConfig): Teams {
   const random = config.random ?? randomBytes;
   if (!config.rules || !Number.isInteger(config.rules.inactiveDays) || config.rules.inactiveDays < 1) throw new Error("teams: rules.inactiveDays is required (a whole number of days, at least 1; there is no default)");
   const rules = { inviteNeedsPaid: config.rules.inviteNeedsPaid ?? true, rotateDays: config.rules.rotateDays ?? 30, recoveryHoldHours: config.rules.recoveryHoldHours ?? 72, keyCacheSeconds: Math.min(Math.max(config.rules.keyCacheSeconds ?? 0, 0), 600), inactiveDays: config.rules.inactiveDays };
-  const checkToken = tokenChecker({ audiences: config.audiences, ...(config.fetch ? { fetch: config.fetch } : {}), now });
+  const checkToken = tokenChecker({ audiences: config.audiences, ...(config.fetch ? { fetch: config.fetch } : {}), now }, refuse);
   const holdMs = rules.recoveryHoldHours * HOUR;
 
   const get = async <T>(key: string): Promise<T | undefined> => (await store.record(key)) as T | undefined;
@@ -612,7 +612,7 @@ export function createTeams(config: TeamsConfig): Teams {
   async function keysRoute(route: string, req: KeyholeRequest): Promise<Response> {
     const k = kPub(req);
     const callerHole = k ? await store.keyhole(k) : undefined;
-    if (route === "admit" && (await isTeamEntry(callerHole?.entry))) return refuse("team_entry");
+    if ((route === "admit" || route === "recovery" || route === "recover") && (await isTeamEntry(callerHole?.entry))) return refuse("team_entry");
     if (route === "accept") {
       let signer: string | undefined, role: unknown;
       try { const add = (parseBody(req).add ?? {}) as Record<string, unknown>; signer = typeof add.signer === "string" ? add.signer : undefined; role = add.role; } catch { /* section 11 answers bad_request */ }

@@ -1,4 +1,4 @@
-export { BrowserDevice, KEY_HEADER, type BrowserDeviceOptions, type BrowserRequest, type Provider, type Role } from "./device.js";
+export { BrowserDevice, KEY_HEADER, type BrowserDeviceOptions, type BrowserRequest, type BrowserSignIn, type Provider, type Role } from "./device.js";
 export { IndexedDbKeyStore, MemoryKeyStore, type KeyStore, type StoredKey } from "./keystore.js";
 export { qrSvg } from "./qr.js";
 export { signInApple, signInGoogle, type AppleOptions, type GoogleOptions } from "./signin.js";
