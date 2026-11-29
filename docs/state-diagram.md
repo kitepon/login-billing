@@ -1,4 +1,4 @@
-# State diagram (library 0.29.1, contract 1.66)
+# State diagram (library 0.29.2, contract 1.66)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -109,6 +109,8 @@ PARSE (`qr_invalid`; a QR without a token hash or a hello without `t`: `request_
 | Pending server result | Response lost: read current role with the same key. | Parent if the write committed; otherwise retry explicitly |
 | Parent | Confirm a same-account device's QR or pasted code; replacement takes the signed add. | Replacement admitted or handed the parent role by existing `keys/accept` |
 
+Team keyhole routes use one transition from verified signed request to current membership policy to operation, under the same serialization. A denied policy changes no keyhole. A new eligible call uses a fresh signed nonce.
+
 ## 6. A browser as a child (contract 1.57; docs/keyholes.md)
 
 ### 6a. The browser device (js/src/web)
@@ -149,6 +151,8 @@ State 1's request (OPEN) gains one more way to end: `take(text)`. From OPEN: a r
 ### 7b. The phone's `answer` on a code
 PARSE (`qr_invalid`) -> TOKEN (provider's keys, issuer, audience, expiry, nonce = `lbl2|id`: `request_invalid`, `request_expired`, `other_request`; an Apple token on a Google phone: `other_account`) -> SAME_ACCOUNT (`signin_required`, `other_account`) -> KEYS (`dk` a point and `r` a role, both or neither: `request_invalid`) -> CONFIRM (role; false: DECLINED, nothing sent) -> RECHECK (`signin_required`, `other_account`) -> STORE -> REPLY (`pt`, add) -> OWN (1.61, 0.25.1: an address of the code is one of this phone's own interface addresses: RETURN_LINK at once with no cause, no connect; no `w`: `qr_invalid`) -> LAN: CONNECT (a failure goes on to LINK) -> HELLO (at most 5 s; none goes on to LINK) -> SEND -> TAKEN (at most 5 s): Taken | NoPurchase; a close with no `taken` after the send: `device_refused`; no `taken` in time: LINK -> RETURN_LINK (`<w>` present) or `unreachable_same_wifi`. The exit of every refusal: the person fixes the cause and the wanting device makes a new code. Nothing is kept on the phone.
 
+For a keyed code, TOKEN first verifies a fresh proof with the nonce for the presented request id, key and role. A missing or mismatched binding exits before confirmation or signing. The wanting device obtains a new bound code while the request remains open, or opens a fresh request.
+
 ### 7c. Why the phone's LAN try did not answer (contract 1.61; docs/local-form.md)
 0.28.2: every exit to `not_answering` or `unreachable_same_wifi` also carries the counts-only line (error detail for a QR, the app's log for a QR and a code); no state changes.
 On the phone, from CONNECT (a QR's step 3, or a code's LAN try) when no address answers. Guards, in order: DENIED (the platform refuses this app's local network access: Apple's DNS-SD -65570, or the connect waiting with the path's reason `localNetworkDenied`; Android's SecurityException or EPERM): `local_network_denied` (exit: the person turns the permission on in Settings; the wanting device makes a new QR); IN_NETWORK (an address of the QR is inside an interface address and prefix of the phone): `not_answering` (refused or timed out; with a code also a connection that was made and then said nothing or sent no taken in 5 seconds; exit: the other device lets the app through its firewall or security software, or its network is made private; then a new QR); else `unreachable_same_wifi` (exit: both devices on the same network (the same LAN); a new QR). Each names what it tells the person: the first is the phone's own permission, the second the other device's blocking, the third the networks. A QR ends with the code as the error; a code (1.60) ends with RETURN_LINK and the same code beside it (`ReturnLink.cause`), so the product can show both the button and the text; a code with no wanting app id ends with the code as the error. Every transition leaves by a new QR or code.
@@ -161,7 +165,8 @@ States of one member entry: NONE (no entry), MEMBER (R parent, devices children)
 | NONE | `team/join` with a live q of a live invite whose maker still has the right, a paid team (when `inviteNeedsPaid`), a free name, a valid add and proof | the entry, member, name, secret | MEMBER |
 | NONE | `team/join` refused: `qr_expired`, `invite_invalid`, `team_not_paid`, `name_taken`, `add_invalid`, `add_used`, `token_invalid` | nothing | NONE (exit: a new QR, another name, a new add) |
 | MEMBER with a surviving device | The registered child key signs `team/recover/authorize` for the replacement public key | A hashed reference for the same membership, valid for ten minutes | REPLACEMENT AUTHORIZED |
-| REPLACEMENT AUTHORIZED | The replacement signs begin and recover, the reference is valid and the original member proof passes | Spend the reference and write the existing recovery note | RECOVERING |
+| REPLACEMENT AUTHORIZED | The replacement signs begin and recover, the reference is valid and the original member proof passes | Atomically remove the reference and write the existing recovery note | RECOVERING |
+| REPLACEMENT AUTHORIZED | Recovery note write fails before commit | Reference and note state stay as before the attempted write | REPLACEMENT AUTHORIZED; retry with a fresh signed request |
 | REPLACEMENT AUTHORIZED | Expired, spent, different membership or key, or the sponsoring device was removed | No admission or role change | MEMBER; a still-registered device can authorize another reference |
 | MEMBER | `team/recover` with a right proof | a note {newKey, olderKeys}; rblob and Rpub answered | RECOVERING |
 | NONE (a new device) | `team/recover` refused: `recover_failed` (counts a failure; 5 failures lock 15 min, doubling to 24 h: 429 with Retry-After) | nothing | NONE (exit: the lock ends by itself, or an older device resets nothing) |
