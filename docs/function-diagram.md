@@ -18,6 +18,8 @@ Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/librar
 | product (not in the library) | - | what is sold, prices, screens and wording, its own routes, the keyholes storage adapter | - |
 
 ## Server part (keyholes only)
+
+The team route handler and keyhole handler use the same store-level serialization for recovery and the removal of a member or team. The Swift `LocalRequest` owns the live request. A call to `awaitOutcome` or `awaitPaid` owns only its waiter.
 | Module | Functions | Depends on |
 |---|---|---|
 | shared `js/src/crypto.ts` | what keyholes uses: b64u / fromB64u, randomBytes, sha256, utf8 | WebCrypto |
