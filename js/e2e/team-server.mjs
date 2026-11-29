@@ -86,10 +86,20 @@ const handler = async (req, res) => {
     return send(500, { error: String(e?.code ?? "internal") });
   }
 };
+let authorizationRequests = 0;
 const gateway = process.env.LB_TEST_HTTPS_CERT ? https.createServer({
   cert: readFileSync(process.env.LB_TEST_HTTPS_CERT),
   key: readFileSync(process.env.LB_TEST_HTTPS_KEY),
 }, (req, res) => {
+  if (req.url === "/p/test-authorization-count") {
+    return res.end(String(authorizationRequests));
+  }
+  if (req.url === "/p/test-authorization") {
+    authorizationRequests++;
+    if (req.headers.authorization === "Bearer authorization-fixture") return res.end("{}");
+    res.writeHead(401, { "content-type": "application/json" });
+    return res.end('{"error":"session_required"}');
+  }
   if (req.url === "/p/redirect") {
     res.writeHead(307, { location: "/p/must-not-follow" });
     return res.end();

@@ -1,4 +1,4 @@
-# The team model: the parts' shared wire (contract 1.66, section 12; library 0.29.4)
+# The team model: the parts' shared wire (contract 1.66, section 12; library 0.29.5)
 
 For a product where a team shares one data set and one person pays. A product that makes no team sees docs/keyholes.md and docs/local-form.md unchanged. The product keeps what it encrypts, what it computes on decrypted data, display names, screens and its apps; everything below is the library's. Every part follows this page and checks every case of `vectors/team/cases.json` (made by `vectors/team/make.mjs`; every value is fixed except the ECDSA signatures, made once and kept: verify them, never rebuild them).
 
