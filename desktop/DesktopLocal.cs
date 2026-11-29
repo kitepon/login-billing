@@ -204,7 +204,7 @@ public sealed class DesktopLocal
             throw new LoginBillingException("request_invalid");
         var provider = LocalProofs.IdentityProvider(code.Token);
         var id = code.Qr.Id;
-        var subject = LocalProofs.VerifyIdentityToken(code.Token, provider, await KeysAsync(provider, ct).ConfigureAwait(false), config.Audiences, LocalProofs.Nonce("lbl2", id), Clock()).Sub;
+        var subject = LocalProofs.VerifyIdentityToken(code.Token, provider, await KeysAsync(provider, ct).ConfigureAwait(false), config.Audiences, code.IdentityNonce, Clock()).Sub;
         var setup = keyholeSetup ?? throw new LoginBillingException("no_key");
         var account = DeviceKeys.AccountHash(provider, subject);
         var pub = setup.Keys.With((_, current) => current, account) ?? throw new LoginBillingException("other_account");
@@ -299,6 +299,14 @@ public sealed class DesktopLocal
         lock (gate) { gone = generation != started; if (!gone) open[id] = request; }
         if (gone) { request.Dispose(); throw new LoginBillingException("request_gone"); } // never begun: only its listeners stop
         request.Keep = KeepRequestSignIn;
+        request.IdentifyCode = async (nonce, cancel) =>
+        {
+            var (proof, identity) = await IdentifyAsync(provider, nonce, openBrowser, cancel).ConfigureAwait(false);
+            var account = DeviceKeys.AccountHash(provider, claims.Sub);
+            if (identity.Sub != claims.Sub || keyholeSetup?.Keys.With((_, current) => current, account) != pub)
+                throw new LoginBillingException("other_account");
+            return proof;
+        };
         request.Begin();
         return request;
     }

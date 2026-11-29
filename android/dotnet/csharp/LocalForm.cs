@@ -70,6 +70,9 @@ public sealed class LocalRequest : IDisposable
 
     /// <summary>1.60: the join code: a join link to the parent app that carries the QR's fields and this device's hello; show it as text beside the QR with a copy button (and an "open" button). Null when there is no app id to address it to. It holds an identity token: pasted, not typed.</summary>
     public string? Code { get; }
+    /// <summary>Gets a fresh proof bound to this request's device key and role, and returns its join code.</summary>
+    public async Task<string> BoundCodeAsync(Activity activity) => (await Calls.Call(cb => form.BoundCode(activity, handle, cb)))!;
+
     public DateTimeOffset ExpiresAt { get; }
 
     /// <summary>

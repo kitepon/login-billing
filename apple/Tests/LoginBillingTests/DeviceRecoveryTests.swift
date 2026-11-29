@@ -50,7 +50,22 @@ struct DeviceRecoveryTests {
         let replacementForm = LF.device(clock: clock, keyholes: try LocalKeyholes(appId: E2E.appId, keys: replacementKey))
         let request = try await replacementForm.makeRequest(provider: provider)
         defer { request.close() }
-        let code = try #require(request.code)
+        #expect(request.code == nil)
+        let code = try await request.boundCode()
+        let fields = try LocalCode.parse(code, allow: LF.allow)
+        let asked = Locked(false)
+        for (key, role) in [(fields.deviceKey, "parent"), (try oldKey.publicKey(), "child")] {
+            let altered = try #require(LocalCode.make(parentAppId: E2E.appId, id: fields.qr.id, key: fields.qr.key,
+                addresses: fields.qr.addresses, port: fields.qr.port, token: fields.token,
+                deviceKey: key, role: role, wantingAppId: E2E.appId))
+            #expect(await errorCode {
+                _ = try await form.answerReplacementCode(altered) { _ in asked.value = true; return true }
+            } == "other_request")
+            #expect(await errorCode {
+                _ = try await form.answer(qr: altered, confirm: { _ in asked.value = true; return true })
+            } == "other_request")
+        }
+        #expect(!asked.value)
         let reply = try await form.answerReplacementCode(code) { $0 == .child }
         let link = try #require(reply)
         let result = try await replacementForm.take(link)

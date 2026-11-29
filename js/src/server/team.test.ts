@@ -998,3 +998,78 @@ test("expired team replacement references and references whose sponsor no longer
   assert.equal((await s.call(next, "team/recover", { ...body, kauth: rep.kauth })).body.error, "replacement_invalid");
   assert.equal(s.store.keyhole(next.pub), undefined);
 });
+
+test("the lost-device removal deadline is measured from the recovery note", async () => {
+  const s = setup();
+  const { bob, inv } = await team3(s);
+  const recoveryAt = s.clock.t;
+  const recovering = await recoverPlan(s, inv, bob);
+  assert.equal((await s.call(recovering.d, "keys/accept", { add: addOf(bob.R, recovering.d.pub, s.clock.t) })).status, 200);
+  const hour = 3_600_000;
+  s.clock.t = recoveryAt + 10 * hour;
+  const { body } = await s.call(bob.R, "keys/others");
+  assert.deepEqual(body, { removed: 0, pending: true, executeAt: recoveryAt + 72 * hour });
+  s.clock.t = recoveryAt + 71 * hour;
+  assert.equal((await s.call(bob.d, "team/me")).status, 200);
+  s.clock.t = recoveryAt + 72 * hour;
+  assert.equal((await s.call(bob.d, "team/me")).body.error, "not_signed_in");
+  assert.equal((await s.call(recovering.d, "team/me")).status, 200);
+});
+
+test("the verified team caller and replay check are shared across header representations", async () => {
+  const s = setup();
+  const { bob, inv } = await team3(s);
+  const recovering = await recoverPlan(s, inv, bob);
+  assert.equal((await s.call(recovering.d, "keys/accept", { add: addOf(bob.R, recovering.d.pub, s.clock.t) })).status, 200);
+
+  const representations = [
+    (value: string) => new Headers({ "Login-Billing-Key": value }),
+    (value: string) => ({ "Login-Billing-Key": value }),
+    (value: string) => ({ "LOGIN-BILLING-KEY": [value] }),
+  ];
+  const invoke = async (d: Dev, route: string, wrap: (value: string) => KeyholeRequest["headers"]) => {
+    const request = signedReq(d, "/p/" + route, {}, s.clock.t);
+    const value = (request.headers as Record<string, string>)["Login-Billing-Key"]!;
+    const shaped = { ...request, headers: wrap(value) };
+    const first = await s.teams.handle(shaped);
+    const retry = await s.teams.handle(shaped);
+    assert.equal((await retry.json()).error, "key_replayed");
+    return { status: first.status, body: await first.json() };
+  };
+  const { entry } = (await s.call(fresh(), "keys/start", { role: "parent" })).body;
+  assert.equal(typeof entry, "string");
+  for (const wrap of representations) {
+    assert.deepEqual(await invoke(bob.d, "keys/recover", wrap), { status: 403, body: { error: "team_entry" } });
+    assert.deepEqual(await invoke(bob.R, "keys/others", wrap), {
+      status: 200, body: { removed: 0, pending: true, executeAt: s.clock.t + 72 * 3_600_000 },
+    });
+    const current = await invoke(bob.d, "keys/me", wrap);
+    assert.deepEqual(current, { status: 200, body: { entry: bob.entry, role: "child" } });
+  }
+});
+
+test("a failed sponsored recovery write preserves the reference for a new signed retry", async () => {
+  const s = setup();
+  const member = await create(s);
+  const replacement = fresh();
+  const authorized = await s.call(member.d, "team/recover/authorize", { team: member.team, key: replacement.pub });
+  const body = { team: member.team, nameHash: sha(member.name), replacement: authorized.body.replacement, kauth: member.kauth };
+  const write = s.store.write.bind(s.store);
+  let injected = false;
+  s.store.write = (ops) => {
+    if (!injected && ops.remove?.some((id) => id.startsWith("replacement:"))) {
+      injected = true;
+      assert.equal(ops.put?.length, 1);
+      throw new Error("test write failure before commit");
+    }
+    write(ops);
+  };
+  assert.equal((await s.call(replacement, "team/recover", body)).status, 500);
+  assert.equal(injected, true);
+  assert.equal(s.store.records("note:").length, 0);
+  assert.equal(s.store.records("replacement:").length, 1);
+  assert.equal((await s.call(replacement, "team/recover", body)).body.entry, member.entry);
+  assert.equal(s.store.records("note:").length, 1);
+  assert.equal(s.store.records("replacement:").length, 0);
+  assert.equal((await s.call(replacement, "team/recover", body)).body.error, "replacement_invalid");
+});

@@ -176,7 +176,7 @@ export class BrowserDevice {
     const kept = await this.store.get();
     if (!kept) throw new BrowserError("no_key");
     const provider = o.provider;
-    const requestNonce = b64u(await sha256(utf8("lbl2|" + code.id)));
+    const requestNonce = b64u(await sha256(utf8(["lbl2-code", code.id, code.dk, code.r].join("|"))));
     if (await this.checkedAccount(provider, code.t, requestNonce) !== kept.account) throw new BrowserError("other_account");
     if (!await confirm(code.r)) return undefined;
     const signer = await this.rawPub(kept.pair.publicKey);

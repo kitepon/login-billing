@@ -339,9 +339,14 @@ test("existing Apple and Google browser registrations recover without writing lo
     assert.deepEqual(await sibling.me(), { entry: "E", role: "child" });
 
     const linkKey = randomBytes(16), id = b64u(randomBytes(16));
-    const nonce = createHash("sha256").update("lbl2|" + id).digest("base64url");
-    const code = "https://login-billing.kitepon.dev/join/" + APP + "#lbc1:" +
-      part({ v: 1, id, k: b64u(linkKey), a: ["192.168.1.2"], p: 4321, t: issue(nonce), dk: target, r: "parent", w: APP });
+    const nonce = createHash("sha256").update(["lbl2-code", id, target, "parent"].join("|")).digest("base64url");
+    const fields = { v: 1, id, k: b64u(linkKey), a: ["192.168.1.2"], p: 4321, t: issue(nonce), dk: target, r: "parent", w: APP };
+    const codeOf = (overrides = {}) => "https://login-billing.kitepon.dev/join/" + APP + "#lbc1:" + part({ ...fields, ...overrides });
+    const code = codeOf();
+    const identity = { provider, signIn: async (n: string) => issue(n) };
+    for (const changed of [{ dk: other }, { r: "child" }, { t: issue(createHash("sha256").update("lbl2|" + id).digest("base64url")) }]) {
+      await assert.rejects(upgraded.answerCode(codeOf(changed), identity, () => { throw new Error("must verify before confirmation"); }), { code: "token_invalid" });
+    }
     assert.equal(await upgraded.answerCode(code, { provider, signIn: async () => { throw new Error("declined"); } }, () => false), undefined);
     const link = await upgraded.answerCode(code, { provider, signIn: async (n) => issue(n) }, (role) => role === "parent");
     assert.ok(link?.startsWith("https://login-billing.kitepon.dev/join/" + APP + "#lbr1:" + id + "."));

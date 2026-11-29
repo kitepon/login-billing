@@ -416,8 +416,9 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             foreach (var role in new[] { "child", "parent" })
             {
                 using var withKeys = await NewLocal(addresses: lan, kh: new LocalKeyholes("dev.example.kh", keys)).MakeRequestAsync("google", OpenBrowser, handOver: role == "parent");
-                var kc = LocalWire.ParseCode(withKeys.Code!);
-                Check(kc.DeviceKey == keys.Pub && kc.Role == role && kc.WantingAppId == "dev.example.kh" && withKeys.Code!.StartsWith(LocalWire.JoinPrefix + "dev.example.kh#lbc1:"), "1.60 local form: with keyholes the code carries the hello's dk and r (" + role + ") and the keyholes' app id");
+                var bound = await withKeys.BoundCodeAsync();
+                var kc = LocalWire.ParseCode(bound);
+                Check(withKeys.Code is null && kc.DeviceKey == keys.Pub && kc.Role == role && kc.WantingAppId == "dev.example.kh" && bound.StartsWith(LocalWire.JoinPrefix + "dev.example.kh#lbc1:"), "1.60 local form: with keyholes the code carries the hello's dk and r (" + role + ") and the keyholes' app id");
             }
         }
 
@@ -613,12 +614,20 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
 
             var replacement = new DeviceKeys(new MemoryDeviceKeyStore());
             var target = await replacement.ForAccountAsync("google", "subject-A");
-            var id = Keyholes.NewNonce();
-            var replyKey = RandomNumberGenerator.GetBytes(16);
-            var code = LocalWire.MakeCode(app, id, replyKey, [IPAddress.Parse("192.168.1.10")], 4321,
-                Jwt(desktopClient, LocalProofs.Nonce("lbl2", id), "subject-A"), target, "parent", app)!;
+            var replacementForm = NewLocal(addresses: () => [IPAddress.Parse("192.168.1.10")], kh: new LocalKeyholes(app, replacement));
+            using var request = await replacementForm.MakeRequestAsync("google", OpenBrowser, handOver: true);
+            var code = await request.BoundCodeAsync();
+            var fields = LocalWire.ParseCode(code);
+            var id = fields.Qr.Id;
+            foreach (var (key, role) in new[] { (target, "child"), (previous, "parent") })
+            {
+                var altered = LocalWire.MakeCode(app, id, fields.Qr.Key, fields.Qr.Addresses, fields.Qr.Port, fields.Token, key, role, app)!;
+                var asked = false;
+                Check((await Fails(() => local.AnswerReplacementCodeAsync(altered, _ => { asked = true; return Task.FromResult(true); }, OpenBrowser))).Code == "other_request" &&
+                    !asked, "1.66: a changed key or role fails before confirmation");
+            }
             var link = await local.AnswerReplacementCodeAsync(code, role => Task.FromResult(role == "parent"), OpenBrowser);
-            var reply = LocalReply.Parse(LocalWire.Open(replyKey, id, "reply", LocalWire.ParseReturn(link!).Sealed));
+            var reply = LocalReply.Parse(LocalWire.Open(fields.Qr.Key, id, "reply", LocalWire.ParseReturn(link!).Sealed));
             Check(reply.Store == "none" && reply.Add is { Role: "parent" } add && add.Key == target && add.Signer == child &&
                 LocalProofs.VerifyIdentityToken(reply.Pt!, "google", JsonNode.Parse(jwksText)!, config.Audiences, Keyholes.AddNonce(id, child), now).Sub == "subject-A",
                 "1.65: the scanner-free reply carries the target's add and account-bound token");

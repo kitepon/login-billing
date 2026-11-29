@@ -353,7 +353,7 @@ class JoinCodeTest {
                 "paid" -> { n -> paid(n) }
                 else -> { n -> PhoneReply("none", pt = google("subject-A", n)) }
             }
-            val link = (phone(keyholes = kh(parentKey)).answerCode(withPort(codeOf(req), deadPort()), own("subject-A"), { true }) { n, _ -> reply(n) } as LocalAnswered.ReturnLink).link
+            val link = (phone(keyholes = kh(parentKey)).answerCode(withPort(parseCode(req.boundCode()) { true }, deadPort()), own("subject-A"), { true }) { n, _ -> reply(n) } as LocalAnswered.ReturnLink).link
             val o = f.take(link)
             assertTrue(case, o.joined); assertEquals(case, parentKey.pub(), o.add!!.signer)
             assertEquals(case, if (case == "refused") "not_this_app" else null, o.refused)

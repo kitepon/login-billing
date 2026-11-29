@@ -34,6 +34,20 @@ public sealed class LocalRequest : IDisposable
 
     /// <summary>1.60: the join code (the join link to the parent app that carries the QR's fields and the hello) to show as text beside the QR; null when there is no app id to address it to.</summary>
     public string? Code { get; }
+    private readonly Func<string, string?> buildCode;
+    internal Func<string, CancellationToken, Task<string>>? IdentifyCode { get; set; }
+
+    /// <summary>Produces a join code with a fresh identity proof bound to this request's device key and role.</summary>
+    public async Task<string> BoundCodeAsync(CancellationToken ct = default)
+    {
+        if (IsSettled) throw new LoginBillingException("request_gone");
+        if (Code is not null) return Code;
+        var identify = IdentifyCode ?? throw new LoginBillingException("bad_request");
+        if (KeyPub is not { } pub || KeyRole is not { } role || buildCode("") is null) throw new LoginBillingException("bad_request");
+        var proof = await identify(LocalWire.CodeIdentityNonce(id, pub, role), ct).ConfigureAwait(false);
+        if (IsSettled) throw new LoginBillingException("request_gone");
+        return buildCode(proof) ?? throw new LoginBillingException("bad_request");
+    }
 
     /// <summary>When this request closes by itself (10 minutes after it was made).</summary>
     public DateTimeOffset ExpiresAt { get; }
@@ -86,7 +100,8 @@ public sealed class LocalRequest : IDisposable
         listeners.Add(l);
         var port = ((IPEndPoint)l.LocalEndpoint).Port;
         Qr = LocalWire.MakeQr(id, key, addresses, port, hash);
-        Code = LocalWire.MakeCode(parentAppId ?? ownAppId, id, key, addresses, port, token, keyPub, keyRole, wantingAppId ?? ownAppId); // 1.60: addressed to the answering app, naming this one (1.62: or wantingAppId) for the return
+        buildCode = proof => LocalWire.MakeCode(parentAppId ?? ownAppId, id, key, addresses, port, proof, keyPub, keyRole, wantingAppId ?? ownAppId);
+        Code = keyPub is null ? buildCode(token) : null; // 1.60: addressed to the answering app, naming this one (1.62: or wantingAppId) for the return
     }
 
     /// <summary>Starts taking connections and the 10-minute clock; called once, after the request is registered.</summary>

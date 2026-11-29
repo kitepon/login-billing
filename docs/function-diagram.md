@@ -1,4 +1,4 @@
-# Function diagram (library 0.29.1, contract 1.66)
+# Function diagram (library 0.29.2, contract 1.66)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -108,6 +108,9 @@ The join outcome (1.63): every part answers a taken reply as `LocalOutcome { joi
 | Recovered parent without a scanner | The same join code can be pasted into the phone answer path; JVM core also provides the key-only answer without a store, and .NET Desktop and browser produce the existing return link with a same-account token and a signed add. The replacement applies it with `take`, then sends the add with `keys/accept`. |
 | JS keyhole part | `keys/recovery` reads entry, role and the complete parent-key set; `keys/recover` compares that set and atomically promotes the same child key and removes all former parents. One existing `removed` event per removed parent goes to the product after commit. |
 | Team router | `team/recover/authorize` issues a short-lived reference for the signer's own membership and the replacement key. `team/recover/begin` and `team/recover` accept that reference, enforce its bindings and use the existing member proof and admission flow. The router rejects section 11 recovery for a team entry. |
+| Team routing (SEC-115) | `createKeyholes.handle` runs the team policy on the verified signer, current keyhole and parsed body inside the same serialized operation. Its standard signature and replay check is shared by all header representations. |
+| Keyed join code (SEC-116) | The replacement calls `LocalRequest.boundCode` (native wrappers use the same request). It obtains a fresh provider token bound to the live request id, replacement public key and requested role. Swift, Kotlin, .NET Desktop and browser code answerers verify that nonce before confirmation. Android and .NET Android forward to Kotlin. |
+| Sponsored recovery commit | `team/recover` verifies the member proof and commits the recovery note and deletion of its reference together through the existing atomic TeamStore write. |
 | Product | Offers explicit recovery and explains that it signs out the former parent devices. Handles the committed removal events. Standalone local sign-in and store restoration need no keyhole server. Device-independent data remains associated with the same entry or team. |
 
 ## The join code and the return link (contract 1.60, library 0.25.0; wire in docs/local-form.md)
