@@ -71,6 +71,13 @@ test("1.49 site files: the association files name each product's app and its /jo
   assert.match(site("_headers"), /^\/\.well-known\/apple-app-site-association\n  Content-Type: application\/json\n$/);
   assert.equal(site("_redirects"), "/join/* /join/ 200\n");
   const join = site("join/index.html");
-  assert.doesNotMatch(join, /<script|<form|<img|<link|https?:\/\//i);
-  assert.match(join, /親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。/);
+  assert.doesNotMatch(join, /<(?:script|form|input|img|svg|canvas|iframe|link)\b|https?:\/\//i);
+  assert.deepEqual([...join.matchAll(/<h2>([^<]+)<\/h2>/g)].map((m) => m[1]), [
+    "承認後に受け取ったリンク",
+    "元のQRコードや参加コードを使う場合",
+    "If you received this link after approval",
+    "If you have the original QR or join code",
+  ]);
+  assert.match(join, /参加コードを表示した端末に送り、その端末で開いてください。.*参加コードを表示したままの画面にリンクを貼り付け/);
+  assert.match(join, /親となる端末のカメラで元のQRコードを読み取るか、元の参加コードを親となる端末のアプリに貼り付け/);
 });
