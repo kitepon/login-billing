@@ -307,6 +307,13 @@ test("existing Apple and Google browser registrations recover without writing lo
     await Promise.all([prior, sibling, replacement].map((d) => d.makeRequest({ provider, signIn: async (nonce) => issue(nonce) })));
     const parent = (await prior.pub())!, other = (await sibling.pub())!, target = (await replacement.pub())!;
     w.store.write({ set: [[before, { entry: "E", role: "child" }], [parent, { entry: "E", role: "parent" }], [other, { entry: "E", role: "child" }]], delete: [] });
+    const legacy = w.device();
+    let legacyParent: string | undefined;
+    if (provider === "apple") {
+      await legacy.makeRequest({ provider, signIn: async (nonce) => issue(nonce) });
+      legacyParent = (await legacy.pub())!;
+      w.store.write({ set: [[legacyParent, { entry: "E", role: "parent" }]], delete: [] });
+    }
     const upgraded = w.device(disk);
     const recover = (signIn: (nonce: string) => Promise<string>) => upgraded.recoverParent({ provider, signIn });
 
@@ -322,10 +329,13 @@ test("existing Apple and Google browser registrations recover without writing lo
 
     w.dropNextRecoveryResponse();
     await assert.rejects(recover(async (nonce) => issue(nonce)), /response lost after commit/);
-    assert.deepEqual(w.bodies[w.bodies.length - 1], { entry: "E", parent });
+    assert.deepEqual(w.bodies[w.bodies.length - 1], legacyParent
+      ? { entry: "E", parents: [parent, legacyParent].sort() }
+      : { entry: "E", parent });
     assert.deepEqual(await recover(async () => { throw new Error("already recovered"); }), { entry: "E", role: "parent" });
     assert.equal(await upgraded.pub(), before);
     assert.equal(await prior.me(), undefined);
+    if (legacyParent) assert.equal(await legacy.me(), undefined);
     assert.deepEqual(await sibling.me(), { entry: "E", role: "child" });
 
     const linkKey = randomBytes(16), id = b64u(randomBytes(16));

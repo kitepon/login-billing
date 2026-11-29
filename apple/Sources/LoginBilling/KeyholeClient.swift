@@ -19,7 +19,7 @@ public struct KeyholeEntry: Decodable, Equatable, Sendable {
 struct KeyholeRecovery: Decodable {
     let entry: String
     let role: KeyholeRole
-    let parent: String?
+    let parents: [String]
 
     var result: KeyholeEntry { KeyholeEntry(entry: entry, role: role) }
 
@@ -27,10 +27,14 @@ struct KeyholeRecovery: Decodable {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         entry = try fields.decode(String.self, forKey: .entry)
         role = try fields.decode(KeyholeRole.self, forKey: .role)
-        parent = try fields.decode(String?.self, forKey: .parent)
+        if let set = try fields.decodeIfPresent([String].self, forKey: .parents) {
+            parents = set
+        } else {
+            parents = try fields.decode(String?.self, forKey: .parent).map { [$0] } ?? []
+        }
     }
 
-    private enum CodingKeys: String, CodingKey { case entry, role, parent }
+    private enum CodingKeys: String, CodingKey { case entry, role, parent, parents }
 }
 
 /// The client of the keyholes routes (contract 1.47, docs/keyholes.md): every call is a signed request (Login-Billing-Key) to the product's base.
@@ -98,9 +102,13 @@ public final class KeyholeClient: @unchecked Sendable {
             func encode(to encoder: Encoder) throws {
                 var fields = encoder.container(keyedBy: CodingKeys.self)
                 try fields.encode(snapshot.entry, forKey: .entry)
-                try fields.encode(snapshot.parent, forKey: .parent)
+                if snapshot.parents.count <= 1 {
+                    try fields.encode(snapshot.parents.first, forKey: .parent)
+                } else {
+                    try fields.encode(snapshot.parents, forKey: .parents)
+                }
             }
-            enum CodingKeys: String, CodingKey { case entry, parent }
+            enum CodingKeys: String, CodingKey { case entry, parent, parents }
         }
         return try await post("keys/recover", Body(snapshot: snapshot), signing: {
             guard let bound = try self.keys.privateKey(provider: provider, subject: subject),

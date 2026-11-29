@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, type KeyObject } from "node:crypto";
-import { createKeyholes, MemoryKeyholeStore, KeyholeError, type KeyholeEvent, type KeyholeRequest, type KeyholeStore } from "./index.js";
+import { createKeyholes, MemoryKeyholeStore, KeyholeError, type KeyholeEvent, type KeyholeRole, type KeyholeRequest, type KeyholeStore } from "./index.js";
 
 const V = JSON.parse(readFileSync(new URL("../../../vectors/keyholes/cases.json", import.meta.url), "utf8"));
 const APP: string = V.appId;
@@ -700,4 +700,40 @@ test("recovery requires the registered child and exact entry and still works wit
   assert.deepEqual((await s.call(child, "recovery")).body, { entry, role: "child", parent: null });
   assert.deepEqual((await s.call(child, "recover", { entry, parent: null })).body, { entry, role: "parent" });
   assert.equal(s.events.filter((e) => e.type === "removed").length, 1);
+});
+
+test("a joined v0.21.1 entry can recover both unavailable parents without disturbing children", async () => {
+  const legacy = JSON.parse(readFileSync(new URL("../../../vectors/keyholes/legacy-joined.json", import.meta.url), "utf8")) as {
+    entry: string; keyholes: { key: string; role: KeyholeRole }[];
+  };
+  const { entry, keyholes } = legacy;
+  const parents = keyholes.filter((hole) => hole.role === "parent").map((hole) => hole.key).sort();
+  const sibling = keyholes.find((hole) => hole.role === "child" && hole.key !== child.pub)!;
+  const s = setup();
+  s.store.write({ set: keyholes.map(({ key, role }) => [key, { entry, role }]), delete: [] });
+  assert.deepEqual((await s.call(child, "recovery")).body, { entry, role: "child", parents });
+  for (const stale of [{ entry, parent: parents[0] }, { entry, parents: [parents[1]] }, { entry, parents: [] }]) {
+    assert.deepEqual((await s.call(child, "recover", stale)).body, { error: "recovery_changed" });
+    assert.deepEqual(s.store.keys(entry), keyholes);
+  }
+  assert.deepEqual((await s.call(child, "recover", { entry, parents: [parents[0], parents[0]] })).body, { error: "bad_request" });
+  assert.deepEqual((await s.call(child, "recover", { entry, parents: parents.toReversed() })).body, { entry, role: "parent" });
+  assert.deepEqual(s.store.keys(entry), [{ key: child.pub, role: "parent" }, sibling]);
+  assert.deepEqual(s.events, parents.map((key) => ({ type: "removed", entry, key, role: "parent" })));
+  assert.deepEqual((await s.call(parent, "me")).body, { error: "not_signed_in" });
+  assert.deepEqual((await s.call(stranger, "me")).body, { error: "not_signed_in" });
+});
+
+test("a legacy snapshot cannot remove a parent added after the snapshot", async () => {
+  const s = setup();
+  const second = fresh(), newer = fresh();
+  const entry = "E";
+  s.store.write({ set: [[parent.pub, { entry, role: "parent" }], [second.pub, { entry, role: "parent" }], [child.pub, { entry, role: "child" }]], delete: [] });
+  const { parents } = (await s.call(child, "recovery")).body;
+  await s.call(second, "leave");
+  await s.call(newer, "accept", { add: makeAdd(parent, newer.pub, "parent", s.clock.t) });
+  const before = s.store.keys(entry);
+  assert.deepEqual((await s.call(child, "recover", { entry, parents })).body, { error: "recovery_changed" });
+  assert.deepEqual(s.store.keys(entry), before);
+  assert.deepEqual((await s.call(newer, "me")).body, { entry, role: "parent" });
 });

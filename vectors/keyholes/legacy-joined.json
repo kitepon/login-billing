@@ -1,0 +1,22 @@
+{
+  "source": "v0.21.1 keys/accept join",
+  "entry": "AgICAgICAgICAgICAgICAg",
+  "keyholes": [
+    {
+      "key": "BAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q",
+      "role": "parent"
+    },
+    {
+      "key": "BFGnWAgziY6hsYPL1zUKQJkHjG7xweGOlwzXaDA18l59ARBSJxKwtafP8IFoVIaYSpTmgx7axG5zYPqdg0p6gaE",
+      "role": "parent"
+    },
+    {
+      "key": "BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoU",
+      "role": "child"
+    },
+    {
+      "key": "BOJTSjUy0I-7oC3eZZ7mK9ADH-LbeFWW71CTAkRrAwhS4PFXWkxjPMcZ3-5f2oYtdk78lsPzDuAFXELCPxhO2MY",
+      "role": "child"
+    }
+  ]
+}

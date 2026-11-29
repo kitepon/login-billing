@@ -408,26 +408,48 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
      */
     suspend fun recover(link: String, name: String, proof: TeamProof, removeOthers: Boolean = false): TeamMembership {
         val l = linkOf(link)
-        val hash = TeamCodec.nameHash(appId, l.team, TeamCodec.norm(name))
+        return recoverWith(l.team, name, proof, removeOthers) { "q" to l.q }
+    }
+
+    /** From a surviving device: authorize a replacement key for this device's own membership. */
+    suspend fun authorizeReplacement(team: String, key: String): String =
+        call(team, "recover/authorize") { buildJsonObject { put("team", team); put("key", key) } }
+            .str("replacement")?.takeIf { Keyholes.unb64u(it)?.size == 16 } ?: throw LoginBillingException("bad_response")
+
+    /** On the replacement: exchange the pending public key for the surviving device's reference, then prove the existing membership. */
+    suspend fun recoverSponsored(team: String, name: String, proof: TeamProof, authorize: suspend (key: String) -> String, removeOthers: Boolean = false): TeamMembership {
+        if (Keyholes.unb64u(team)?.size != 16) throw LoginBillingException("qr_invalid")
+        return recoverWith(team, name, proof, removeOthers) { key ->
+            val reference = authorize(key)
+            if (Keyholes.unb64u(reference)?.size != 16) throw LoginBillingException("replacement_invalid")
+            "replacement" to reference
+        }
+    }
+
+    private suspend fun recoverWith(team: String, name: String, proof: TeamProof, removeOthers: Boolean,
+                                    authorize: suspend (String) -> Pair<String, String>): TeamMembership {
+        val hash = TeamCodec.nameHash(appId, team, TeamCodec.norm(name))
         checkProof(proof)
         return withPending { d ->
-            val begin = caller.post("team/recover/begin", { buildJsonObject { put("team", l.team); put("q", l.q); put("nameHash", hash) } }, d)
+            val (field, reference) = authorize(d.pub())
+            val body = buildJsonObject { put("team", team); put(field, reference); put("nameHash", hash) }
+            val begin = caller.post("team/recover/begin", { body }, d)
             val v = begin.str("v")?.takeIf { Keyholes.unb64u(it)?.size == 32 } ?: throw LoginBillingException("internal")
             if (begin.str("kind") != kindOf(proof)) throw LoginBillingException("recover_failed")
-            val proved = prove("recover", l.team, hash, v, l.q, d.pub(), proof)
+            val proved = prove("recover", team, hash, v, reference, d.pub(), proof)
             var scalar: ByteArray? = null
             try {
-                val answer = caller.post("team/recover", { buildJsonObject { put("team", l.team); put("q", l.q); put("nameHash", hash); put(proved.field, proved.value) } }, d)
+                val answer = caller.post("team/recover", { buildJsonObject { body.forEach { (name, value) -> put(name, value) }; put(proved.field, proved.value) } }, d)
                 val entry = entryOf(answer)
                 val rpub = answer.str("rpub")?.takeIf { Keyholes.isPoint(it) } ?: throw LoginBillingException("internal")
                 val blob = answer.str("rblob")?.let { Keyholes.unb64u(it) }?.takeIf { it.size == 60 } ?: throw LoginBillingException("internal")
-                scalar = (TeamCodec.open(proved.kenc, blob, TeamCodec.rAad(appId, l.team, rpub))?.takeIf { it.size == 32 } ?: throw LoginBillingException("recover_failed")).tr()
+                scalar = (TeamCodec.open(proved.kenc, blob, TeamCodec.rAad(appId, team, rpub))?.takeIf { it.size == 32 } ?: throw LoginBillingException("recover_failed")).tr()
                 val r = TeamCodec.rKey(scalar, rpub)
                 val accepted = caller.post("keys/accept", { buildJsonObject { put("add", addJson(Keyholes.signAdd(appId, r, d.pub(), "child", caller.nowMs()))) } }, d)
                 if (entryOf(accepted) != entry) throw LoginBillingException("internal")
-                keys.adopt(l.team, entry, TeamCodec.label(appId, l.team, entry), hash)
+                keys.adopt(team, entry, TeamCodec.label(appId, team, entry), hash)
                 if (removeOthers) caller.post("keys/others", { JsonObject(emptyMap()) }, r) // R signs it before it is wiped; the device is in already, so a refusal is thrown after the recovery stands
-                TeamMembership(l.team, entry, null)
+                TeamMembership(team, entry, null)
             } finally { scalar?.fill(0); proved.kenc.fill(0) }
         }
     }

@@ -1,4 +1,4 @@
-# State diagram (library 0.29.0, contract 1.65)
+# State diagram (library 0.29.1, contract 1.66)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -98,14 +98,14 @@ PARSE (`qr_invalid`; a QR without a token hash or a hello without `t`: `request_
 
 - 1.57: `keys/admit` and `keys/me` guards and the browser device: section 6. A browser's key is always a child; it reaches PARENT only by a hand-over add like any child, never by admit.
 
-### 5a. Recover an unavailable parent (1.65)
+### 5a. Recover an unavailable parent (1.66)
 | From | Trigger and writes | To |
 |---|---|---|
-| Registered child | Explicit recovery reads entry and parent under the existing signed key; ordinary sign-in and calls never start this transition. | Checking identity |
+| Registered child | Explicit recovery reads entry and full parent set under the existing signed key; ordinary sign-in and calls never start this transition. | Checking identity |
 | Checking identity | Cancellation, invalid token, different account, or changed local key: write nothing. | Previous local state; choose recovery again |
-| Checking identity | Fresh verified account matches original key binding; sign request for the read entry and parent. | Pending server result |
-| Pending server result | Key removed or entry/parent changed: no keyhole write. | Refresh entry and role before a new choice; use another registered device if this key is gone |
-| Pending server result | Still a child of the expected entry with the expected parent: promote this child and delete only that parent in a single write. Emit the old parent's removal after commit. | Parent, same key and entry |
+| Checking identity | Fresh verified account matches original key binding; sign request for the read entry and parent set. | Pending server result |
+| Pending server result | Key removed or entry or parent set changed: no keyhole write. | Refresh entry and role before a new choice; use another registered device if this key is gone |
+| Pending server result | Still a child of the expected entry with the expected parent set: promote this child and delete that set in a single write. Emit one removal per old parent after commit. | Parent, same key and entry |
 | Pending server result | Response lost: read current role with the same key. | Parent if the write committed; otherwise retry explicitly |
 | Parent | Confirm a same-account device's QR or pasted code; replacement takes the signed add. | Replacement admitted or handed the parent role by existing `keys/accept` |
 
@@ -160,6 +160,9 @@ States of one member entry: NONE (no entry), MEMBER (R parent, devices children)
 | NONE | `team/create` (add, proof, free name) | the team, entry, member (representative), secret, DK_1 | MEMBER |
 | NONE | `team/join` with a live q of a live invite whose maker still has the right, a paid team (when `inviteNeedsPaid`), a free name, a valid add and proof | the entry, member, name, secret | MEMBER |
 | NONE | `team/join` refused: `qr_expired`, `invite_invalid`, `team_not_paid`, `name_taken`, `add_invalid`, `add_used`, `token_invalid` | nothing | NONE (exit: a new QR, another name, a new add) |
+| MEMBER with a surviving device | The registered child key signs `team/recover/authorize` for the replacement public key | A hashed reference for the same membership, valid for ten minutes | REPLACEMENT AUTHORIZED |
+| REPLACEMENT AUTHORIZED | The replacement signs begin and recover, the reference is valid and the original member proof passes | Spend the reference and write the existing recovery note | RECOVERING |
+| REPLACEMENT AUTHORIZED | Expired, spent, different membership or key, or the sponsoring device was removed | No admission or role change | MEMBER; a still-registered device can authorize another reference |
 | MEMBER | `team/recover` with a right proof | a note {newKey, olderKeys}; rblob and Rpub answered | RECOVERING |
 | NONE (a new device) | `team/recover` refused: `recover_failed` (counts a failure; 5 failures lock 15 min, doubling to 24 h: 429 with Retry-After) | nothing | NONE (exit: the lock ends by itself, or an older device resets nothing) |
 | RECOVERING | `team/cancel-recovery` by an older device key (not the note's newKey) | the new key removed, notes deleted, pending removal dropped, parent replaced (re-key) | MEMBER (exit of every recovery) |

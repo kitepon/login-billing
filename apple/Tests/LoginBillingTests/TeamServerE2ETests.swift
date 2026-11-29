@@ -61,7 +61,7 @@ final class World: @unchecked Sendable {
         let (data, response) = try await session.data(for: r)
         return ((response as! HTTPURLResponse).statusCode, (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:])
     }
-    func token(_ sub: String, _ nonce: String) async throws -> String { try await post("/test/token", ["provider": "google", "sub": sub, "nonce": nonce]).1["token"] as! String }
+    func token(_ sub: String, _ nonce: String, provider: String = "google") async throws -> String { try await post("/test/token", ["provider": provider, "sub": sub, "nonce": nonce]).1["token"] as! String }
     func advance(_ ms: Int64) async throws { try await post("/test/clock", ["advanceMs": ms]); clock.advance(ms) }
     func count(_ prefix: String) async throws -> Int {
         let (data, _) = try await session.data(from: URL(string: base + "/test/count?prefix=" + prefix)!)
@@ -99,6 +99,28 @@ func errorCode(_ f: () async throws -> Void) async -> String {
 
 @Suite(.enabled(if: E2E.available, "needs node and js/dist (cd js && npm run build)"))
 struct TeamServerE2ETests {
+    @Test func replacesAnExistingAppleMemberDeviceWithoutALiveInviteAndCanCancelRemoval() async throws {
+        let w = try World()
+        defer { w.stop() }
+        let old = try w.device().client
+        let proof = TeamProof.provider(.apple, signIn: { nonce in try await w.token("same-account", nonce, provider: "apple") })
+        let joined = try await old.create("Alice", proof: proof)
+        let invite = try await old.invite(joined.team)
+        try await old.revokeInvite(joined.team, id: invite.id)
+        #expect(try await old.listInvites(joined.team).isEmpty)
+
+        let fresh = try w.device().client
+        let recovered = try await fresh.recoverSponsored(joined.team, name: "Alice", proof: proof,
+            authorize: { key in try await old.authorizeReplacement(joined.team, key: key) }, removeOthers: true)
+        #expect(recovered.entry == joined.entry)
+        #expect(try await fresh.me(joined.team).role == .representative)
+        #expect(try await old.me(joined.team).entry == joined.entry)
+        try await old.cancelRecovery(joined.team, proof: proof)
+        try await w.advance(73 * 3_600_000)
+        #expect(await errorCode { _ = try await fresh.me(joined.team) } == "not_signed_in")
+        #expect(try await old.me(joined.team).entry == joined.entry)
+    }
+
     @Test func createInviteAndQrThenJoinByTheQrAndByTheSamePhoneLink() async throws {
         let w = try World(); defer { w.stop() }
         let alice = try w.device()

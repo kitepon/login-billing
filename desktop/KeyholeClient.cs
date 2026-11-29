@@ -9,7 +9,7 @@ public enum SignOutResult { Delivered, NotDelivered }
 /// <summary>What the server answers to keys/start and keys/accept: the entry and the role of this device's keyhole.</summary>
 public sealed record KeyholeEntry(string Entry, string Role);
 
-internal sealed record KeyholeRecovery(KeyholeEntry Result, string? Parent);
+internal sealed record KeyholeRecovery(KeyholeEntry Result, string[] Parents);
 
 /// <summary>
 /// The client of contract 1.47 (docs/keyholes.md): every call is a signed request under the product's prefix, and <see cref="Header"/> signs the
@@ -67,12 +67,20 @@ public sealed class KeyholeClient
     internal async Task<KeyholeRecovery> RecoveryAsync(string key, CancellationToken ct)
     {
         var answer = await Call("recovery", [], ct, key).ConfigureAwait(false);
-        if (answer is not JsonObject obj || !obj.ContainsKey("parent")) throw new LoginBillingException("bad_response");
-        return new KeyholeRecovery(Entry(answer), answer["parent"]?.GetValue<string>());
+        if (answer is not JsonObject obj) throw new LoginBillingException("bad_response");
+        if (obj["parents"] is JsonArray parents)
+            return new KeyholeRecovery(Entry(answer), parents.Select(p => p?.GetValue<string>() ?? throw new LoginBillingException("bad_response")).ToArray());
+        if (!obj.ContainsKey("parent")) throw new LoginBillingException("bad_response");
+        return new KeyholeRecovery(Entry(answer), obj["parent"]?.GetValue<string>() is { } parent ? [parent] : []);
     }
 
-    internal async Task<KeyholeEntry> RecoverAsync(KeyholeRecovery snapshot, string key, string account, CancellationToken ct) =>
-        Entry(await Call("recover", new JsonObject { ["entry"] = snapshot.Result.Entry, ["parent"] = snapshot.Parent }, ct, key, account).ConfigureAwait(false));
+    internal async Task<KeyholeEntry> RecoverAsync(KeyholeRecovery snapshot, string key, string account, CancellationToken ct)
+    {
+        var body = new JsonObject { ["entry"] = snapshot.Result.Entry };
+        if (snapshot.Parents.Length <= 1) body["parent"] = snapshot.Parents.FirstOrDefault();
+        else body["parents"] = new JsonArray(snapshot.Parents.Select(p => (JsonNode?)JsonValue.Create(p)).ToArray());
+        return Entry(await Call("recover", body, ct, key, account).ConfigureAwait(false));
+    }
 
     /// <summary>keys/accept: the add that a parent signed for this device's key (the reply's "add" of section 10).</summary>
     public async Task<KeyholeEntry> SendAddAsync(Add add, CancellationToken ct = default) =>

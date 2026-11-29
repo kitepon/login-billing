@@ -3,6 +3,7 @@
 // Prints one JSON line {"port":N,"origin":"http://127.0.0.1:N","appId":...} when it listens; ends when stdin closes.
 //   /p/team/*, /p/keys/*   the product's routes (createTeams.handle; the prefix /p is part of what the devices sign)
 //   POST /test/token       { provider, sub, nonce } -> { token }  an RS256 identity token the server's check takes (the test's JWKS)
+//   POST /test/legacy      { entry, key } stores a second parent like a 0.21.1 join
 //   GET  /test/jwks       the testing provider's published keys
 //   POST /test/clock       { advanceMs } -> { now }               the server's clock moves (the tests move their clients' clocks the same)
 //   POST /p/own            a product's own route: teams.verify -> { team, entry, role, key, writableUntil, writable }, or the refusal (time_off carries the server's now)
@@ -58,6 +59,11 @@ const server = http.createServer(async (req, res) => {
     const json = body.length ? JSON.parse(body.toString("utf8")) : {};
     switch (url.pathname) {
       case "/test/token": return send(200, { token: token(json) });
+      case "/test/legacy": {
+        if (!(await store.keys(json.entry)).some(h => h.role === "parent") || await store.keyhole(json.key)) return send(400, { error: "bad_test_fixture" });
+        await store.write({ set: [[json.key, { entry: json.entry, role: "parent" }]], delete: [] });
+        return send(200, {});
+      }
       case "/test/jwks": return send(200, await jwks().json());
       case "/test/clock": clock.offset += json.advanceMs; return send(200, { now: now() });
       case "/test/now": return send(200, { now: now() });
