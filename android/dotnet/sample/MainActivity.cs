@@ -23,6 +23,21 @@ public class MainActivity : Activity
             using (var withCode = await local.MakeRequestAsync(this, "google", parentAppId: "dev.example.parent")) { _ = withCode.Code; _ = await local.TakeAsync("https://login-billing.kitepon.dev/join/dev.example.app#lbr1:x"); } // 1.60: the join code beside the QR; a return link is taken
             using (var first = await local.MakeRequestAsync(this)) { await first.KeepSignInAsync(); } // 1.52: "start here" keeps the request's sign-in, then start
             var keyholes = new Keyholes(this, "https://api.example.com/auth/v1/", "dev.example.app");
+            var sessionCookies = new System.Net.CookieContainer(); // the product populates this through its sign-in
+            var sessionKeys = new Keyholes(this, "https://api.example.com/auth/v1/", "dev.example.app", storageName: "https_session", sessionCookies: sessionCookies);
+            var sessionLocal = new LocalForm(this, "web-client-id.apps.googleusercontent.com",
+                new LocalConfig(["web-client-id.apps.googleusercontent.com"]), storageName: "https_session", keyholes: new LocalKeyholes("dev.example.app"));
+            await sessionLocal.SignInLocalAsync(this);
+            try
+            {
+                if ((await sessionKeys.MeAsync()).Role == "child")
+                    _ = await sessionLocal.RecoverParentAsync(this, "google", sessionKeys);
+            }
+            catch (LoginBillingException e) when (e.Code == "not_signed_in")
+            {
+                _ = await sessionKeys.StartAsync();
+            }
+            _ = await sessionKeys.LeaveAsync();
             keyholes.UseServerTime(1_795_000_000_000); // 1.48 11.10: the "now" of a time_off answer to the product's own call
             _ = keyholes.Header("GET", "https://api.example.com/auth/v1/x");
             _ = await local.AnswerAsync(this, "lbq4:AAAA", () => Task.FromResult(true)) == LocalAnswered.Taken;

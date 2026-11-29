@@ -46,6 +46,35 @@ class WireClientTest : ServerTest() {
         for (ok in listOf("https://app.example/auth/v1", "http://localhost:8080/a", "http://127.0.0.1/a", "http://[::1]:3000/a", "HTTPS://App.Example")) WireClient(ok)
     }
 
+    @Test fun delegatedTransportReceivesTheOriginalRequestOnlyOnItsHttpsOrigin() = runBlocking {
+        var calls = 0
+        val origin = "https://app.example:4043"
+        val url = "$origin/p/keys/accept?q=a%2Fb"
+        var status = 200
+        var response = "{}"
+        val custom = WireClient("$origin/p", WireTransport { seenUrl, method, body, headers ->
+            calls++
+            assertEquals(url, seenUrl)
+            assertEquals("POST", method)
+            assertEquals("""{"body":"日本語"}""", body!!.toString(Charsets.UTF_8))
+            assertEquals(mapOf(KEYHOLE_HEADER to "signed by client"), headers)
+            WireClient.HttpResult(status, response)
+        })
+        val body = """{"body":"日本語"}"""
+        val headers = mapOf(KEYHOLE_HEADER to "signed by client")
+        assertEquals(200, custom.request(url, "POST", body, headers).status)
+        for (untrusted in listOf("https://other.example:4043/p", "http://app.example:4043/p", "https://app.example/p",
+            "https://user@app.example:4043/p", "$url#fragment")) {
+            assertEquals("bad_request", failure { custom.request(untrusted, "POST", body, headers) }.code)
+        }
+        assertEquals(1, calls)
+        status = 302
+        assertEquals("bad_response", failure { custom.request(url, "POST", body, headers) }.code)
+        status = 200
+        response = "界".repeat(22_000)
+        assertEquals("response_too_large", failure { custom.request(url, "POST", body, headers) }.code)
+    }
+
     @Test fun noAuthorizationHeaderIsEverSentAndExtraHeadersGo() = runBlocking {
         server.enqueue(reply(200, "{}"))
         wire.request(server.url("/a").toString(), "POST", "{}", headers = mapOf("X-Test" to "1"))

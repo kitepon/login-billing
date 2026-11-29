@@ -21,10 +21,13 @@ import kotlinx.serialization.json.put
  * [baseUrl] is the product's keys prefix (the routes are <baseUrl>/keys/...). The key lives in the Android Keystore under the [storageName] instance (1.24); [DotnetLocalForm] under the same name uses the same store and, when another account signs in, this client's leave (1.48).
  * Keys, signatures and nonces never come out, except the public key and the header value for the product's own HTTP stack.
  */
-class DotnetKeyholes(context: Context, baseUrl: String, appId: String, storageName: String?) {
+class DotnetKeyholes(context: Context, baseUrl: String, appId: String, storageName: String?, transport: HttpsTransport?) {
+    constructor(context: Context, baseUrl: String, appId: String, storageName: String?) : this(context, baseUrl, appId, storageName, null)
+
+    private val wire = if (transport == null) WireClient(baseUrl) else WireClient(baseUrl, transport.asWire())
     private val name = storageName ?: DEFAULT_STORAGE
     private val keys = KeyRegistry.process.keysFor(name) { AndroidDeviceKeys(context.applicationContext, name) } // 1.48: shared with DotnetLocalForm under this name (one lock)
-    internal val client = KeyholeClient(Keyholes.origin(baseUrl) ?: throw LoginBillingException("bad_request"), appId, keys, WireClient(baseUrl))
+    internal val client = KeyholeClient(Keyholes.origin(baseUrl) ?: throw LoginBillingException("bad_request"), appId, keys, wire)
         .also { c ->
             KeyRegistry.process.registerLeave(name) { c.leave() } // 1.48: the local form's key binding leaves through this client
             KeyRegistry.process.registerAdmit(name, c) // 1.57: the phone admits a browser's key through this client

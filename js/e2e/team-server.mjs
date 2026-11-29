@@ -15,6 +15,8 @@
 //   POST /test/sweep       -> { rotated, executed, dropped, deleted }
 //   GET  /test/count?prefix=  -> { n }  the records the store holds under a prefix (what a deleted team must leave empty)
 import http from "node:http";
+import https from "node:https";
+import { readFileSync } from "node:fs";
 import { createSign, generateKeyPairSync } from "node:crypto";
 import { createKeyholes, createTeams, keyWindow, MemoryTeamStore } from "../dist/server/index.js";
 
@@ -38,7 +40,7 @@ const token = ({ provider, sub, nonce }) => {
 
 const store = new MemoryTeamStore(now);
 let teams;
-const server = http.createServer(async (req, res) => {
+const handler = async (req, res) => {
   const chunks = [];
   for await (const c of req) chunks.push(c);
   const body = Buffer.concat(chunks);
@@ -52,6 +54,7 @@ const server = http.createServer(async (req, res) => {
       } catch (e) { return send(e.status ?? 500, e.body ? e.body() : { error: String(e?.code ?? "internal") }); }
     }
     if (url.pathname.startsWith("/p/")) {
+      if (gateway && (!req.socket.encrypted || req.headers.cookie !== "lb_session=fixture")) return send(401, { error: "session_required" });
       const r = await teams.handle({ method: req.method, path: url.pathname + url.search, headers: new Headers(req.headers), body: new Uint8Array(body) });
       res.writeHead(r.status, Object.fromEntries(r.headers));
       return res.end(Buffer.from(await r.arrayBuffer()));
@@ -82,17 +85,35 @@ const server = http.createServer(async (req, res) => {
   } catch (e) {
     return send(500, { error: String(e?.code ?? "internal") });
   }
-});
+};
+const gateway = process.env.LB_TEST_HTTPS_CERT ? https.createServer({
+  cert: readFileSync(process.env.LB_TEST_HTTPS_CERT),
+  key: readFileSync(process.env.LB_TEST_HTTPS_KEY),
+}, (req, res) => {
+  if (req.url === "/p/redirect") {
+    res.writeHead(307, { location: "/p/must-not-follow" });
+    return res.end();
+  }
+  if (req.url === "/p/must-not-follow") {
+    res.writeHead(500);
+    return res.end();
+  }
+  return handler(req, res);
+}) : undefined;
+const server = http.createServer(handler);
+const shutdown = () => server.close(() => gateway ? gateway.close(() => process.exit(0)) : process.exit(0));
 
-server.listen(0, "127.0.0.1", () => {
+server.listen(0, "127.0.0.1", async () => {
+  if (gateway) await new Promise((resolve) => gateway.listen(0, "127.0.0.1", resolve));
   const port = server.address().port, origin = `http://127.0.0.1:${port}`;
-  const keyholes = createKeyholes({ appId: APP, origin, store, now });
+  const keyholeOrigin = gateway ? `https://localhost:${gateway.address().port}` : origin;
+  const keyholes = createKeyholes({ appId: APP, origin: keyholeOrigin, store, now });
   teams = createTeams({
-    appId: APP, origin, store, keyholes, window: keyWindow({ keys: { e2e: new Uint8Array(32).fill(9) }, current: "e2e" }),
+    appId: APP, origin: keyholeOrigin, store, keyholes, window: keyWindow({ keys: { e2e: new Uint8Array(32).fill(9) }, current: "e2e" }),
     audiences: { google: ["g-aud"], apple: ["a-aud"] }, rules: { inactiveDays: 400, inviteNeedsPaid: true },
     now, fetch: async () => jwks(), // the provider's published keys: the test's own
   });
-  console.log(JSON.stringify({ port, origin, appId: APP }));
+  console.log(JSON.stringify({ port, origin, keyholeOrigin, appId: APP }));
 });
-process.stdin.on("end", () => server.close(() => process.exit(0)));
+process.stdin.on("end", shutdown);
 process.stdin.resume();

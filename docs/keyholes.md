@@ -243,3 +243,9 @@ Entry ids are 16 random bytes, b64u, and never change. The store holds nothing e
 ## Web part API (`@kitepon/login-billing/web`, 1.57)
 - `BrowserDevice(appId, store)`: `header(method, url, body)`, `pub`, `forAccount`, `deleteKey`, `makeRequest({ provider, signIn })` -> `{ id, qr, svg }`, `me()`, `leave()`. `KeyStore` (`get`, `put`, `delete`), `IndexedDbKeyStore`, `MemoryKeyStore`. `qrSvg(text)` (level L, quiet zone 4). `signInGoogle` and `signInApple`: the browser glue above.
 - WebCrypto, IndexedDB and `fetch` only; one dependency, qrcode-generator 2.0.4. Nothing here sends a token to a server.
+
+### Android .NET HTTPS session (contract 1.66)
+
+The `Keyholes` overload accepts a product-owned `CookieContainer` and an optional callback returning the current HTTP Authorization value. A product can share cookie state with its own HTTP client, or supply a credential managed elsewhere by the product. The library's sender uses standard TLS validation and disallows redirects. It accepts only the configured HTTPS scheme, host and port. The library generates and transfers the same signed method, path, UTF-8 body and Login-Billing-Key. The callback runs only for the validated URI. If the session needs to be obtained or renewed, the product does so before retrying the operation.
+
+Use the same `Keyholes` instance for lookup, start, accept, both recovery calls, and leave. Create it before the `LocalForm` bound to the same storage name and app id so admission and local-form leave also use it. Provider verification stays inside the local form. The ordinary constructor and the wire protocol are unchanged.

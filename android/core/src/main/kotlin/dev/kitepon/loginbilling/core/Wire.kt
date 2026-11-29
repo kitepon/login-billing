@@ -57,12 +57,25 @@ private fun InputStream.readCapped(): String {
  * The HTTP transport of the keyholes calls (contract 1.47). [baseUrl] must be https (http only for localhost, 127.0.0.1 and [::1]), else bad_request.
  * It never follows a redirect.
  */
-class WireClient(baseUrl: String, private val timeoutMs: Int = 15_000) {
+class WireClient private constructor(baseUrl: String, private val timeoutMs: Int, private val transport: WireTransport?) {
+    constructor(baseUrl: String, timeoutMs: Int = 15_000) : this(baseUrl, timeoutMs, null)
+    constructor(baseUrl: String, transport: WireTransport) : this(baseUrl, 15_000, transport)
+
     private val base = baseUrl.trimEnd('/')
     private val baseOrigin = originOf(base)?.takeIf {
         val u = URI(base)
         u.scheme.lowercase() == "https" || u.host.lowercase() in LOCAL_HOSTS
     } ?: throw LoginBillingException("bad_request")
+
+    init {
+        if (transport != null && (!validHttps(base) || URI(base).rawQuery != null)) throw LoginBillingException("bad_request")
+    }
+
+    private fun validHttps(url: String): Boolean {
+        if (originOf(url) != baseOrigin || !baseOrigin.startsWith("https://")) return false
+        val uri = URI(url)
+        return uri.rawUserInfo == null && uri.rawFragment == null
+    }
 
     class HttpResult(val status: Int, val body: String)
 
@@ -75,6 +88,13 @@ class WireClient(baseUrl: String, private val timeoutMs: Int = 15_000) {
     /** [headers]: extra request headers (contract 1.47: the signed-request header). */
     suspend fun request(url: String, method: String = "GET", body: String? = null, headers: Map<String, String> = emptyMap()): HttpResult {
         return withContext(Dispatchers.IO) {
+            if (transport != null) {
+                if (!validHttps(url)) throw LoginBillingException("bad_request")
+                val r = transport.request(url, method, body?.toByteArray(Charsets.UTF_8), headers)
+                if (r.status in 300..399) throw LoginBillingException("bad_response", r.status)
+                if (r.body.toByteArray(Charsets.UTF_8).size > MAX_BODY_BYTES) throw LoginBillingException("response_too_large", r.status)
+                return@withContext r
+            }
             var c: HttpURLConnection? = null
             try {
                 c = (try { URI.create(url).toURL() } catch (_: IllegalArgumentException) { throw MalformedURLException() }).openConnection() as HttpURLConnection
@@ -104,4 +124,9 @@ class WireClient(baseUrl: String, private val timeoutMs: Int = 15_000) {
             }
         }
     }
+}
+
+/** Sends one validated HTTPS request without changing its signed fields. Use platform TLS verification and do not follow redirects. */
+fun interface WireTransport {
+    suspend fun request(url: String, method: String, body: ByteArray?, headers: Map<String, String>): WireClient.HttpResult
 }
