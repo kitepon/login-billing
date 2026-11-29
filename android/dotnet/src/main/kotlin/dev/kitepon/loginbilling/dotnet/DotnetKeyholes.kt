@@ -24,7 +24,7 @@ import kotlinx.serialization.json.put
 class DotnetKeyholes(context: Context, baseUrl: String, appId: String, storageName: String?) {
     private val name = storageName ?: DEFAULT_STORAGE
     private val keys = KeyRegistry.process.keysFor(name) { AndroidDeviceKeys(context.applicationContext, name) } // 1.48: shared with DotnetLocalForm under this name (one lock)
-    private val client = KeyholeClient(Keyholes.origin(baseUrl) ?: throw LoginBillingException("bad_request"), appId, keys, WireClient(baseUrl))
+    internal val client = KeyholeClient(Keyholes.origin(baseUrl) ?: throw LoginBillingException("bad_request"), appId, keys, WireClient(baseUrl))
         .also { c ->
             KeyRegistry.process.registerLeave(name) { c.leave() } // 1.48: the local form's key binding leaves through this client
             KeyRegistry.process.registerAdmit(name, c) // 1.57: the phone admits a browser's key through this client
@@ -37,6 +37,9 @@ class DotnetKeyholes(context: Context, baseUrl: String, appId: String, storageNa
 
     /** keys/start: { entry, role }. */
     fun start(cb: Callback) = bridge.run(cb) { entry(client.start()) }
+
+    /** keys/me: { entry, role }. */
+    fun me(cb: Callback) = bridge.run(cb) { entry(client.me()) }
 
     /** keys/accept with the reply's add, as { key, role, issued, signer, s }: { entry, role }. */
     fun sendAdd(addJson: String, cb: Callback) = bridge.run(cb) {

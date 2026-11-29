@@ -258,12 +258,12 @@ public sealed class DeviceKeys(IDeviceKeyStore store)
     }
 
     /// <summary>Runs <paramref name="use"/> with the key and its public key under the lock; null when there is no key.</summary>
-    internal T? With<T>(Func<ECDsa, string, T> use) where T : class
+    internal T? With<T>(Func<ECDsa, string, T?> use, string? account = null) where T : class
     {
         lock (gate)
         {
             var kept = Load();
-            return kept is null ? null : use(kept.Key, Keyholes.PublicKey(kept.Key));
+            return kept is null || (account is not null && account != kept.Account) ? null : use(kept.Key, Keyholes.PublicKey(kept.Key));
         }
     }
 

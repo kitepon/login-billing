@@ -1,7 +1,7 @@
 // The data key of contract 1.64 section 12.6 (docs/team.md "The data key"), the one implementation under createTeams and createDataSets (12.10).
 // An id is a team or a data set: the wrap aad and the record aad carry it where 12.6 says "team". WebCrypto only; nothing is logged.
 import { aeadOpen, aeadSeal } from "./aead.js";
-import { b64u, fromB64u, utf8 } from "./crypto.js";
+import { b64u, fromB64u, utf8 } from "../crypto.js";
 import { refuse } from "./errors.js";
 import type { KeyWindow } from "./window.js";
 

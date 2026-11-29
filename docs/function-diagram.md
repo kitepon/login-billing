@@ -2,7 +2,7 @@
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
-Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.64; library 0.28.2). This file is the library's own diagram; code follows it. 0.23.0 removed the operator form (server sign-in, pass, check, store verification, web sign-in, handoff) and the self-hosted form (the home part); 0.22.x keeps them for products that have not moved.
+Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md (version 1.65; library 0.29.0). This file is the library's own diagram; code follows it. 0.23.0 removed the operator form (server sign-in, pass, check, store verification, web sign-in, handoff) and the self-hosted form (the home part); 0.22.x keeps them for products that have not moved.
 
 ## Parts
 | Part | Runs in | Owns | Never |
@@ -20,7 +20,7 @@ Source contract: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/librar
 ## Server part (keyholes only)
 | Module | Functions | Depends on |
 |---|---|---|
-| crypto.ts | what keyholes uses: b64u / fromB64u, randomBytes, sha256, utf8 | WebCrypto |
+| shared `js/src/crypto.ts` | what keyholes uses: b64u / fromB64u, randomBytes, sha256, utf8 | WebCrypto |
 | keyholes.ts | `createKeyholes`, `KeyholeStore`, `MemoryKeyholeStore` (section "Keyholes" below; wire in docs/keyholes.md) | crypto |
 | index.ts | exports keyholes only | keyholes |
 

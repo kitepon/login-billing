@@ -1,13 +1,12 @@
-// The identity-token check of the Apple/Google path (docs/team.md, D2): RS256 under the provider's published keys, with WebCrypto and fetch only.
-// The token is used inside one request and is never kept or logged; no scope beyond openid (Google) or none (Apple), so it carries no e-mail or name.
+// Apple/Google identity-token verification shared by browser recovery and teams. WebCrypto and provider public keys only.
 import { fromB64u, utf8 } from "./crypto.js";
-import { refuse } from "./errors.js";
 
 export type Provider = "google" | "apple";
 export interface TokenRules {
   audiences: { google: string[]; apple: string[] };
   fetch?: typeof fetch;
   now?: () => number;
+  expirySkewSeconds?: number;
 }
 
 const KEYS = { google: "https://www.googleapis.com/oauth2/v3/certs", apple: "https://appleid.apple.com/auth/keys" } as const;
@@ -17,7 +16,7 @@ const SKEW_S = 120, AHEAD_S = 300, KEEP_MS = 3_600_000;
 interface Jwk { kid: string; kty: string; n: string; e: string }
 const buf = (b: Uint8Array): ArrayBuffer => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
 
-export function tokenChecker(r: TokenRules) {
+export function tokenChecker(r: TokenRules, refuse: (code: "token_invalid" | "token_unavailable") => never) {
   const doFetch = r.fetch ?? ((u: string) => fetch(u));
   const now = r.now ?? Date.now;
   const cache = new Map<Provider, { at: number; keys: Jwk[] }>();
@@ -50,7 +49,7 @@ export function tokenChecker(r: TokenRules) {
       claims = JSON.parse(new TextDecoder().decode(fromB64u(parts[1]!)));
       sig = fromB64u(parts[2]!);
     } catch { return refuse("token_invalid"); }
-    if (head.alg !== "RS256" || typeof head.kid !== "string" || typeof claims !== "object" || claims === null) return refuse("token_invalid");
+    if (!head || head.alg !== "RS256" || typeof head.kid !== "string" || typeof claims !== "object" || claims === null) return refuse("token_invalid");
     let jwk = (await keysOf(provider, false)).find((k) => k.kid === head.kid);
     if (!jwk) jwk = (await keysOf(provider, true)).find((k) => k.kid === head.kid); // a rotated key: one refetch
     if (!jwk) return refuse("token_invalid");
@@ -64,7 +63,7 @@ export function tokenChecker(r: TokenRules) {
     const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
     const good = typeof claims.iss === "string" && ISSUERS[provider].includes(claims.iss)
       && aud.some((a) => typeof a === "string" && r.audiences[provider].includes(a))
-      && typeof claims.exp === "number" && claims.exp > t - SKEW_S
+      && typeof claims.exp === "number" && claims.exp > t - (r.expirySkewSeconds ?? SKEW_S)
       && typeof claims.iat === "number" && claims.iat <= t + AHEAD_S
       && typeof claims.sub === "string" && claims.sub !== "" && claims.sub.length <= 256
       && claims.nonce === nonce;

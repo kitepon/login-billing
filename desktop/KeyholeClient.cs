@@ -9,6 +9,8 @@ public enum SignOutResult { Delivered, NotDelivered }
 /// <summary>What the server answers to keys/start and keys/accept: the entry and the role of this device's keyhole.</summary>
 public sealed record KeyholeEntry(string Entry, string Role);
 
+internal sealed record KeyholeRecovery(KeyholeEntry Result, string? Parent);
+
 /// <summary>
 /// The client of contract 1.47 (docs/keyholes.md): every call is a signed request under the product's prefix, and <see cref="Header"/> signs the
 /// product's own requests. Redirects are never followed; the key, a signature and a nonce are never logged.
@@ -37,14 +39,18 @@ public sealed class KeyholeClient
     /// The value of Login-Billing-Key for the product's own HTTP stack. Null for a url of another origin (nothing is ever signed for it) and
     /// when this device has no key.
     /// </summary>
-    public string? Header(string method, Uri url, ReadOnlySpan<byte> body)
+    public string? Header(string method, Uri url, ReadOnlySpan<byte> body) => Header(method, url, body, null, null);
+
+    private string? Header(string method, Uri url, ReadOnlySpan<byte> body, string? expectedKey, string? account)
     {
         if (!url.IsAbsoluteUri || !wire.IsBase(url)) return null;
         var path = url.PathAndQuery;
         var t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + Interlocked.Read(ref offsetMs);
         var nonce = Keyholes.NewNonce();
         var hash = body.ToArray(); // the signer runs under the key's lock and cannot capture a span
-        return keys.With((signer, pub) => Keyholes.HeaderValue(pub, t, nonce, Keyholes.Sign(signer, Keyholes.RequestText(appId, pub, method, path, hash, origin, t, nonce))));
+        return keys.With((signer, pub) =>
+            expectedKey is not null && expectedKey != pub ? null
+                : Keyholes.HeaderValue(pub, t, nonce, Keyholes.Sign(signer, Keyholes.RequestText(appId, pub, method, path, hash, origin, t, nonce))), account);
     }
 
     /// <summary>1.48 11.10: when the product's own call (signed with <see cref="Header"/>) is refused with 401 time_off, give the answer's "now" (the server's ms, from the JSON body { "error": "time_off", "now": ... }); every later header is signed with that clock. Then sign the call again with a new header, once.</summary>
@@ -53,6 +59,20 @@ public sealed class KeyholeClient
     /// <summary>keys/start: this device becomes the first keyhole of a new entry, its one parent. 1.49: call it only when the person chooses "start here" on the first device; the library never calls it. already_in_entry (409) when its key is in one; not_parent (403).</summary>
     public async Task<KeyholeEntry> StartAsync(CancellationToken ct = default) =>
         Entry(await Call("start", new JsonObject { ["role"] = "parent" }, ct).ConfigureAwait(false));
+
+    /// <summary>The entry and current server-side role of this device's registered key.</summary>
+    public async Task<KeyholeEntry> MeAsync(CancellationToken ct = default) =>
+        Entry(await Call("me", [], ct).ConfigureAwait(false));
+
+    internal async Task<KeyholeRecovery> RecoveryAsync(string key, CancellationToken ct)
+    {
+        var answer = await Call("recovery", [], ct, key).ConfigureAwait(false);
+        if (answer is not JsonObject obj || !obj.ContainsKey("parent")) throw new LoginBillingException("bad_response");
+        return new KeyholeRecovery(Entry(answer), answer["parent"]?.GetValue<string>());
+    }
+
+    internal async Task<KeyholeEntry> RecoverAsync(KeyholeRecovery snapshot, string key, string account, CancellationToken ct) =>
+        Entry(await Call("recover", new JsonObject { ["entry"] = snapshot.Result.Entry, ["parent"] = snapshot.Parent }, ct, key, account).ConfigureAwait(false));
 
     /// <summary>keys/accept: the add that a parent signed for this device's key (the reply's "add" of section 10).</summary>
     public async Task<KeyholeEntry> SendAddAsync(Add add, CancellationToken ct = default) =>
@@ -88,14 +108,14 @@ public sealed class KeyholeClient
         answer["entry"]?.GetValue<string>() is { } e && answer["role"]?.GetValue<string>() is { } r ? new KeyholeEntry(e, r) : throw new LoginBillingException("bad_response");
 
     // One signed POST; on time_off the offset is set from the server's now and the call goes once more with a new nonce and time.
-    private async Task<JsonNode> Call(string route, JsonObject body, CancellationToken ct)
+    private async Task<JsonNode> Call(string route, JsonObject body, CancellationToken ct, string? expectedKey = null, string? account = null)
     {
         var json = body.ToJsonString();
         var bytes = Encoding.UTF8.GetBytes(json);
         var url = new Uri(baseUrl + "/keys/" + route);
         for (var attempt = 0; ; attempt++)
         {
-            var header = Header("POST", url, bytes) ?? throw new LoginBillingException("no_key");
+            var header = Header("POST", url, bytes, expectedKey, account) ?? throw new LoginBillingException(expectedKey is null ? "no_key" : "account_changed");
             var sentAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var (status, text) = await wire.Send(url.AbsoluteUri, HttpMethod.Post, json, "application/json", ct, header).ConfigureAwait(false);
             if (status is >= 200 and < 300)

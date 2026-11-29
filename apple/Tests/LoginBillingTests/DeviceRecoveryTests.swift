@@ -1,0 +1,56 @@
+import Foundation
+import Testing
+@testable import LoginBilling
+
+@Suite(.enabled(if: E2E.available, "needs node and js/dist (cd js && npm run build)"))
+struct DeviceRecoveryTests {
+    @Test(arguments: ["google", "apple"])
+    func existingChildRecoversAndAdmitsAReplacementUsingACode(_ provider: String) async throws {
+        let w = try World()
+        defer { w.stop() }
+        let origin = try #require(URL(string: w.base + "/p/"))
+        func device() throws -> (DeviceKeys, KeyholeClient) {
+            let keys = DeviceKeys(store: InMemoryPassStore())
+            return (keys, try KeyholeClient(origin: origin, appId: E2E.appId, keys: keys))
+        }
+        let (oldKey, old) = try device()
+        let (childKey, child) = try device()
+        let (siblingKey, sibling) = try device()
+        _ = try await oldKey.use(provider: provider, subject: "acct-1", leave: {})
+        let entry = try await old.start().entry
+        let childPub = try await childKey.use(provider: provider, subject: "acct-1", leave: {})
+        let siblingPub = try await siblingKey.use(provider: provider, subject: "acct-1", leave: {})
+        for (key, client) in [(childPub, child), (siblingPub, sibling)] {
+            let add = try Keyholes.signAdd(appId: E2E.appId, key: key, role: .child, keys: oldKey)
+            #expect(try await client.sendAdd(add).entry == entry)
+        }
+        let sub = Locked("wrong-account")
+        let clock = Locked(Date())
+        let form = LF.device(sub: sub, clock: clock, keyholes: try LocalKeyholes(appId: E2E.appId, keys: childKey))
+        #expect(await errorCode { _ = try await form.recoverParent(provider, using: child) } == "other_account")
+        #expect(try await child.me().role == .child)
+        #expect(try childKey.publicKey() == childPub)
+        #expect(await form.keptSignIn() == nil)
+
+        sub.value = "acct-1"
+        #expect(try await form.recoverParent(provider, using: child) == KeyholeEntry(entry: entry, role: .parent))
+        #expect(try childKey.publicKey() == childPub)
+        #expect(await form.keptSignIn() == nil)
+        #expect(try await sibling.me() == KeyholeEntry(entry: entry, role: .child))
+        #expect(await errorCode { _ = try await old.me() } == "not_signed_in")
+
+        let (replacementKey, replacement) = try device()
+        let replacementForm = LF.device(clock: clock, keyholes: try LocalKeyholes(appId: E2E.appId, keys: replacementKey))
+        let request = try await replacementForm.makeRequest(provider: provider)
+        defer { request.close() }
+        let code = try #require(request.code)
+        let reply = try await form.answerReplacementCode(code) { $0 == .child }
+        let link = try #require(reply)
+        let result = try await replacementForm.take(link)
+        #expect(result.joined && result.paid == nil)
+        let add = try #require(result.add)
+        #expect(add.signer == childPub)
+        #expect(add.key == (try replacementKey.publicKey()))
+        #expect(try await replacement.sendAdd(add) == KeyholeEntry(entry: entry, role: .child))
+    }
+}

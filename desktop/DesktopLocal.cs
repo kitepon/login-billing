@@ -182,6 +182,51 @@ public sealed class DesktopLocal
         }
     }
 
+    /// <summary>Recovers the same entry with the registered key and a fresh, read-only check of its bound account.</summary>
+    public async Task<KeyholeEntry> RecoverParentAsync(string provider, KeyholeClient client, Func<Uri, Task>? openBrowser = null, CancellationToken ct = default)
+    {
+        var keys = keyholeSetup?.Keys ?? throw new LoginBillingException("no_key");
+        var pub = keys.Pub ?? throw new LoginBillingException("no_key");
+        var snapshot = await client.RecoveryAsync(pub, ct).ConfigureAwait(false);
+        if (snapshot.Result.Role == "parent") return snapshot.Result;
+        var nonce = LocalProofs.Nonce("lbk1-recover", Keyholes.NewNonce());
+        var (_, identity) = await IdentifyAsync(provider, nonce, openBrowser, ct).ConfigureAwait(false);
+        var account = DeviceKeys.AccountHash(provider, identity.Sub);
+        if (keys.With((_, current) => current, account) != pub) throw new LoginBillingException("other_account");
+        return await client.RecoverAsync(snapshot, pub, account, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Answers a pasted replacement code with a sealed key-only return link after confirmation.</summary>
+    public async Task<string?> AnswerReplacementCodeAsync(string text, Func<string, Task<bool>> confirm, Func<Uri, Task>? openBrowser = null, CancellationToken ct = default)
+    {
+        var code = LocalWire.ParseCode(text);
+        if (code.DeviceKey is not { } target || code.Role is not { } role || code.WantingAppId is not { } w)
+            throw new LoginBillingException("request_invalid");
+        var provider = LocalProofs.IdentityProvider(code.Token);
+        var id = code.Qr.Id;
+        var subject = LocalProofs.VerifyIdentityToken(code.Token, provider, await KeysAsync(provider, ct).ConfigureAwait(false), config.Audiences, LocalProofs.Nonce("lbl2", id), Clock()).Sub;
+        var setup = keyholeSetup ?? throw new LoginBillingException("no_key");
+        var account = DeviceKeys.AccountHash(provider, subject);
+        var pub = setup.Keys.With((_, current) => current, account) ?? throw new LoginBillingException("other_account");
+        if (!await confirm(role).ConfigureAwait(false)) return null;
+        var (token, identity) = await IdentifyAsync(provider, Keyholes.AddNonce(id, pub), openBrowser, ct).ConfigureAwait(false);
+        if (identity.Sub != subject) throw new LoginBillingException("other_account");
+        var add = setup.Keys.With((key, current) => current == pub
+            ? Keyholes.SignAdd(key, setup.AppId, target, role, Clock().ToUnixTimeMilliseconds()) : null, account)
+            ?? throw new LoginBillingException("account_changed");
+        var reply = new JsonObject { ["v"] = 1, ["id"] = id, ["s"] = "none", ["pt"] = token, ["add"] = add.ToJson() };
+        var sealedReply = LocalWire.Seal(code.Qr.Key, id, "reply", reply.ToJsonString());
+        return LocalWire.JoinLink(w, "lbr1:" + id + "." + Base64Url.EncodeToString(sealedReply.AsSpan(4)));
+    }
+
+    private Task<(string Token, IdentityClaims Claims)> IdentifyAsync(string provider, string nonce, Func<Uri, Task>? openBrowser, CancellationToken ct) =>
+        provider switch
+        {
+            "google" => GoogleTokenAsync(nonce, openBrowser, ct),
+            "apple" => AppleTokenAsync(nonce, openBrowser, ct),
+            _ => throw new LoginBillingException("provider_unsupported")
+        };
+
     /// <summary>1.52: the open request's own sign-in kept through SignInLocalAsync's keep (same account: the accepted reply stays; another: it starts empty), then the request ends.</summary>
     private void KeepRequestSignIn(LocalRequest request)
     {

@@ -111,6 +111,8 @@ add
 | `keys/others` | `{}` | caller is a parent | 200 `{ removed: n }`; child: 403 `not_parent` |
 | `keys/leave` | `{}` | caller in an entry | 200 `{}` |
 | `keys/admit` (1.57) | `{ "add": {…}, "consent": { "id", "exp", "s" } }` | the caller is a parent and signs an add for a browser's key as a child, and carries that browser's own consent (1.59); see "admit" below | 200 `{ entry, role: "child" }` |
+| `keys/recovery` (1.65) | `{}` | registered caller | 200 `{ entry, role, parent }` |
+| `keys/recover` (1.65) | `{ entry, parent }` | registered child of this entry, matching current parent | 200 `{ entry, role: "parent" }`; 403 `not_child`; 409 `recovery_changed` |
 | `keys/me` (1.57) | `{}` | the caller is a keyhole | 200 `{ entry, role }`; a key in no entry: 401 `not_signed_in` |
 
 **accept, in this order:**
@@ -134,7 +136,7 @@ add
 
 **admit (1.57), in this order.** A browser cannot listen on the local network, so it is admitted through the server by the phone. The caller is the phone, the add is for the browser's key:
 1. The body is JSON `{ "add": {…} }` and the add has the five fields (`key`, `role`, `issued`, `signer`, `s`) of the right types. Otherwise 400 `bad_request`.
-2. `add.role` is `child` and `add.key` is not the request's k. Otherwise 403 `add_invalid` (a browser is never a parent, and a phone does not admit itself).
+2. `add.role` is `child` and `add.key` is not the request's k. Otherwise 403 `add_invalid` (this admission path creates a child; the caller cannot admit itself).
 3. `add.signer` equals the request's k (the phone signs the add and sends it with its own key). Otherwise 403 `add_not_yours`. (In accept the add's key is the caller; here the add's signer is.)
 4. The caller is the parent of an entry now. Otherwise 403 `signer_not_parent` (a child's key is refused: only the parent admits).
 5. (1.59) The browser's consent. `body.consent` is `{ id, exp, s }`: `id` the canonical b64u of 16 bytes, `exp` a safe integer (ms), `s` a signature. It is valid when `exp` is not past (`now ≤ exp`) and not more than 20 minutes ahead (the 10 minutes the browser gives itself and 10 minutes for its clock), and `s` verifies, under `add.key` (the browser's own key, canonical, low s), over the text `lbk1/admit-consent/<appId>/<add.key>/<id>/<exp>` (UTF-8, `/` between the parts; the app id has no `/`, the key and the id are base64url). Missing, malformed, past, too far ahead or wrongly signed: 403 `consent_invalid`, nothing changed and nothing spent. This is accept's `add_not_yours` for a key that cannot send the request: only the key's own holder can say that it wants in, so a stranger who saw the QR once (its public key is reused) cannot admit, move or pre-empt that key after the consent has run out.
@@ -223,10 +225,10 @@ The result is Taken (admitted) or Declined (step 5). The phone keeps nothing. Th
 ## The product's edge (1.48)
 Before it calls `handle` or `verify`, the product caps the request body (a few KiB is enough: the largest body the routes take, an add, is about 0.5 KiB) and limits calls from one source at its own edge (a stranger can start one entry per key it makes). The library does not refuse a body for its size.
 
-## The store (the product gives it; `MemoryKeyholeStore` for tests only: it does not serialize concurrent requests)
+## The store (the product gives it; `MemoryKeyholeStore` for tests only)
 - `keyhole(key) -> { entry, role } | undefined`
 - `keys(entry) -> [{ key, role }]`
-- `write(ops)`: one atomic step. ops are `{ set: [[key, { entry, role }]], delete: [key] }`, and the product's storage must apply all or none. The interface has no conditional write, so the product's storage serializes the keyhole calls (one Durable Object, one transaction, or one lock); two parallel starts or accepts must not both pass their reads.
+- `write(ops)`: one atomic step. ops are `{ set: [[key, { entry, role }]], delete: [key] }`, and the product's storage must apply all or none. The library serializes keyhole mutations sharing the same store object. The interface has no conditional write, so a product with multiple instances over the same storage must serialize those calls at its edge as well. The check and write of a recovery, start or accept must run under that serialization.
 - `useOnce(id, untilMs) -> boolean`: true when id was unused; the id is kept until untilMs.
 
 Entry ids are 16 random bytes, b64u, and never change. The store holds nothing else.

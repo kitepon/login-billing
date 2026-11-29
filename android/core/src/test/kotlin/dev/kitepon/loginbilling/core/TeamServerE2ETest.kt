@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -84,6 +85,63 @@ class TeamServerE2ETest {
         Triple(alice, team, inv)
     }
     private fun qrLink(team: String, inv: TeamInvite): String { val (s, b) = unsignedQr(team, inv.secret); assertEquals(b.toString(), 200, s); return linkOf(team, b["q"]!!.jsonPrimitive.content) }
+
+    @Test fun existingChildrenRecoverAfterAReadOnlyProviderSignIn() = runBlocking {
+        for (provider in listOf("google", "apple")) {
+            val wire = WireClient("$base/p/")
+            val oldKeys = MemoryDeviceKeys()
+            val old = KeyholeClient(base, appId, oldKeys, wire)
+            val oldKey = oldKeys.keyFor(provider, "same")
+            val entry = old.start().entry
+            val childKeys = MemoryDeviceKeys()
+            val child = KeyholeClient(base, appId, childKeys, wire)
+            val childKey = childKeys.keyFor(provider, "same")
+            child.sendAdd(Keyholes.signAdd(appId, oldKey, childKey.pub(), "child", clock.millis()))
+
+            val keySet = rawPost("/test/jwks", "{}").second["keys"]!!.jsonArray.map {
+                val j = it.jsonObject
+                Jwk(j["kid"]!!.jsonPrimitive.content, j["n"]!!.jsonPrimitive.content, j["e"]!!.jsonPrimitive.content)
+            }
+            var subject = "other"
+            var cancel = false
+            val issue: suspend (String) -> String = { nonce ->
+                if (cancel) throw LoginBillingException("signin_cancelled")
+                token(subject, nonce, provider)
+            }
+            val cfg = LocalConfig(listOf("g-aud", "a-aud"), appleWeb = AppleWeb("a-aud", "https://example.test/return"))
+            val store = MemoryPassStore()
+            val form = LocalForm(cfg, GoogleTokenSource(issue), AppleTokenSource(issue), store, JwksFetcher { keySet }, clock = clock, keyholes = LocalKeyholes(appId, childKeys))
+
+            assertEquals("other_account", code { form.recoverParent(provider, child) })
+            cancel = true
+            assertEquals("signin_cancelled", code { form.recoverParent(provider, child) })
+            cancel = false
+            assertEquals("child", child.me().role)
+            assertEquals(null, store.get())
+            assertEquals(childKey.pub(), childKeys.current()?.pub())
+
+            subject = "same"
+            val recovered = form.recoverParent(provider, child)
+            assertEquals(entry, recovered.entry)
+            assertEquals("parent", recovered.role)
+            assertEquals("not_signed_in", code { old.me() })
+            assertEquals(null, store.get())
+
+            val newKeys = MemoryDeviceKeys()
+            val replacement = KeyholeClient(base, appId, newKeys, wire)
+            val target = newKeys.keyFor(provider, "same")
+            val id = Binding.b64u(ByteArray(16) { it.toByte() })
+            val key = ByteArray(16) { (it + 16).toByte() }
+            val join = makeCode(appId, id, key, listOf("192.168.1.3"), 4321, token("same", localNonce("lbl2", id), provider), target.pub(), "child", appId)!!
+            val ret = parseReturn(form.answerReplacementCode(join) { it == "child" }!!)
+            val reply = Json.parseToJsonElement(LocalFrames.openBody(key, id, "reply", ret.sealed)).jsonObject
+            val add = wireJson.decodeFromJsonElement(Add.serializer(), reply["add"]!!)
+            assertEquals(childKey.pub(), add.signer)
+            val pt = reply["pt"]!!.jsonPrimitive.content
+            assertEquals("same", verifyIdentityToken(pt, provider, keySet, cfg.audiences, Keyholes.addNonce(id, add.signer)!!, clock.instant()).sub)
+            assertEquals(entry, replacement.sendAdd(add).entry)
+        }
+    }
 
     @Test fun createInviteAndQrThenJoinByTheQrAndByTheSamePhoneLink() = runBlocking {
         val alice = device()

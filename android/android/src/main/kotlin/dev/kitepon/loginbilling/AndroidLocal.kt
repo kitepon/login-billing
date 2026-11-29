@@ -25,6 +25,8 @@ import com.android.billingclient.api.queryPurchasesAsync
 import dev.kitepon.loginbilling.core.GoogleTokenSource
 import dev.kitepon.loginbilling.core.HttpJwksFetcher
 import dev.kitepon.loginbilling.core.JwksFetcher
+import dev.kitepon.loginbilling.core.KeyholeClient
+import dev.kitepon.loginbilling.core.KeyholeEntry
 import dev.kitepon.loginbilling.core.LocalAnswered
 import dev.kitepon.loginbilling.core.TeamPurchase
 import dev.kitepon.loginbilling.core.LocalKeyholes
@@ -123,6 +125,18 @@ class AndroidLocal(
     suspend fun signInLocal(activity: Activity, provider: String) {
         this.activity = WeakReference(activity)
         form.signInLocal(provider)
+    }
+
+    /** Recover the same entry after checking the account bound to the original device key. */
+    suspend fun recoverParent(activity: Activity, provider: String, client: KeyholeClient): KeyholeEntry {
+        this.activity = WeakReference(activity)
+        return form.recoverParent(provider, client)
+    }
+
+    /** Answer a pasted replacement code without opening a scanner or checking Play Billing. */
+    suspend fun answerReplacementCode(activity: Activity, text: String, confirm: suspend (role: String) -> Boolean): String? {
+        this.activity = WeakReference(activity)
+        return form.answerReplacementCode(text, confirm)
     }
 
     /**

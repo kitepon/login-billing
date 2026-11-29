@@ -1,12 +1,20 @@
 package dev.kitepon.loginbilling.core
 
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.security.SecureRandom
 import java.time.Clock
+
+@Serializable
+internal class KeyholeRecovery(val entry: String, val role: String, val parent: String?) {
+    fun result() = KeyholeEntry(entry, role)
+}
 
 /**
  * Contract 1.47 (docs/keyholes.md): the device's calls to a product server's `keys/...` routes, each a POST of JSON signed with the device's own key.
@@ -42,6 +50,31 @@ class KeyholeClient(origin: String, private val appId: String, private val keys:
 
     /** keys/start: this device's key becomes the first keyhole of a new entry, its one parent. 1.49: call it only when the person chooses "start here" on the first device; the library never calls it. */
     suspend fun start(): KeyholeEntry = entry(post("start", buildJsonObject { put("role", "parent") }))
+
+    /** The entry and current server-side role of this device's registered key. */
+    suspend fun me(): KeyholeEntry = entry(post("me", JsonObject(emptyMap())))
+
+    internal suspend fun recovery(pub: String): KeyholeRecovery {
+        val answer = caller.post("keys/recovery", { JsonObject(emptyMap()) }, recoveryKey(pub))
+        return try {
+            wireJson.decodeFromJsonElement(KeyholeRecovery.serializer(), answer)
+        } catch (_: IllegalArgumentException) { throw LoginBillingException("bad_response") }
+    }
+
+    internal suspend fun recover(snapshot: KeyholeRecovery, pub: String, provider: String, subject: String): KeyholeEntry {
+        val answer = caller.post("keys/recover", {
+            buildJsonObject {
+                put("entry", snapshot.entry)
+                put("parent", snapshot.parent?.let(::JsonPrimitive) ?: JsonNull)
+            }
+        }, recoveryKey(pub)) {
+            keys.keptFor(provider, subject)?.takeIf { it.pub() == pub } ?: throw LoginBillingException("account_changed")
+        }
+        return entry(answer)
+    }
+
+    private fun recoveryKey(pub: String): DeviceKey =
+        keys.current()?.takeIf { it.pub() == pub } ?: throw LoginBillingException("account_changed")
 
     /** keys/accept: the parent's [add] of this device's key into the parent's entry. */
     suspend fun sendAdd(add: Add): KeyholeEntry = entry(post("accept", buildJsonObject { put("add", wireJson.encodeToJsonElement(Add.serializer(), add)) }))
@@ -104,13 +137,13 @@ internal class SignedCaller(private val origin: String, private val appId: Strin
      * One signed POST to [route] with [key]; [body] is built again for the one retry (an add inside it takes the corrected clock). [nonce] fixes n when something
      * (a provider token) is bound to it. On time_off, once more with the server's now as the clock (and a new nonce unless one was fixed).
      */
-    suspend fun post(route: String, body: () -> JsonObject, key: DeviceKey, nonce: String? = null): JsonObject {
+    suspend fun post(route: String, body: () -> JsonObject, key: DeviceKey, nonce: String? = null, signingKey: (() -> DeviceKey)? = null): JsonObject {
         val url = http.urlOf(route)
         val path = Keyholes.pathOf(url) ?: throw LoginBillingException("bad_request")
         var retried = false
         while (true) {
             val text = wireJson.encodeToString(JsonObject.serializer(), body())
-            val r = http.request(url, "POST", text, headers = mapOf(KEYHOLE_HEADER to sign(key, "POST", path, text.toByteArray(Charsets.UTF_8), nonce ?: newNonce())))
+            val r = http.request(url, "POST", text, headers = mapOf(KEYHOLE_HEADER to sign(signingKey?.invoke() ?: key, "POST", path, text.toByteArray(Charsets.UTF_8), nonce ?: newNonce())))
             if (r.status in 200..299) {
                 return try { wireJson.parseToJsonElement(r.body) as? JsonObject } catch (_: IllegalArgumentException) { null } ?: throw LoginBillingException("internal", r.status)
             }

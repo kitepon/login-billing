@@ -1,5 +1,5 @@
 // AES-256-GCM as the team model uses it everywhere (docs/team.md): blob = nonce(12) | ciphertext | tag(16), aad a UTF-8 text. WebCrypto only.
-import { randomBytes, utf8 } from "./crypto.js";
+import { randomBytes, utf8 } from "../crypto.js";
 
 const buf = (b: Uint8Array): ArrayBuffer => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
 

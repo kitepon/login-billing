@@ -124,6 +124,14 @@ public sealed class LocalForm(Context context, string serverClientId, LocalConfi
     /// <summary>Google sign-in by Credential Manager, or Apple's web sign-in in a Custom Tab when <see cref="LocalConfig.AppleWeb"/> is given (else "apple" is provider_unsupported); keeps provider and subject.</summary>
     public Task SignInLocalAsync(Activity activity, string provider = "google") => Calls.Call(cb => lf.SignInLocal(activity, provider, cb));
 
+    /// <summary>Recovers the same entry after checking the account bound to the original device key.</summary>
+    public async Task<KeyholeEntry> RecoverParentAsync(Activity activity, string provider, Keyholes keys) =>
+        Keyholes.Entry(await Calls.Call(cb => lf.RecoverParent(activity, provider, keys.Native, cb)));
+
+    /// <summary>Answers a pasted replacement code with a sealed key-only return link after confirmation.</summary>
+    public Task<string?> AnswerReplacementCodeAsync(Activity activity, string text, Func<string?, Task<bool>> confirm) =>
+        Calls.Call(cb => lf.AnswerReplacementCode(activity, text, new RoleConfirmBridge(confirm), cb));
+
     /// <summary>
     /// Listens on this device's private addresses and returns the request to show. "google" (or "apple", 1.46) signs in itself (a fresh token made for this request, also with
     /// nothing kept: never signin_required) and a subject other than the kept one replaces it when the reply is accepted (1.38). No private address: unreachable_same_wifi.

@@ -584,6 +584,44 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             Check(JsonNode.Parse(Base64Url.DecodeFromChars(fiveReq.Qr.AsSpan(5)))!["a"]!.AsArray().Count == 4 && lines.SequenceEqual(["login-billing local: 1 private addresses left out of the QR (at most 4)"]), "0.22.1 local form: more than four addresses: four in the QR and the rest logged as a count, no address");
         }
 
+        // 1.65: an existing device can recover read-only, then hand a replacement a sealed reply.
+        {
+            const string app = "dev.example.app";
+            var device = new DeviceKeys(new MemoryDeviceKeyStore());
+            var child = await device.ForAccountAsync("google", "subject-A");
+            var previous = await new DeviceKeys(new MemoryDeviceKeyStore()).ForAccountAsync("google", "subject-A");
+            var recovered = false;
+            var keyTransport = new FakeHttp((request, body) =>
+            {
+                Check(request.Headers.GetValues("Login-Billing-Key").Single().StartsWith("v1 k=" + child + " "), "1.65: recovery is signed with the existing key");
+                if (request.RequestUri!.AbsolutePath.EndsWith("/recovery"))
+                    return Reply(200, new JsonObject { ["entry"] = "old-entry", ["role"] = "child", ["parent"] = previous }.ToJsonString());
+                Check(JsonNode.DeepEquals(JsonNode.Parse(body), new JsonObject { ["entry"] = "old-entry", ["parent"] = previous }), "1.65: recovery body carries only the entry and parent");
+                recovered = true;
+                return Reply(200, "{\"entry\":\"old-entry\",\"role\":\"parent\"}");
+            });
+            var local = NewLocal(kh: new LocalKeyholes(app, device));
+            var client = new KeyholeClient(new Uri("https://api.example.com"), app, device, keyTransport);
+            signSub = "wrong-account";
+            var wrong = await Fails(() => local.RecoverParentAsync("google", client, OpenBrowser));
+            signSub = "subject-A";
+            Check(wrong.Code == "other_account" && !recovered && local.KeptSignIn() is null && device.Pub == child, "1.65: another account leaves the registration and local state alone");
+            Check(await local.RecoverParentAsync("google", client, OpenBrowser) == new KeyholeEntry("old-entry", "parent") &&
+                recovered && local.KeptSignIn() is null && device.Pub == child, "1.65: recovery keeps the entry and bound key");
+
+            var replacement = new DeviceKeys(new MemoryDeviceKeyStore());
+            var target = await replacement.ForAccountAsync("google", "subject-A");
+            var id = Keyholes.NewNonce();
+            var replyKey = RandomNumberGenerator.GetBytes(16);
+            var code = LocalWire.MakeCode(app, id, replyKey, [IPAddress.Parse("192.168.1.10")], 4321,
+                Jwt(desktopClient, LocalProofs.Nonce("lbl2", id), "subject-A"), target, "parent", app)!;
+            var link = await local.AnswerReplacementCodeAsync(code, role => Task.FromResult(role == "parent"), OpenBrowser);
+            var reply = LocalReply.Parse(LocalWire.Open(replyKey, id, "reply", LocalWire.ParseReturn(link!).Sealed));
+            Check(reply.Store == "none" && reply.Add is { Role: "parent" } add && add.Key == target && add.Signer == child &&
+                LocalProofs.VerifyIdentityToken(reply.Pt!, "google", JsonNode.Parse(jwksText)!, config.Audiences, Keyholes.AddNonce(id, child), now).Sub == "subject-A",
+                "1.65: the scanner-free reply carries the target's add and account-bound token");
+        }
+
         // 1.47 section 10, 1.48 K1 and K2: the hello carries k and r when the part has keyholes, and h covers them; a parent phone's add in the reply is checked and exposed as request.Add, behind a pt made with the add's nonce, and ignored when it is not for this key and role or does not verify.
         {
             const string khApp = "dev.example.app";

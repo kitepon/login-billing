@@ -157,3 +157,26 @@ test("12.9: the browser part claims a migrated member's place: password and prov
   await assert.rejects(bob.claim(team, bobTicket, "bob", { provider: "google", signIn: async (nonce) => { seen.push(nonce); return "not.a.token"; } }), (e: any) => e.code === "token_invalid");
   assert.equal(seen.length, 1); assert.equal(seen[0]!.length, 43);
 });
+
+test("team recovery still requires a live team invite and rejects section 11 recovery", async () => {
+  const w = world();
+  const alice = w.device();
+  const { team, entry } = await alice.create("Alice", "correct horse battery");
+  const invite = await alice.invite(team);
+  let link = "";
+  const page = new InvitePage({ appId: APP, teamUrl: ORIGIN + "/p/team/", team, invite: invite.secret, fetch: w.f, onQr: (q) => { link ||= q.link; } });
+  await page.start();
+  page.stop();
+  const recovery = w.device();
+  assert.deepEqual(await recovery.recover(link, "Alice", "correct horse battery"), { team, entry });
+  for (const route of ["recovery", "recover"]) {
+    const url = ORIGIN + "/p/keys/" + route;
+    const headers = { "Login-Billing-Key": (await alice.header(team, "POST", url, "{}"))! };
+    const res = await w.f(url, { method: "POST", headers, body: "{}" });
+    assert.deepEqual(await res.json(), { error: "team_entry" });
+  }
+  await alice.revokeInvite(team, invite.id);
+  await assert.rejects(w.device().recover(link, "Alice", "correct horse battery"), { code: "invite_invalid" });
+  assert.equal((await recovery.me(team)).entry, entry);
+  assert.equal((await recovery.me(team)).role, "representative");
+});

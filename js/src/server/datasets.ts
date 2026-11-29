@@ -1,6 +1,6 @@
 // Data sets without teams (contract 1.64 section 12.10, docs/team.md "Data sets without teams"): the data key of 12.6 for a product that only encrypts its own data at rest on its server.
 // The scheme is datakeys.ts, the same code createTeams uses; the set id stands where a team id would. No device ever gets a key from here. Nothing is logged.
-import { randomBytes } from "./crypto.js";
+import { randomBytes } from "../crypto.js";
 import { dataKeys, type DataKeys, type DkRec } from "./datakeys.js";
 import { refuse } from "./errors.js";
 import type { TeamStore } from "./teamstore.js";

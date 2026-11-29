@@ -67,6 +67,19 @@ class DotnetLocalForm(context: Context, serverClientId: String, configJson: Stri
     fun registerLocalNetwork(activity: Activity) =
         local.registerLocalNetwork(activity as? ActivityResultCaller ?: throw IllegalArgumentException("an androidx ComponentActivity is needed"))
 
+    fun recoverParent(activity: Activity, provider: String, keys: DotnetKeyholes, cb: Callback) = bridge.run(cb) {
+        val entry = local.recoverParent(activity, provider, keys.client)
+        buildJsonObject { put("entry", entry.entry); put("role", entry.role) }.toString()
+    }
+
+    fun answerReplacementCode(activity: Activity, text: String, confirm: LocalRoleConfirm, cb: Callback) = bridge.run(cb) {
+        local.answerReplacementCode(activity, text) { role ->
+            val decision = CompletableDeferred<Boolean>()
+            confirm.confirm(role, ConfirmAnswer(decision))
+            decision.await()
+        }
+    }
+
     fun signInLocal(activity: Activity, provider: String, cb: Callback) = bridge.run(cb) { local.signInLocal(activity, provider); null }
 
     /** { handle, qr, expiresAt } (ISO-8601): show the qr, then [awaitPaid] with the handle. */
