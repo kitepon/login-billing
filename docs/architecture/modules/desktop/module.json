@@ -1,0 +1,30 @@
+{
+  "title": ".NET Desktop part (Windows, Linux)",
+  "owner": "プリカ",
+  "botId": "bot-35b395eb",
+  "scope": "The wanting device of the local form on .NET 10: Google and Apple web sign-in, keyholes client, file stores.",
+  "provides": [
+    "NuGet Kitepon.LoginBilling.Desktop: DesktopLocal, KeyholeClient, FilePassStore"
+  ],
+  "uses": [
+    {
+      "module": "js-server",
+      "port": "HTTP keyholes wire (docs/keyholes.md)"
+    },
+    {
+      "module": "js-server",
+      "port": "HTTP team wire (docs/team.md)"
+    },
+    {
+      "module": "pages",
+      "port": "static page: apple-return.html"
+    },
+    {
+      "module": "spec",
+      "port": "vectors: shared test cases (vectors/)"
+    }
+  ],
+  "source": [
+    "desktop/"
+  ]
+}

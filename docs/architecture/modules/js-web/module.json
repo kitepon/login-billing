@@ -1,0 +1,26 @@
+{
+  "title": "JS web part (browser device)",
+  "owner": "プリカ",
+  "botId": "bot-35b395eb",
+  "scope": "The browser device: non-extractable key, lbw1 QR, signed requests, browser sign-in glue.",
+  "provides": [
+    "npm ./web: BrowserDevice, KeyStore, qrSvg, signInGoogle, signInApple"
+  ],
+  "uses": [
+    {
+      "module": "js-server",
+      "port": "HTTP keyholes wire (docs/keyholes.md)"
+    },
+    {
+      "module": "js-server",
+      "port": "HTTP team wire (docs/team.md)"
+    },
+    {
+      "module": "spec",
+      "port": "vectors: shared test cases (vectors/)"
+    }
+  ],
+  "source": [
+    "js/src/web/"
+  ]
+}

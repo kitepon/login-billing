@@ -1,0 +1,22 @@
+{
+  "title": ".NET Android binding",
+  "owner": "プリカ",
+  "botId": "bot-35b395eb",
+  "scope": "Java-shaped Kotlin facade over the android part and the C# Task layer, with its sample and transport test. Holds no rule of its own.",
+  "provides": [
+    "NuGet Kitepon.LoginBilling.Android: LocalForm, Keyholes, LoginBillingException"
+  ],
+  "uses": [
+    {
+      "module": "android",
+      "port": "Gradle android/android: AndroidLocal, GoogleSignIn, KeystorePassStore, QrScanner"
+    },
+    {
+      "module": "kotlin-core",
+      "port": "Gradle android/core: LocalForm, KeyholeClient, WireClient, PassStore, LibraryFiles"
+    }
+  ],
+  "source": [
+    "android/dotnet/"
+  ]
+}

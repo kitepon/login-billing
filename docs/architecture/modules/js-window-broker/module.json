@@ -1,0 +1,13 @@
+{
+  "title": "JS window broker",
+  "owner": "プリカ",
+  "botId": "bot-35b395eb",
+  "scope": "Node-only socket broker for the key window.",
+  "provides": [
+    "npm ./window-broker: brokerWindow"
+  ],
+  "uses": [],
+  "source": [
+    "js/src/window-broker/"
+  ]
+}

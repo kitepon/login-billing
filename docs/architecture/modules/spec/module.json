@@ -1,0 +1,23 @@
+{
+  "title": "Wire documents, vectors and repository rules",
+  "owner": "プリカ",
+  "botId": "bot-35b395eb",
+  "scope": "Documents of the wire and diagrams, shared test vectors, CI and repository rules. Contract text itself stays with Mint.",
+  "provides": [
+    "docs: function, data-flow and state diagrams",
+    "docs: keyholes wire (docs/keyholes.md)",
+    "docs: local form wire (docs/local-form.md)",
+    "docs: team wire (docs/team.md)",
+    "vectors: shared test cases (vectors/)"
+  ],
+  "uses": [],
+  "source": [
+    "docs/",
+    "vectors/",
+    "README.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".github/",
+    ".gitignore"
+  ]
+}

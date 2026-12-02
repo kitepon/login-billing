@@ -1,0 +1,18 @@
+{
+  "title": "Android part",
+  "owner": "プリカ",
+  "botId": "bot-35b395eb",
+  "scope": "Android app glue: Credential Manager Google sign-in, Play purchase, AndroidKeyStore stores, QR scanner.",
+  "provides": [
+    "Gradle android/android: AndroidLocal, GoogleSignIn, KeystorePassStore, QrScanner"
+  ],
+  "uses": [
+    {
+      "module": "kotlin-core",
+      "port": "Gradle android/core: LocalForm, KeyholeClient, WireClient, PassStore, LibraryFiles"
+    }
+  ],
+  "source": [
+    "android/android/"
+  ]
+}

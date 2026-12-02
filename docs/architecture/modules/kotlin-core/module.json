@@ -1,0 +1,36 @@
+{
+  "title": "Kotlin JVM core",
+  "owner": "プリカ",
+  "botId": "bot-35b395eb",
+  "scope": "JVM core of the Android, Linux and .NET Android clients: local form, keyholes client, WireClient, stores. No Android APIs. Also holds the Gradle build of the android tree.",
+  "provides": [
+    "Gradle android/core: LocalForm, KeyholeClient, WireClient, PassStore, LibraryFiles"
+  ],
+  "uses": [
+    {
+      "module": "js-server",
+      "port": "HTTP keyholes wire (docs/keyholes.md)"
+    },
+    {
+      "module": "js-server",
+      "port": "HTTP team wire (docs/team.md)"
+    },
+    {
+      "module": "pages",
+      "port": "static page: join link https://login-billing.kitepon.dev/join/<appId>"
+    },
+    {
+      "module": "spec",
+      "port": "vectors: shared test cases (vectors/)"
+    }
+  ],
+  "source": [
+    "android/core/",
+    "android/build.gradle.kts",
+    "android/settings.gradle.kts",
+    "android/gradle.properties",
+    "android/gradle/",
+    "android/gradlew",
+    "android/gradlew.bat"
+  ]
+}

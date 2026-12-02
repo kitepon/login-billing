@@ -1,0 +1,27 @@
+{
+  "title": "JS server part (keyholes, teams, data sets)",
+  "owner": "プリカ",
+  "botId": "bot-35b395eb",
+  "scope": "npm package kitepon login-billing: server export, shared crypto and identity, the JS build, e2e and workerd checks. Runs in the product's server; keeps only keyholes.",
+  "provides": [
+    "npm ./server: createKeyholes, KeyholeStore, createTeams, createDataSets, keyWindow",
+    "HTTP keyholes wire (docs/keyholes.md)",
+    "HTTP team wire (docs/team.md)"
+  ],
+  "uses": [
+    {
+      "module": "spec",
+      "port": "vectors: shared test cases (vectors/)"
+    }
+  ],
+  "source": [
+    "js/src/server/",
+    "js/src/crypto.ts",
+    "js/src/identity.ts",
+    "js/e2e/",
+    "js/workerd/",
+    "js/package.json",
+    "js/package-lock.json",
+    "js/tsconfig.json"
+  ]
+}
