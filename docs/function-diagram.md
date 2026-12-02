@@ -153,3 +153,6 @@ The browser, Swift and JVM team clients expose `authorizeReplacement(team, key)`
 | every part | the cases of `vectors/team/cases.json`: name normalization, PBKDF2 to M/Kenc/Kauth, the R blob, R's scalar to its public key, the add signed by R, the until text, lbd1, the window blob, lbt1/lbi1 links, token nonces | - |
 
 Product-to-product connections: none (a product mounts `teams.handle` beside its own routes and supplies the TeamStore and the window; the window's far side, Rai's auth module, is the product's deploy layer).
+
+## Owner map
+The machine-readable owner map is docs/architecture/modules/*/module.json (one per part above, plus spec for docs and vectors). Each lists source paths, provided ports and used ports; who-owns.mjs --check (shared assign-owner tool) must report no unmatched use. No code or wire changes.
