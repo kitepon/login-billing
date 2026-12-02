@@ -1,0 +1,35 @@
+{
+  "title": "Swift part (iPhone, iPad, Mac)",
+  "owner": "プリカ",
+  "botId": "bot-35b395eb",
+  "scope": "SwiftPM package LoginBilling: local form, keyholes and team clients, Keychain stores, QR scanner.",
+  "provides": [
+    "SwiftPM LoginBilling: LocalForm, KeyholeClient, TeamClient, PassStore, QRScannerView"
+  ],
+  "uses": [
+    {
+      "module": "js-server",
+      "port": "HTTP keyholes wire (docs/keyholes.md)"
+    },
+    {
+      "module": "js-server",
+      "port": "HTTP team wire (docs/team.md)"
+    },
+    {
+      "module": "pages",
+      "port": "static page: apple-return.html"
+    },
+    {
+      "module": "pages",
+      "port": "static page: join link https://login-billing.kitepon.dev/join/<appId>"
+    },
+    {
+      "module": "spec",
+      "port": "vectors: shared test cases (vectors/)"
+    }
+  ],
+  "source": [
+    "Package.swift",
+    "apple/"
+  ]
+}
