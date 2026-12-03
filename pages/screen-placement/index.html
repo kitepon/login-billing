@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>login-billing 画面配置ガイドライン（全4パターン・契約 1.68）</title>
+<style>
+  :root {
+    --bg: #f6f7fb; --card: #ffffff; --ink: #171a21; --muted: #5a6475; --line: #e2e6ef;
+    --accent: #2563eb; --ok: #0f766e; --ok-bg: #ecfdf5; --ng: #b91c1c; --ng-bg: #fef2f2;
+    --warn: #b45309; --warn-bg: #fffbeb; --apple: #111827; --google-bd: #d1d5db;
+    --team: #6d28d9; --team-bg: #f5f3ff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif; background: var(--bg); color: var(--ink); line-height: 1.58; }
+  header { background: linear-gradient(135deg, #0f172a, #1d4ed8); color: #fff; padding: 28px 20px; }
+  .wrap { max-width: 1020px; margin: 0 auto; padding: 20px; }
+  header .wrap { padding: 0; }
+  .badge { display: inline-block; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,.16); letter-spacing: .04em; }
+  h1 { margin: 10px 0 6px; font-size: 25px; }
+  header p { margin: 0; color: #dbeafe; font-size: 14px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; margin-bottom: 18px; box-shadow: 0 2px 10px rgba(15,23,42,.04); }
+  h2 { margin: 0 0 12px; font-size: 18px; }
+  .lead { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+  .card-sm { border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: #fbfcff; }
+  .card-sm h3 { margin: 4px 0 6px; font-size: 15px; }
+  .card-sm p { margin: 0; font-size: 13px; color: var(--muted); }
+  .products { margin-top: 8px !important; font-size: 12px !important; color: var(--ink) !important; font-weight: 600; }
+  .pill { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; margin-bottom: 6px; }
+  .pill.p1 { background: #dbeafe; color: #1d4ed8; }
+  .pill.p2 { background: #e0f2fe; color: #0369a1; }
+  .pill.p3 { background: var(--warn-bg); color: var(--warn); }
+  .pill.p4 { background: var(--team-bg); color: var(--team); }
+  .pill.ok { background: var(--ok-bg); color: var(--ok); }
+  .pill.ng { background: var(--ng-bg); color: var(--ng); }
+  .pill.warn { background: var(--warn-bg); color: var(--warn); }
+
+  /* Interactive simulator */
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  .tab { border: 1px solid var(--line); background: #fff; color: var(--ink); padding: 8px 13px; border-radius: 999px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .tab.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .sim-area { display: grid; grid-template-columns: minmax(275px, 330px) 1fr; gap: 20px; align-items: start; }
+  @media (max-width: 740px) { .sim-area { grid-template-columns: 1fr; } }
+  .phone { border: 6px solid #1f2937; border-radius: 30px; background: #fff; overflow: hidden; box-shadow: 0 10px 26px rgba(15,23,42,.12); }
+  .notch { background: #1f2937; color: #e5e7eb; font-size: 11px; text-align: center; padding: 6px 10px; font-weight: 600; }
+  .screen { padding: 20px 16px; min-height: 380px; display: flex; flex-direction: column; gap: 11px; }
+  .app-title { font-size: 19px; font-weight: 800; text-align: center; margin: 2px 0 0; }
+  .screen-sub { font-size: 12px; color: var(--muted); text-align: center; margin: 0; }
+  .btn { width: 100%; border-radius: 12px; padding: 12px 14px; font-size: 13.5px; font-weight: 700; cursor: pointer; border: 1px solid transparent; transition: transform .06s; }
+  .btn:active { transform: scale(.98); }
+  .btn.apple { background: var(--apple); color: #fff; }
+  .btn.google { background: #fff; color: #111827; border-color: var(--google-bd); }
+  .btn.child { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+  .btn.team { background: var(--team); color: #fff; }
+  .btn.team-sub { background: var(--team-bg); color: var(--team); border-color: #ddd6fe; }
+  .btn.ghost { background: transparent; color: var(--muted); border-color: var(--line); font-weight: 600; font-size: 12.5px; padding: 9px; }
+  .btn.done { background: var(--ok); color: #fff; }
+  .divider { text-align: center; font-size: 11px; color: var(--muted); position: relative; margin: 2px 0; }
+  .divider::before, .divider::after { content: ""; position: absolute; top: 50%; width: 28%; height: 1px; background: var(--line); }
+  .divider::before { left: 0; } .divider::after { right: 0; }
+  .hint { font-size: 11.5px; color: var(--muted); background: #f8fafc; border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; }
+  .qr-box { width: 128px; height: 128px; margin: 4px auto; border: 2px solid var(--ink); border-radius: 10px; display: grid; place-items: center; background: repeating-conic-gradient(#111827 0% 25%, #fff 0% 50%) 50% / 18px 18px; }
+  .qr-inner { background: #fff; padding: 4px 8px; border-radius: 6px; font-size: 11px; font-weight: 800; }
+  .toggle-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink); background: #f8fafc; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); }
+  .input-mock { border: 1px solid var(--google-bd); border-radius: 10px; padding: 9px 11px; font-size: 13px; color: var(--muted); background: #f9fafb; }
+  .explain { background: #f8fafc; border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  .explain h3 { margin: 0 0 8px; font-size: 15px; }
+  .explain ul { margin: 6px 0 0; padding-left: 18px; font-size: 13.5px; }
+  .explain li { margin-bottom: 6px; }
+  .api { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: #eef2ff; color: #3730a3; padding: 1px 5px; border-radius: 4px; }
+
+  .cmp { border-radius: 12px; padding: 14px; border: 1px solid var(--line); font-size: 13.5px; }
+  .cmp.ng { background: var(--ng-bg); border-color: #fecaca; }
+  .cmp.ok { background: var(--ok-bg); border-color: #a7f3d0; }
+  .cmp.warn { background: var(--warn-bg); border-color: #fde68a; }
+  .cmp h3 { margin: 0 0 6px; font-size: 14.5px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: #f8fafc; font-size: 12.5px; color: var(--muted); }
+  footer { text-align: center; color: var(--muted); font-size: 12px; padding: 8px 0 28px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <span class="badge">login-billing 契約 1.68（11.12 画面配置ガイドライン）</span>
+    <h1>全4パターン画面配置ガイド：親は一層、子は二層</h1>
+    <p>全製品で迷わない・二度ログインさせない・別OSユーザーを締め出さないための共通配置ルール</p>
+  </div>
+</header>
+
+<main class="wrap">
+  <section>
+    <h2>1. 全8製品の4パターン一覧</h2>
+    <div class="grid-4">
+      <div class="card-sm">
+        <span class="pill p1">パターン 1：個人・鍵穴あり</span>
+        <h3>親は一層、子は二層</h3>
+        <p>1層目は自OSの親ボタン＋「別の端末から参加」。2層目で Apple / Google を選んで1回で QR を出す。Web/PC は子導線のみ。</p>
+        <p class="products">Approval Box / 結 / KITE BINGO / OL-RemoteWindow / ReminderBOT</p>
+      </div>
+      <div class="card-sm">
+        <span class="pill p2">パターン 2：ローカル直通</span>
+        <h3>親は一層、子は二層（LAN直通）</h3>
+        <p>入口の配置はパターン1と同じ。子端末の課金確認・役割追加を同一 LAN の QR / 参加コードで親スマホが直接承認する。</p>
+        <p class="products">BellTeam</p>
+      </div>
+      <div class="card-sm">
+        <span class="pill p3">パターン 3：親専用スマホ</span>
+        <h3>1層目の自OS親ボタンのみ</h3>
+        <p>子端末が存在しない課金専用スマホアプリ。子参加ボタンは置かない。機種変更用の引き継ぎ設計だけは別途必須。</p>
+        <p class="products">MMOAuction（AuctionBOT）</p>
+      </div>
+      <div class="card-sm">
+        <span class="pill p4">パターン 4：チームモデル</span>
+        <h3>チーム作成 ＋ 招待参加（12節）</h3>
+        <p>個人の親子QRとは別。招待URL＋5分回転QRから「ユーザー名＋Apple/Google or パスワード」で参加。代表スマホが課金。</p>
+        <p class="products">MMOBank</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>2. 実際に押して確認できる画面モック（全パターン対応）</h2>
+    <p class="lead">上のタブでパターン・端末を切り替えて、画面内のボタンを押してみてください。画面遷移と API 呼び出し回数が右に出ます。</p>
+    <div class="tabs" id="tabs">
+      <button class="tab active" data-dev="ios">P1/P2：iPhone・iPad・Mac</button>
+      <button class="tab" data-dev="android">P1/P2：Android</button>
+      <button class="tab" data-dev="web">P1/P2：Web・Windows・Linux</button>
+      <button class="tab" data-dev="parentOnly">P3：親専用（MMOAuction）</button>
+      <button class="tab" data-dev="team">P4：チーム（MMOBank）</button>
+    </div>
+    <div class="sim-area">
+      <div class="phone">
+        <div class="notch" id="notch">iPhone / iPad / Mac</div>
+        <div class="screen" id="screen"></div>
+      </div>
+      <div class="explain" id="explain"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>3. 機種変更の3パターン</h2>
+    <div class="grid-3">
+      <div class="cmp ok">
+        <span class="pill ok">① 旧親スマホが手元にある</span>
+        <h3>QR で親を引き継ぐ（handOver）</h3>
+        新スマホの2層目（または引き継ぎ画面）で <span class="api">makeRequest(provider, handOver: true)</span> の QR を出し、旧親スマホのカメラで読む。<br>
+        <b>結果：</b>同じエントリのまま親が新スマホへ移り、旧スマホは子になり、他の子端末もそのまま残る。
+      </div>
+      <div class="cmp ok">
+        <span class="pill ok">② 旧親を紛失・故障（子端末あり）</span>
+        <h3>登録済みの子から親へ昇格（契約 11.13）</h3>
+        残っている子端末（PC / Web / タブレット等）で同じアカウントへ再ログインし <span class="api">recoverParent</span> を実行。<br>
+        <b>結果：</b>旧親の鍵穴だけ消して同じエントリの親になり、そこから新スマホを参加・引き継ぎできる。
+      </div>
+      <div class="cmp warn">
+        <span class="pill warn">③ 子端末なし（親専用アプリ）の注意</span>
+        <h3>別エントリ衝突を防ぐ設計が必要</h3>
+        登録端末が1台も残らないと新スマホは別エントリになる（ストア契約は OS ストアから復元可能）。<br>
+        <b>注意：</b>MMOAuction のようにサーバーが別エントリを <span class="api">409</span> で弾く製品では、同OSの <span class="api">handOver</span> QR、または Discord 管理権限＋ストア購入での付け替えが必要。
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>4. やってはいけない NG 配置（実際に起きた問題）</h2>
+    <div class="grid-3">
+      <div class="cmp ng">
+        <span class="pill ng">NG ① 結（Android）で起きた問題</span>
+        <h3>事前ログインで玄関を塞ぐ／二重ログイン</h3>
+        <span class="api">KeptSignIn()</span> で最初に OS 固定ログインを強制し、「別端末から参加」を2画面目に隠す配置。子参加時に <span class="api">SignInLocal</span> → <span class="api">MakeRequest</span> の二度ログインになる。
+      </div>
+      <div class="cmp ng">
+        <span class="pill ng">NG ② BellTeam Apple版で起きた問題</span>
+        <h3>Apple 版の1層目に Google ボタンを置く</h3>
+        iPhone/iPad/Mac は Google Play で課金も親承認もできない。Google で使うのは「Android 親の子として参加するとき」だけなので、2層目の子参加画面へ移す。
+      </div>
+      <div class="cmp ng">
+        <span class="pill ng">NG ③ クロスOS締め出し</span>
+        <h3>Android＝Google固定／iOS＝Apple固定</h3>
+        iPhone で使っていた人が Android を開いたとき「Googleでログイン」しか見えず使えないと誤解する。2層目には必ず Apple と Google の両方を置く。
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>5. 製品ごとの必須設定チェックリスト</h2>
+    <table>
+      <thead>
+        <tr><th>対象</th><th>設定項目</th><th>ないとどうなるか</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>Android アプリ</b></td>
+          <td><span class="api">LocalConfig.AppleWeb</span>（Services ID ＋ <span class="api">https://login-billing.kitepon.dev/apple-return</span>）と必要に応じ <span class="api">LocalAppleRules</span></td>
+          <td>2層目で Apple を選んだときに <span class="api">provider_unsupported</span> になる</td>
+        </tr>
+        <tr>
+          <td><b>iPhone / iPad / Mac</b></td>
+          <td><span class="api">LocalRules.googleClientId</span> と必要に応じ <span class="api">PlayRules</span></td>
+          <td>2層目で Google を選んだときにサインインできない</td>
+        </tr>
+        <tr>
+          <td><b>親として QR を読む全スマホ</b></td>
+          <td><span class="api">audiences</span> に自アプリの Services ID と Google Client ID を両方含める</td>
+          <td>他OSの子が出した QR を <span class="api">request_invalid</span> で拒否してしまう</td>
+        </tr>
+        <tr>
+          <td><b>QR 画面の案内文</b></td>
+          <td>「親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。」</td>
+          <td>どの端末のカメラで読めばいいか利用者が迷う</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+</main>
+
+<footer>login-billing 統括（ミント）｜正本契約 library-contract.md 11.12（1.68）／リポジトリ docs/screen-placement.md</footer>
+
+<script>
+const state = { dev: 'ios', step: 'l1', provider: null, handOver: false };
+
+const DEV = {
+  ios: { notch: 'P1/P2：iPhone / iPad / Mac（App Store）', parentVendor: 'apple', parentLabel: 'Apple でサインイン', store: 'App Store', hasParent: true, hasChild: true, isTeam: false },
+  android: { notch: 'P1/P2：Android（Google Play）', parentVendor: 'google', parentLabel: 'Google でサインイン', store: 'Google Play', hasParent: true, hasChild: true, isTeam: false },
+  web: { notch: 'P1/P2：Web / Windows / Linux（ストアなし）', parentVendor: null, parentLabel: null, store: null, hasParent: false, hasChild: true, isTeam: false },
+  parentOnly: { notch: 'P3：親専用アプリ（MMOAuction 等）', parentVendor: 'apple', parentLabel: 'Apple でサインイン（AndroidはGoogle）', store: '自OSストア', hasParent: true, hasChild: false, isTeam: false },
+  team: { notch: 'P4：チームモデル（MMOBank・契約12節）', parentVendor: null, parentLabel: null, store: '代表スマホのストア', hasParent: false, hasChild: false, isTeam: true },
+};
+
+function render() {
+  const d = DEV[state.dev];
+  document.getElementById('notch').textContent = d.notch;
+  const sc = document.getElementById('screen');
+  const ex = document.getElementById('explain');
+
+  if (d.isTeam) {
+    renderTeam(sc, ex);
+    return;
+  }
+
+  if (!d.hasParent && state.step === 'l1') state.step = 'l2';
+
+  if (state.step === 'l1') {
+    sc.innerHTML = `
+      <div class="app-title">アプリ名</div>
+      <p class="screen-sub">1層目：メインのログオン画面</p>
+      <button class="btn ${d.parentVendor}" onclick="goParent()">${d.parentLabel}</button>
+      <div class="hint">はじめて使う方はこちら（この端末が親になり、${d.store} で課金できます）</div>
+      ${d.hasChild ? `
+        <div class="divider">すでに別端末でお使いの方</div>
+        <button class="btn child" onclick="goLayer2()">別の端末から参加する（子として使う）</button>
+      ` : `<div class="hint">この製品は子端末を持たない親専用アプリのため、子参加ボタンは置きません。</div>`}
+    `;
+    ex.innerHTML = `
+      <span class="pill p1">現在の位置：1層目（メインのログオン画面）</span>
+      <h3>ポイント</h3>
+      <ul>
+        <li><b>親ボタンは自OSのストア側だけ</b>（Apple端末は Apple、Android は Google）。使えない相手OSのログインボタンは1層目に置きません。</li>
+        <li>${d.hasChild ? '<b>事前ログインなしで「別の端末から参加する」を並べる</b>ので、iPhoneで登録済みの人が Android を開いてもすぐ入口が見つかります。' : '子端末がない親専用アプリは1層目の親ボタンだけで完結します（機種変更用の引き継ぎ設計だけは別途確認）。'}</li>
+      </ul>
+    `;
+  } else if (state.step === 'parentDone') {
+    sc.innerHTML = `
+      <div class="app-title">利用開始（親）</div>
+      <p class="screen-sub">1層で完了しました</p>
+      <div class="hint" style="background:var(--ok-bg);border-color:#a7f3d0;color:var(--ok)">
+        <b>${d.parentVendor === 'apple' ? 'Apple' : 'Google'}</b> でサインインし、この端末を<b>親</b>として開始しました。<br>
+        課金確認はそのまま <b>${d.store}</b> で完結します。
+      </div>
+      <button class="btn ghost" onclick="reset()">最初の画面へ戻る</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill ok">親は一層で完了（ログイン1回）</span>
+      <h3>内部で呼ばれる API</h3>
+      <ul>
+        <li><span class="api">signInLocal("${d.parentVendor}")</span> → 鍵がまだエントリ未登録なら <span class="api">start()</span>。</li>
+        <li>すでに登録済みの鍵ならそのまま利用画面へ入ります。</li>
+        <li>もしうっかり別エントリで始めてしまっても、後から子参加で親に QR を読ませれば合流（<span class="api">joined</span>）できます。</li>
+      </ul>
+    `;
+  } else if (state.step === 'l2') {
+    sc.innerHTML = `
+      <div class="app-title">${d.hasParent ? '別の端末から参加する' : 'アプリ名（子端末）'}</div>
+      <p class="screen-sub">${d.hasParent ? '2層目：親端末と同じアカウントを選択' : 'ストアなし端末：子参加のみ'}</p>
+      <button class="btn apple" onclick="goQr('apple')">Apple で参加して QR を出す</button>
+      <button class="btn google" onclick="goQr('google')">Google で参加して QR を出す</button>
+      ${d.hasParent ? `
+        <label class="toggle-row">
+          <input type="checkbox" ${state.handOver ? 'checked' : ''} onchange="toggleHandOver(this.checked)">
+          機種変更で親を引き継ぐ（handOver: true）
+        </label>
+        <button class="btn ghost" onclick="reset()">← 1層目へ戻る</button>
+      ` : ''}
+    `;
+    ex.innerHTML = `
+      <span class="pill p2">現在の位置：${d.hasParent ? '2層目（子参加画面）' : '子専用端末の入口'}</span>
+      <h3>ポイント</h3>
+      <ul>
+        <li>ここに来るまで<b>ログインは0回</b>です。</li>
+        <li><b>Apple と Google の両方</b>を並べるので、Android から iPhone（Apple親）へ、iPhone/Mac から Android（Google親）へもそのまま参加できます。</li>
+        <li>ボタンを押すと <span class="api">makeRequest</span> が<b>1回だけ</b>サインインしてそのまま QR 画面へ進みます（二重ログインなし）。</li>
+      </ul>
+    `;
+  } else if (state.step === 'qr') {
+    const pName = state.provider === 'apple' ? 'Apple' : 'Google';
+    sc.innerHTML = `
+      <div class="app-title">${state.handOver ? '親の引き継ぎ QR' : '参加用 QR コード'}</div>
+      <p class="screen-sub">${pName} で1回サインイン済み</p>
+      <div class="qr-box"><div class="qr-inner">QR</div></div>
+      <div class="hint">親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。</div>
+      <button class="btn done" onclick="goJoined()">親スマホで読み取り・承認をシミュレート</button>
+      <button class="btn ghost" onclick="goLayer2()">← 選び直す</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill p2">QR 表示中（ログイン回数：合計1回）</span>
+      <h3>内部で呼ばれる API</h3>
+      <ul>
+        <li>${state.dev === 'web'
+          ? '<span class="api">startRequest({ provider: "' + state.provider + '", ... })</span> → 同タブリダイレクト復帰後に <span class="api">finishRequest()</span> で QR 表示。'
+          : '<span class="api">makeRequest("' + state.provider + '"' + (state.handOver ? ', handOver: true' : '') + ')</span> を未ログインから1回だけ呼ぶ。'}</li>
+        <li>親スマホのカメラで読むと同一アカウント照合（${pName} 同士）のうえ確認画面が出て、親が署名を返します。</li>
+      </ul>
+    `;
+  } else if (state.step === 'joined') {
+    sc.innerHTML = `
+      <div class="app-title">${state.handOver ? '親を引き継ぎました' : '参加完了（子）'}</div>
+      <p class="screen-sub">同じエントリへ合流しました</p>
+      <div class="hint" style="background:var(--ok-bg);border-color:#a7f3d0;color:var(--ok)">
+        親端末の承認を受け取り、<b>${state.handOver ? 'この端末が新しい親' : '同じアカウントの子端末'}</b>として利用できるようになりました。
+      </div>
+      <button class="btn ghost" onclick="reset()">最初の画面へ戻る</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill ok">完了（ログインは1回だけ・サーバー個人情報ゼロ）</span>
+      <h3>内部で呼ばれる API</h3>
+      <ul>
+        <li>親から返った署名付き追加（<span class="api">add</span>）を <span class="api">sendAdd</span> でサーバーの鍵穴へ登録（Web は親が <span class="api">keys/admit</span> で登録）。</li>
+        <li>${state.handOver ? '旧親スマホは自動的に子へ切り替わり、他の子端末もそのまま使えます。' : 'サーバーは鍵穴（公開鍵と役割）だけを持ち、Apple/Google アカウントもメールアドレスも一切持ちません。'}</li>
+      </ul>
+    `;
+  }
+}
+
+function renderTeam(sc, ex) {
+  if (state.step === 'l1') {
+    sc.innerHTML = `
+      <div class="app-title">チーム製品（例：MMOBank）</div>
+      <p class="screen-sub">契約 12節：チームモデルの入口</p>
+      <button class="btn team" onclick="goTeam('create')">新しくチームを作る（代表・課金者）</button>
+      <div class="divider">招待された・別端末で入る方</div>
+      <button class="btn team-sub" onclick="goTeam('join')">招待URL / 5分QR で参加する</button>
+      <button class="btn ghost" onclick="goTeam('recover')">既存メンバーの端末復旧・再ログイン</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill p4">パターン 4：チームモデル（契約 12節）</span>
+      <h3>個人モデルとの違い</h3>
+      <ul>
+        <li>個人の「親スマホ・子端末」ではなく、<b>1チーム＝1共有データ・代表1人がストア課金</b>するモデルです。</li>
+        <li>メンバーは管理者の固定招待 URL（5分ごとに回転する QR）から入り、<b>ユーザー名＋Apple/Google</b> または <b>ユーザー名＋パスワード</b> で鍵を作ります。</li>
+        <li>サーバーにメールや本名は保存せず、ユーザー名のハッシュと暗号化データ鍵だけで動きます。</li>
+      </ul>
+    `;
+  } else if (state.step === 'teamCreate') {
+    sc.innerHTML = `
+      <div class="app-title">チーム作成（代表）</div>
+      <p class="screen-sub">ユーザー名 ＋ 認証方式</p>
+      <div class="input-mock">ユーザー名（例：taro）</div>
+      <button class="btn apple" onclick="goTeam('done')">Apple で作成</button>
+      <button class="btn google" onclick="goTeam('done')">Google で作成</button>
+      <button class="btn ghost" onclick="goTeam('done')">パスワードで作成</button>
+      <button class="btn ghost" onclick="reset()">← 入口へ戻る</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill p4">代表のチーム作成</span>
+      <h3>ポイント</h3>
+      <ul>
+        <li>代表のスマホアプリが App Store / Google Play で課金し、書き込み可能期限（<span class="api">writable-until</span>）へ署名します。</li>
+        <li>作成後は管理者が招待 URL と5分回転 QR をメンバーへ共有できます。</li>
+      </ul>
+    `;
+  } else if (state.step === 'teamJoin') {
+    sc.innerHTML = `
+      <div class="app-title">招待からチーム参加</div>
+      <p class="screen-sub">招待URL / 5分QR 読み取り後</p>
+      <div class="input-mock">ユーザー名（チーム内で一意）</div>
+      <button class="btn apple" onclick="goTeam('done')">Apple で参加</button>
+      <button class="btn google" onclick="goTeam('done')">Google で参加</button>
+      <button class="btn ghost" onclick="goTeam('done')">パスワードで参加</button>
+      <button class="btn ghost" onclick="reset()">← 入口へ戻る</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill p4">メンバー参加（Web もスマホも共通）</span>
+      <h3>ポイント</h3>
+      <ul>
+        <li>Web からのプロバイダ参加は契約 1.67 の同タブリダイレクト（<span class="api">TeamDevice.startJoin</span> / <span class="api">finishRedirect</span>）で完結します。</li>
+      </ul>
+    `;
+  } else if (state.step === 'teamRecover') {
+    sc.innerHTML = `
+      <div class="app-title">メンバーの端末復旧</div>
+      <p class="screen-sub">機種変更・新しいブラウザから復帰</p>
+      <div class="input-mock">ユーザー名</div>
+      <button class="btn apple" onclick="goTeam('done')">Apple で復旧</button>
+      <button class="btn google" onclick="goTeam('done')">Google で復旧</button>
+      <button class="btn ghost" onclick="goTeam('done')">パスワードで復旧</button>
+      <button class="btn ghost" onclick="reset()">← 入口へ戻る</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill p4">チームモデルの機種変更・復旧</span>
+      <h3>ポイント</h3>
+      <ul>
+        <li>メンバーごとの復旧鍵を使って同じメンバー・役割・暗号化データセットへ復帰します（招待リンクが失効していても復旧可能）。</li>
+      </ul>
+    `;
+  } else {
+    sc.innerHTML = `
+      <div class="app-title">チーム利用開始</div>
+      <p class="screen-sub">共有データセットへ接続しました</p>
+      <div class="hint" style="background:var(--ok-bg);border-color:#a7f3d0;color:var(--ok)">
+        端末の公開鍵がチームへ登録され、暗号化された共有データを安全に読み書きできます。
+      </div>
+      <button class="btn ghost" onclick="reset()">入口へ戻る</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill ok">チームモデル完了</span>
+      <h3>ポイント</h3>
+      <ul>
+        <li>脱退・追放された瞬間に鍵穴削除＋データ鍵ローテーションが行われます。</li>
+      </ul>
+    `;
+  }
+}
+
+function goParent() { state.step = 'parentDone'; render(); }
+function goLayer2() { state.step = 'l2'; render(); }
+function goQr(p) { state.provider = p; state.step = 'qr'; render(); }
+function goJoined() { state.step = 'joined'; render(); }
+function goTeam(sub) { state.step = sub === 'create' ? 'teamCreate' : sub === 'join' ? 'teamJoin' : sub === 'recover' ? 'teamRecover' : 'teamDone'; render(); }
+function toggleHandOver(v) { state.handOver = v; }
+function reset() { state.step = 'l1'; state.provider = null; state.handOver = false; render(); }
+
+document.getElementById('tabs').addEventListener('click', (e) => {
+  const b = e.target.closest('.tab');
+  if (!b) return;
+  document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
+  b.classList.add('active');
+  state.dev = b.dataset.dev;
+  reset();
+});
+render();
+</script>
+</body>
+</html>
