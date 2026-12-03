@@ -22,6 +22,7 @@
     ".gitignore",
     "LICENSE",
     "SECURITY.md",
-    "CONTRIBUTING.md"
+    "CONTRIBUTING.md",
+    "README.ja.md"
   ]
 }

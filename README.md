@@ -1,10 +1,36 @@
+<p align="center"><img src="https://raw.githubusercontent.com/kitepon/login-billing/main/.github/og.png" width="100%" alt="login-billing — two owls exchanging warm light directly across midnight water beside an empty stone keyhole archway"></p>
+
+*This image represents direct device-to-device trust beside an empty keyhole archway that holds nothing inside — what is not held cannot leak.*
+
 # login-billing
 
-**What is not held cannot leak.** A shared login and billing library for apps: no server keeps, passes or records anything about a customer. Every device signs in by itself with Apple or Google, the paid check happens between the person's own devices, and a product's server keeps nothing but public keys and roles.
+<p align="center">
+  <a href="https://github.com/kitepon/login-billing/actions/workflows/ci.yml"><img src="https://github.com/kitepon/login-billing/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/kitepon/login-billing/releases/latest"><img src="https://img.shields.io/github/v/release/kitepon/login-billing?color=2563eb" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <a href="https://login-billing.kitepon.dev/screen-placement/"><img src="https://img.shields.io/badge/guide-screen--placement-ef8d32" alt="Live screen placement guide"></a>
+</p>
+
+**English** · [日本語](README.ja.md)
+
+[Screen placement guide (live)](https://login-billing.kitepon.dev/screen-placement/) · [Design story (JA)](https://kitepon.dev/blog/post/login-billing-oss/) · [Discussions](https://github.com/kitepon/login-billing/discussions) · [Integration guide](docs/integration.md) · [Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Releases](https://github.com/kitepon/login-billing/releases) · MIT License
+
+> **What is not held cannot leak.**
+>
+> - **Zero PII on your server.** No customer data, no Stripe, no authentication database to breach: a server that never holds it cannot leak it.
+> - **Phone as the parent, PC or Web as the child.** A QR over the same network joins them directly, and the App Store and Google Play are the only billing.
+> - **One contract across Swift, Kotlin, TypeScript and .NET**, with an interactive [Screen Placement & Device Replacement Guide](https://login-billing.kitepon.dev/screen-placement/).
+>
+> Built and maintained by [Quo](https://x.com/QLyun35332) at [kitepon.dev](https://kitepon.dev/en).
+
+A shared login and billing library for apps: no server keeps, passes or records anything about a customer. Every device signs in by itself with Apple or Google, the paid check happens between the person's own devices, and a product's server keeps nothing but public keys and roles.
 
 Billing goes only through the **App Store** and **Google Play** (no Stripe, no card data, no accounts of ours). The library is embedded in your app: there is no central authentication server to run, trust or breach.
 
-[Screen placement guide (live)](https://login-billing.kitepon.dev/screen-placement/) · [Integration guide](docs/integration.md) · [Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Releases](https://github.com/kitepon/login-billing/releases) · MIT License
+## Why
+The usual way to sell an app is a login system plus Stripe. That forces a `login <-> subscription` table onto **your** server: an e-mail, a name, a payment customer id, a password verifier, and the webhooks that keep them in sync. From that day you own a permanent breach liability, a pile of legal and privacy paperwork, and an authentication service that attackers know how to find.
+
+login-billing takes the customer out of your server altogether. Each device signs in by itself with Apple or Google; the person's own phone holds the store purchase and vouches for the other devices over a QR on the same network; your server, if you have one, keeps only public keys and roles. There is nothing to breach because there is nothing there: **what is not held cannot leak.**
 
 ## The zero-PII principle
 - **No customer data on any server.** Not encrypted, not hashed for convenience, not "just for a moment": a server that never holds it cannot leak it.
@@ -13,14 +39,17 @@ Billing goes only through the **App Store** and **Google Play** (no Stripe, no c
 - **Errors carry codes only.** The library never logs a token, a subject, an e-mail, a name, an address, a key or a signature.
 
 ## Architecture at a glance
-```
- wanting device                         person's phone (parent)              your server (optional)
- +---------------------+  QR / code    +-------------------------+          +---------------------+
- | signs in itself     | ------------> | signs in itself         |          | keyholes only:      |
- | shows a QR          |  same LAN,    | reads the QR, checks    |  signed  | public keys + roles |
- | checks the store's  | <------------ | its own store purchase, | -------> | (no sign-in, no     |
- | signed proof        |  direct reply | answers directly        |  add     |  payment, no PII)   |
- +---------------------+               +-------------------------+          +---------------------+
+```mermaid
+flowchart LR
+  subgraph W["Wanting device (PC / Web / second phone)"]
+    W1["Signs in itself<br/>(Apple or Google)"] --> W2["Shows a QR and a join code"]
+  end
+  subgraph P["Parent phone (App Store / Google Play)"]
+    P1["Signs in itself"] --> P2["Reads the QR and checks<br/>its own store purchase"]
+  end
+  W2 -- "QR / join code over the same LAN" --> P2
+  P2 -- "direct reply with the store's signed proof" --> W1
+  P2 -. "signed add: a public key and a role" .-> S[("Your server (optional)<br/>keyholes only: public keys + roles<br/>zero PII")]
 ```
 - **Local form** ([docs/local-form.md](docs/local-form.md)): two devices, no server. The device that wants in shows a QR; the person's phone, signed in with Apple or Google and holding the purchase, reads it and answers directly over the same network (the same LAN). The device verifies the store's own signed proof and opens.
 - **Keyholes** ([docs/keyholes.md](docs/keyholes.md)): for a product that has a server. The server knows a device only by its own public key and a role (one parent per entry, any number of children). It checks neither a sign-in nor a payment. Includes browser children, parent handover and recovery of a lost parent.
@@ -29,7 +58,73 @@ Billing goes only through the **App Store** and **Google Play** (no Stripe, no c
 
 Structure and data flow are drawn in [function-diagram.md](docs/function-diagram.md), [data-flow.md](docs/data-flow.md) and [state-diagram.md](docs/state-diagram.md); every part reproduces the shared test vectors in `vectors/`.
 
+## How it compares
+| | **login-billing** | Auth0 / Firebase + Stripe | Custom auth database + Stripe |
+|---|---|---|---|
+| Customer PII on your server | **Zero**, not even encrypted | E-mail, name, payment ids | E-mail, name, payment ids, password verifiers |
+| Central auth server to operate or breach | **None**: an embedded library | Required | Required |
+| Billing and webhook sync | App Store and Google Play only; **no Stripe, no webhooks** | Stripe and webhooks to keep subscription state in sync | Stripe and webhooks to keep subscription state in sync |
+| Cross-OS login and purchase sharing | **Direct LAN QR + keyholes** across iOS, macOS, Android, Windows, Linux and Web | An account in a central database; purchase state synced by your backend | An account in your database; purchase state synced by your backend |
+| Screen placement and device replacement | **Built-in interactive guide**, Option A and 3 mandatory rules | You design it | You design it |
+
+## 4 Product Patterns at a Glance
+The [live guide](https://login-billing.kitepon.dev/screen-placement/) shows every pattern on a simulated screen.
+
+| Pattern | Server | Who pays | Shape |
+|---|---|---|---|
+| **1. Hosted + server billing** | The operator hosts it | The user pays for the server's use, in the app | Local form + keyholes; parent one layer, child two layers |
+| **2. Self-hosted + app billing** | The user hosts it for free | The user pays in the app, through the store | The same layout; the user's server never sees billing |
+| **3. Hosted + phone-only billing** | The operator hosts it | The parent phone alone | Layer 1 parent button only, no child join; device replacement still mandatory |
+| **4. Hosted + team billing** | The operator hosts it | One representative phone pays for the team | [Team model](docs/team.md): invite page and QR, not the personal parent/child QR |
+
+## Quick start
+Server (TypeScript; Node >= 22 or workerd). The server knows a device only by its own key:
+```ts
+import { createKeyholes, MemoryKeyholeStore } from "@kitepon/login-billing/server";
+
+const keyholes = createKeyholes({
+  appId: "com.example.app",
+  origin: "https://api.example.com",
+  store: new MemoryKeyholeStore(), // tests only: give your own KeyholeStore with an atomic write
+});
+
+// Mount `handle` for keys/start, keys/accept, keys/admit, keys/me, keys/leave, ... (path exactly as received: the prefix is signed)
+const response = await keyholes.handle({ method, path, headers, body });
+// On your own routes: who is calling?
+const { entry, key, role } = await keyholes.verify({ method, path, headers, body });
+```
+Web page as a child (same-tab redirect, no popup):
+```ts
+import { BrowserDevice, IndexedDbKeyStore } from "@kitepon/login-billing/web";
+
+const appId = "com.example.app";
+const device = new BrowserDevice(appId, new IndexedDbKeyStore(appId), { keysUrl: "https://api.example.com/p/keys/" });
+const redirect = { provider: "google", clientId: "<web client id>", redirectUri: location.origin + "/login" } as const;
+
+button.onclick = () => device.startRequest(redirect); // the tab goes to Google, then comes back
+const request = await device.finishRequest();        // on the return page: { id, qr, svg }, or undefined
+if (request) show(request.svg);                        // the parent's phone reads this QR
+```
+Desktop as the wanting device (C#) and the parent phone (Swift, Kotlin):
+```csharp
+var local = new DesktopLocal(new LocalConfig(audiences, googleDesktopClientId, appleRules, playRules,
+    GoogleClientSecret: googleDesktopClientSecret), LocalStore.ForApp("YourApp"));
+using var req = await local.MakeRequestAsync("google"); // one sign-in, then the QR
+Show(req.Qr);
+var paid = await req.AwaitPaidAsync();                  // the parent's reply, the store proof checked
+```
+```swift
+let answer = try await form.answer(qr: scannedText) { await askThePerson() } // Swift: the parent phone
+```
+```kotlin
+val answered = local.answer(activity, scannedText) { askThePerson() }        // Kotlin (AndroidLocal): the parent phone
+```
+Every call, option and flow is in the [integration guide](docs/integration.md).
+
 ## Screen placement and device replacement
+
+<p align="center"><a href="https://login-billing.kitepon.dev/screen-placement/"><img src="https://raw.githubusercontent.com/kitepon/login-billing/main/.github/simulator-layer1.png" width="100%" alt="The interactive screen placement simulator: Layer 1, the device's own parent vendor button beside the join-from-another-device button"></a></p>
+
 Where the sign-in buttons go is part of the contract, because a wrong layout makes people sign in twice or hides the way to join. The short form (full text: [docs/screen-placement.md](docs/screen-placement.md), live demo: https://login-billing.kitepon.dev/screen-placement/):
 - **Parent: one layer.** On a phone or tablet, the main login screen shows the device's own vendor button (Apple on Apple devices, Google on Android) beside a "join from another device" button that needs **no sign-in first**. If your product offers a store introductory free period, announce it on this screen, matching the store's offer exactly.
 - **Child: two layers.** The join button opens a screen offering **both Apple and Google**; the chosen vendor calls `makeRequest(provider)` once and shows the QR, the join code and the parent-camera guidance. Web, Windows and Linux show only this child path.

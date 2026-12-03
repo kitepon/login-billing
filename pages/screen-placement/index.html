@@ -3,7 +3,6 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
 <title>login-billing 画面配置・機種変更ガイドライン（全4パターン・契約 1.69）</title>
 <style>
@@ -21,6 +20,11 @@
   .badge { display: inline-block; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,.16); letter-spacing: .04em; }
   h1 { margin: 10px 0 6px; font-size: 25px; }
   header p { margin: 0; color: #dbeafe; font-size: 14px; }
+  .top-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+  .top-links a { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; background: rgba(255,255,255,.14); color: #fff; text-decoration: none; font-size: 12.5px; font-weight: 600; border: 1px solid rgba(255,255,255,.22); }
+  .top-links a:hover { background: rgba(255,255,255,.24); }
+  footer a { color: var(--accent); text-decoration: none; }
+  footer a:hover { text-decoration: underline; }
   section { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; margin-bottom: 18px; box-shadow: 0 2px 10px rgba(15,23,42,.04); }
   h2 { margin: 0 0 12px; font-size: 18px; }
   .lead { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
@@ -90,6 +94,11 @@
     <span class="badge">login-billing 契約 1.69（11.12 画面配置 ＋ 11.13 機種変更・必須3要件）</span>
     <h1>全4パターン画面配置・機種変更ガイド：親は一層、子は二層</h1>
     <p>全製品で迷わない・二度ログインさせない・機種変更と課金時免責を必ず揃えるための共通ルール</p>
+    <nav class="top-links" aria-label="関連リンク">
+      <a href="https://github.com/kitepon/login-billing" rel="noopener">GitHub: kitepon/login-billing</a>
+      <a href="https://kitepon.dev/blog/post/login-billing-oss/" rel="noopener">設計の変遷（ブログ記事）</a>
+      <a href="https://kitepon.dev/" rel="noopener">kitepon.dev</a>
+    </nav>
   </div>
 </header>
 
@@ -228,7 +237,7 @@
   </section>
 </main>
 
-<footer>login-billing 統括（ミント）｜正本契約 library-contract.md 11.12・11.13（1.69）／リポジトリ docs/screen-placement.md</footer>
+<footer><a href="https://github.com/kitepon/login-billing" rel="noopener">kitepon/login-billing</a>（MIT License）｜<a href="https://github.com/kitepon/login-billing/blob/main/docs/screen-placement.md" rel="noopener">docs/screen-placement.md</a>｜<a href="https://kitepon.dev/blog/post/login-billing-oss/" rel="noopener">設計の変遷（ブログ記事）</a>｜<a href="https://kitepon.dev/" rel="noopener">kitepon.dev</a></footer>
 
 <script>
 const state = { dev: 'ios', step: 'l1', provider: null, handOver: false, ack: false };

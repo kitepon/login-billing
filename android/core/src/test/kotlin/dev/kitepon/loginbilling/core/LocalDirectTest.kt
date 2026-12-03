@@ -300,8 +300,19 @@ class LocalDirectTest {
         val first = phone().answer(qr, own("subject-A"), { true }) { n, _ -> playReply(n) }
         paid.await()
         assertEquals(LocalAnswered.Taken, first)
-        assertEquals("unreachable_same_wifi", failure { phone().answer(qr, own("subject-A"), { true }) { n, _ -> playReply(n) } }.code)
-        assertEquals("request_gone", failure { f.accept("""{"v":1,"id":"${qr.id}","s":"none"}""") }.code)
+        assertEquals("unreachable_same_wifi", refusal("unreachable_same_wifi") { phone().answer(qr, own("subject-A"), { true }) { n, _ -> playReply(n) } })
+        assertEquals("request_gone", refusal("request_gone") { f.accept("""{"v":1,"id":"${qr.id}","s":"none"}""") })
+    }
+
+    /** The listener closes just after the first reply is taken, so a second attempt in that instant can still meet it: wait (up to 2 s) for the refusal that follows the close. */
+    private suspend fun refusal(expected: String, block: suspend () -> Unit): String {
+        var code = ""
+        repeat(100) {
+            code = try { block(); "none" } catch (e: LoginBillingException) { e.code }
+            if (code == expected) return code
+            kotlinx.coroutines.delay(20)
+        }
+        return code
     }
 
     @Test fun theListenerClosesAfterTenMinutes() = blocking {
