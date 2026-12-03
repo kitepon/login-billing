@@ -2,12 +2,12 @@
 
 The canonical guideline for where a product puts sign-in, "start here" and "join from another device". It is a guideline for products: the library ships no screens, no styling and no text constants (contract 1.50). Its only own text is the static `/join/` page. A product owns visual design, wording in its own voice, and calling the public contract.
 
-The Owner, 2026-12-03 (after Yui Android hid join behind a Google-only first login): 「子端末ってQR出すためにログインするだろ。そのさらに前にログインはいらねーよな。」「メインのログオン画面には 親になるベンダー（Appleなり Google） と 子になるためのボタンを置くべきだ。そのボタンを押したらAppleかGoogleを選んでQRコードを出せる。つまり 親は一層 子は二層」.
+Why this exists: a first screen that gated joining behind a parent sign-in, and a join path that signed in twice, left people unable to add a second device. The rule is therefore fixed in the contract: the parent is one layer, the child is two layers, and no sign-in stands before the child button (「メインのログオン画面には 親になるベンダー（Appleなり Google） と 子になるためのボタンを置く。そのボタンを押したらAppleかGoogleを選んでQRコードを出せる。つまり 親は一層 子は二層」).
 
 ## Layer 1: the main login screen (store-capable devices: iPhone, iPad, Mac, Android)
 Two direct choices side by side, with **no gate before them**. `KeptSignIn()` or `signInLocal` must not stand between the person and the child join button.
 1. **Parent vendor button (one layer).** The device's own store vendor only: Apple on iPhone, iPad and Mac; Google on Android. It is for starting here, the first use. Tapping it signs in (`signInLocal`) and, when the device key is not yet in an entry, starts the entry (`start()`). The library never starts an entry by itself.
-   **Free introductory period (contract 1.69 addendum, the Owner, 2026-12-03 22:39 JST):** if the product offers a store introductory free period (for example "first month free" on the App Store or Google Play), announce it clearly right here on the Layer 1 main login screen. It must match the store's actual introductory offer; never add a product-side trial state (the store owns the offer, the library keeps no trial).
+   **Free introductory period (contract 1.69 addendum):** if the product offers a store introductory free period (for example "first month free" on the App Store or Google Play), announce it clearly right here on the Layer 1 main login screen. It must match the store's actual introductory offer; never add a product-side trial state (the store owns the offer, the library keeps no trial).
 2. **Child join button (the way into Layer 2).** For example 「別の端末から参加する」 / "Join from another device". Tapping it needs **no earlier sign-in**. Put a short line of guidance on Layer 1 so that a person who already uses another device chooses this button instead of starting a second entry.
 
 ## Layer 2: the child join screen (after the child button)
@@ -42,7 +42,7 @@ These cannot be the paying parent. Leave out the Layer 1 parent button and show 
 3. Hardcoding Android to Google only or iOS to Apple only, so cross-OS users see no way to join their existing account.
 
 ## Device replacement: three mandatory rules and Option A (contract 1.69, section 11.13)
-**Option A is the policy** (the Owner, 2026-12-03 22:21 JST). The servers keep zero personal information and zero account identifiers, so when the parent device **and every registered child device** are lost, the server-side entry data cannot be recovered. A replacement phone starts a new entry. The store subscription itself stays with the App Store or Google Play and is not lost.
+**Option A is the policy** (contract 1.69). The servers keep zero personal information and zero account identifiers, so when the parent device **and every registered child device** are lost, the server-side entry data cannot be recovered. A replacement phone starts a new entry. The store subscription itself stays with the App Store or Google Play and is not lost.
 
 Every product that adopts the library MUST implement all three:
 1. **Warning, strong disclaimer, privacy-policy reason and child-registration recommendation at purchase time**, before the store purchase or subscription is completed. Say plainly that if the parent and all child devices are lost, the server-side data cannot be recovered, and **say why: this is our privacy protection policy of holding zero personally identifiable information on our servers, whether it is encrypted or unencrypted** (「運営サーバーに個人を特定できる情報を、暗号化の有無にかかわらず一切持たないという個人情報保護の方針のため」). Then strongly recommend registering at least one child device so that it can be promoted to parent if the parent is lost or broken.
@@ -62,4 +62,4 @@ Where a product differs: a product whose server the user hosts (such as BellTeam
 ## The boundary
 The library gives the calls and the rules above. The product draws the screens, picks its own styling, and writes the words in its own voice (translating the same meaning for other languages).
 
-Canonical text: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md section 11.12.
+Canonical text: the library's public contract, section 11.12 (screen placement) and section 11.13 (device replacement).

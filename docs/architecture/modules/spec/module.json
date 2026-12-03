@@ -19,6 +19,9 @@
     "AGENTS.md",
     "CLAUDE.md",
     ".github/",
-    ".gitignore"
+    ".gitignore",
+    "LICENSE",
+    "SECURITY.md",
+    "CONTRIBUTING.md"
   ]
 }
