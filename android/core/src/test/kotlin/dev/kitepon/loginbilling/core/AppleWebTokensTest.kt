@@ -16,7 +16,12 @@ import java.time.Duration
 class AppleWebTokensTest {
     private val web = AppleWeb("dev.example.app.web", "https://login-billing.example/apple-return")
 
-    private class Seen { var url: URI? = null; var posted: Int? = null }
+    private class Seen {
+        var url: URI? = null
+        @Volatile var posted: Int? = null
+        /** The browser thread records the answer after the token is already back, so wait for it (up to 5 s) instead of racing it. */
+        fun awaitPosted(): Int? { repeat(200) { posted?.let { return it }; Thread.sleep(25) }; return posted }
+    }
 
     /** The test's browser: parses the authorize URL and, as the return page does, POSTs [fields] and a state ([state] maps the URL's state to the states to send, one POST each) to 127.0.0.1:<port of state>/<token of state>. */
     private fun browser(seen: Seen, state: ((String) -> List<String>) = { listOf(it) }, fields: (String) -> Map<String, String>): (String) -> Unit = { url ->
@@ -53,7 +58,7 @@ class AppleWebTokensTest {
         assertNull("no scope", q["scope"])
         val state = URLDecoder.decode(q["state"], Charsets.UTF_8)
         assertTrue(state, Regex("[A-Za-z0-9_-]{16,64}\\.\\d{1,5}").matches(state))
-        assertEquals(200, seen.posted)
+        assertEquals(200, seen.awaitPosted())
     }
 
     @Test fun thePersonsCancelIsSigninCancelled() = runBlocking {
@@ -84,7 +89,7 @@ class AppleWebTokensTest {
         val seen = Seen()
         val source = appleWebTokens(web, browser(seen, state = { listOf("AAAAAAAAAAAAAAAAAAAAAA." + it.substringAfter('.'), it.substringBefore('.') + ".1", it) }) { mapOf("id_token" to "good.token.here") })
         assertEquals("good.token.here", source.token("n"))
-        assertEquals(200, seen.posted)
+        assertEquals(200, seen.awaitPosted())
     }
 
     @Test fun nothingInTheTimeoutIsReturnNotReceived() = runBlocking {
