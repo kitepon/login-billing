@@ -1,0 +1,52 @@
+name: Bug report
+description: Something does not work as the documented contract says
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste a token, a provider subject, an e-mail, a name, an address, a key or a signature.** Error codes are enough. For a vulnerability, do not use this form: use [private vulnerability reporting](https://github.com/kitepon/login-billing/security/advisories/new).
+  - type: input
+    id: release
+    attributes:
+      label: Release tag
+      description: The exact release you pinned, for example v0.30.0
+      placeholder: v0.30.0
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Platform / part
+      options:
+        - Server (TypeScript)
+        - Web (browser device)
+        - Swift (iOS / macOS)
+        - Kotlin / Android
+        - .NET Android
+        - Desktop .NET (Windows / Linux)
+        - Static pages (apple-return, join)
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: Point to the rule in docs/ or the contract section if you can.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: Steps to reproduce, and the error code (codes only, no personal data).
+    validations:
+      required: true
+  - type: checkboxes
+    id: pii
+    attributes:
+      label: Privacy check
+      options:
+        - label: I removed every token, subject, e-mail, name, address, key and signature from this report.
+          required: true
