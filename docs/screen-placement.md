@@ -1,0 +1,54 @@
+# Screen placement for products: parent one layer, child two layers (contract 1.68, section 11.12)
+
+The canonical guideline for where a product puts sign-in, "start here" and "join from another device". It is a guideline for products: the library ships no screens, no styling and no text constants (contract 1.50). Its only own text is the static `/join/` page. A product owns visual design, wording in its own voice, and calling the public contract.
+
+The Owner, 2026-12-03 (after Yui Android hid join behind a Google-only first login): 「子端末ってQR出すためにログインするだろ。そのさらに前にログインはいらねーよな。」「メインのログオン画面には 親になるベンダー（Appleなり Google） と 子になるためのボタンを置くべきだ。そのボタンを押したらAppleかGoogleを選んでQRコードを出せる。つまり 親は一層 子は二層」.
+
+## Layer 1: the main login screen (store-capable devices: iPhone, iPad, Mac, Android)
+Two direct choices side by side, with **no gate before them**. `KeptSignIn()` or `signInLocal` must not stand between the person and the child join button.
+1. **Parent vendor button (one layer).** The device's own store vendor only: Apple on iPhone, iPad and Mac; Google on Android. It is for starting here, the first use. Tapping it signs in (`signInLocal`) and, when the device key is not yet in an entry, starts the entry (`start()`). The library never starts an entry by itself.
+2. **Child join button (the way into Layer 2).** For example 「別の端末から参加する」 / "Join from another device". Tapping it needs **no earlier sign-in**. Put a short line of guidance on Layer 1 so that a person who already uses another device chooses this button instead of starting a second entry.
+
+## Layer 2: the child join screen (after the child button)
+1. Offer **both Apple and Google**, so a device of either OS can join an existing parent on Apple or Google.
+2. Tapping the chosen vendor calls `makeRequest(provider)` **once**, directly. Never call `signInLocal` first: `makeRequest` makes the one fresh sign-in itself and then shows the QR and the join code.
+3. Beside the QR, show the guidance: 「親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。」 / "Scan this QR code with the camera of your parent device (we recommend the smartphone you use for purchases)." The same line stands on the local form's QR (contract section 10).
+4. When the parent approves and the reply carries an `add`, the child hands it on with `sendAdd` and is in the entry.
+5. To hand the parent role from a working parent to a new phone, offer `makeRequest(provider, handOver = true)` on the join or hand-over path (the current parent reads it; the old phone becomes a child, every other child stays).
+
+```
+Layer 1 (main login)                     Layer 2 (child join)
++--------------------------------+       +--------------------------------+
+| [ Sign in with <own vendor> ]  |       | [ Apple ]   [ Google ]         |
+|   signInLocal -> start()       |       |   one tap = makeRequest(p) once |
+| [ Join from another device ] --+-----> |   QR + join code + guidance     |
+|   no sign-in before it         |       |   approval -> sendAdd           |
++--------------------------------+       +--------------------------------+
+```
+
+## Clients that are not store devices (Web, Windows, Linux)
+These cannot be the paying parent. Leave out the Layer 1 parent button and show only the child path: choose Apple or Google, one sign-in, the QR (Web: `startRequest` / `finishRequest`, docs/keyholes.md; desktop: `MakeRequestAsync`).
+
+## Configuration both layers need across operating systems
+- **Android** signing in with Apple: set `LocalConfig.AppleWeb` (the Services ID and the return page `https://login-billing.kitepon.dev/apple-return`) wherever the device makes an Apple request; register that address as a Return URL on the Services ID.
+- **iPhone, iPad, Mac** signing in with Google: set `LocalRules.googleClientId`.
+- **Every phone that answers QRs** lists both the Services ID and the Google client IDs in its `audiences`, so a token from the other OS's vendor is accepted instead of refused.
+- Without these a child of the other OS has no way in; Layer 2 then offers a vendor that cannot work. Hiding the vendor is the wrong answer: fix the configuration.
+
+## Layouts the guideline prohibits
+1. Gating the first screen with `signInLocal` or `KeptSignIn()` before the child join button is visible.
+2. Signing in twice to show a join QR (`signInLocal` and then `makeRequest`): two sheets, and the person quits at the first.
+3. Hardcoding Android to Google only or iOS to Apple only, so cross-OS users see no way to join their existing account.
+
+## What stays as it is
+- `keepSignIn()` (1.52) is kept in every part for a product that also offers "make this device the parent (first use)" beside an open request QR: `keepSignIn()` keeps that request's own sign-in with no second sheet and ends the request, then the product calls `start()`.
+- A device that started its own entry on Layer 1 by mistake merges cleanly when the real parent reads its join QR (`joined`).
+- `signer_not_parent` (a QR read by a device that is not the parent) is shown as: read the QR with the parent device.
+- `other_account`: the two devices are signed in to different accounts; ask the person to sign in on this device with the parent's account (Apple or Google) and show the QR again.
+- `unreachable_same_wifi`: say the two devices must be on the same network (the same LAN), never "the same Wi-Fi".
+- If a join or return link opens in a browser, the library's static `/join/` page tells the person where to open it (contract 11.12). It has no QR, script, form or tracking.
+
+## The boundary
+The library gives the calls and the rules above. The product draws the screens, picks its own styling, and writes the words in its own voice (translating the same meaning for other languages).
+
+Canonical text: Mint, /srv/bellteam/bots/bot-137fd092/docs/login-billing/library-contract.md section 11.12.

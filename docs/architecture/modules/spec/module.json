@@ -8,7 +8,8 @@
     "docs: keyholes wire (docs/keyholes.md)",
     "docs: local form wire (docs/local-form.md)",
     "docs: team wire (docs/team.md)",
-    "vectors: shared test cases (vectors/)"
+    "vectors: shared test cases (vectors/)",
+    "docs: screen-placement guideline (docs/screen-placement.md)"
   ],
   "uses": [],
   "source": [
@@ -20,4 +21,4 @@
     ".github/",
     ".gitignore"
   ]
-}
+}\n
