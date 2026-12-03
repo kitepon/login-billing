@@ -1,4 +1,4 @@
-# Screen placement for products: parent one layer, child two layers (contract 1.68, section 11.12)
+# Screen placement and device replacement for products (contract 1.68 section 11.12, contract 1.69 section 11.13)
 
 The canonical guideline for where a product puts sign-in, "start here" and "join from another device". It is a guideline for products: the library ships no screens, no styling and no text constants (contract 1.50). Its only own text is the static `/join/` page. A product owns visual design, wording in its own voice, and calling the public contract.
 
@@ -39,6 +39,16 @@ These cannot be the paying parent. Leave out the Layer 1 parent button and show 
 1. Gating the first screen with `signInLocal` or `KeptSignIn()` before the child join button is visible.
 2. Signing in twice to show a join QR (`signInLocal` and then `makeRequest`): two sheets, and the person quits at the first.
 3. Hardcoding Android to Google only or iOS to Apple only, so cross-OS users see no way to join their existing account.
+
+## Device replacement: three mandatory rules and Option A (contract 1.69, section 11.13)
+**Option A is the policy** (the Owner, 2026-12-03 22:21 JST). The servers keep zero personal information and zero account identifiers, so when the parent device **and every registered child device** are lost, the server-side entry data cannot be recovered. A replacement phone starts a new entry. The store subscription itself stays with the App Store or Google Play and is not lost.
+
+Every product that adopts the library MUST implement all three:
+1. **Warning, strong disclaimer and child-registration recommendation at purchase time**, before the store purchase or subscription is completed. Say plainly that if the parent and all child devices are lost, the server-side data cannot be recovered, and strongly recommend registering at least one child device so that it can be promoted to parent if the parent is lost or broken.
+2. **QR parent handover**, `makeRequest(provider, handOver = true)`, for a replacement while the old parent still works: the new phone shows its QR (and join code), the old parent reads it, the same entry and all other children stay.
+3. **Child-to-parent promotion**, `recoverParent` (11.13): any registered child signs in again with its bound Apple or Google account and takes the parent role when the old parent is lost or broken, then admits or hands over to the replacement phone. Tell the person that this signs out the former parent devices.
+
+Where a product differs: a product whose server the user hosts (such as BellTeam) still ships rules 2 and 3 for device roles and explains how local server access and store restoration work; a team-model product (section 12) uses section 12's member recovery plus the purchase-time notice. The wording and layout are the product's; the three duties are not optional.
 
 ## What stays as it is
 - `keepSignIn()` (1.52) is kept in every part for a product that also offers "make this device the parent (first use)" beside an open request QR: `keepSignIn()` keeps that request's own sign-in with no second sheet and ends the request, then the product calls `start()`.
