@@ -7,6 +7,7 @@ The Owner, 2026-12-03 (after Yui Android hid join behind a Google-only first log
 ## Layer 1: the main login screen (store-capable devices: iPhone, iPad, Mac, Android)
 Two direct choices side by side, with **no gate before them**. `KeptSignIn()` or `signInLocal` must not stand between the person and the child join button.
 1. **Parent vendor button (one layer).** The device's own store vendor only: Apple on iPhone, iPad and Mac; Google on Android. It is for starting here, the first use. Tapping it signs in (`signInLocal`) and, when the device key is not yet in an entry, starts the entry (`start()`). The library never starts an entry by itself.
+   **Free introductory period (contract 1.69 addendum, the Owner, 2026-12-03 22:39 JST):** if the product offers a store introductory free period (for example "first month free" on the App Store or Google Play), announce it clearly right here on the Layer 1 main login screen. It must match the store's actual introductory offer; never add a product-side trial state (the store owns the offer, the library keeps no trial).
 2. **Child join button (the way into Layer 2).** For example 「別の端末から参加する」 / "Join from another device". Tapping it needs **no earlier sign-in**. Put a short line of guidance on Layer 1 so that a person who already uses another device chooses this button instead of starting a second entry.
 
 ## Layer 2: the child join screen (after the child button)

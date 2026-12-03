@@ -214,6 +214,11 @@
           <td>他OSの子が出した QR を <span class="api">request_invalid</span> で拒否してしまう</td>
         </tr>
         <tr>
+          <td><b>無料期間の案内（1層目）</b></td>
+          <td>ストアの初回無料期間（例：最初の1か月無料）がある製品では、メインのログオン画面（1層目）にその旨を明記する</td>
+          <td>初めて使う人が「すぐ課金されるのでは」と不安になって離脱しやすい（ストアの実設定と一致させること）</td>
+        </tr>
+        <tr>
           <td><b>QR 画面の案内文</b></td>
           <td>「親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。」</td>
           <td>どの端末のカメラで読めばいいか利用者が迷う</td>
@@ -254,6 +259,7 @@ function render() {
     sc.innerHTML = `
       <div class="app-title">アプリ名</div>
       <p class="screen-sub">1層目：メインのログオン画面</p>
+      <div class="hint" style="background:var(--ok-bg);border-color:#a7f3d0;color:var(--ok);text-align:center"><b>初回1か月無料（ストア無料期間がある場合ここに案内）</b></div>
       <button class="btn ${d.parentVendor}" onclick="goParent()">${d.parentLabel}</button>
       <div class="hint">はじめて使う方はこちら（この端末が親になり、${d.store} で課金できます）</div>
       ${d.hasChild ? `
@@ -266,6 +272,7 @@ function render() {
       <h3>ポイント</h3>
       <ul>
         <li><b>親ボタンは自OSのストア側だけ</b>（Apple端末は Apple、Android は Google）。使えない相手OSのログインボタンは1層目に置きません。</li>
+        <li><b>1か月無料などのストア無料期間がある製品</b>は、このメインのログオン画面（1層目）で分かりやすく案内します（ストアの実設定に合わせ、製品独自の試用状態は作りません）。</li>
         <li>${d.hasChild ? '<b>事前ログインなしで「別の端末から参加する」を並べる</b>ので、iPhoneで登録済みの人が Android を開いてもすぐ入口が見つかります。' : '子端末がない親専用アプリは1層目の親ボタンだけで完結します（機種変更用の引き継ぎ設計だけは別途確認）。'}</li>
       </ul>
     `;
