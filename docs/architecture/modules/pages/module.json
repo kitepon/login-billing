@@ -2,11 +2,12 @@
   "title": "Static return and join pages",
   "owner": "プリカ",
   "botId": "bot-35b395eb",
-  "scope": "The static site at login-billing.kitepon.dev: apple-return.html, join/index.html, app associations, _headers, _redirects. No script on the join page, no server. Publication uses tools/apple-return/deploy.sh in the Purika project.",
+  "scope": "The static site at login-billing.kitepon.dev: apple-return.html, join/index.html, screen-placement/index.html, app associations, _headers, _redirects. No script on the join page, no server. Publication uses tools/apple-return/deploy.sh in the Purika project.",
   "provides": [
     "static page: join link https://login-billing.kitepon.dev/join/<appId>",
     "static page: apple-return.html",
-    "app associations: apple-app-site-association, assetlinks.json"
+    "app associations: apple-app-site-association, assetlinks.json",
+    "static page: https://login-billing.kitepon.dev/screen-placement/ (screen-placement guideline, contract 1.68)"
   ],
   "uses": [],
   "source": [
