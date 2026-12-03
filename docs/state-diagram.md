@@ -1,4 +1,4 @@
-# State diagram (library 0.29.5, contract 1.66)
+# State diagram (library 0.30.0, contract 1.67)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -120,6 +120,8 @@ The same serialization orders member removal, leave and team deletion with keyho
 | State | Meaning |
 |---|---|
 | LEAVING | The old account's key is being left and deleted; the request goes on with a new key. |
+| PENDING_TRIP | 1.67: a new key waits in the KeyStore's pending slot while the tab is at the provider (it is not the active key: `pub()`, `me()`, `header()` report none); the non-PII record is in `sessionStorage`. |
+| KEY_TRIP(account) | 1.67: the kept key is used; the tab is at the provider; the record is in `sessionStorage`. |
 | NONE | No kept key (a new profile, cleared site data, Safari's 7-day eviction, or after DELETE). |
 | KEY(account) | A non-extractable P-256 key and the account hash kept in IndexedDB of the product's origin. |
 | ADMITTED(entry, role) | `keys/me` answered entry and role: the key is a keyhole (child). |
@@ -127,18 +129,24 @@ The same serialization orders member removal, leave and team deletion with keyho
 
 | From | Trigger (guard) | Writes / sends | To |
 |---|---|---|---|
-| NONE | `makeRequest`: a fresh key, the sign-in (nonce lbw1 + id + key) gives a token whose sub is the account | key and account written; the QR shown | KEY(account) |
-| KEY(a) | `makeRequest` and the sign-in's account is a | nothing new written; the QR shown | KEY(a) |
-| KEY(a) | `makeRequest` and the sign-in's account is another | LEAVE: `keys/leave` signed with the old key (a failure never holds anything back) | LEAVING |
-| LEAVING | the leave answered or failed | DELETE: the old key and its account deleted | NONE |
-| NONE | the same `makeRequest` goes on: a NEW key, the sign-in again (the nonce is bound to the key), the account known | key and account written; the QR shown | KEY(b) |
+| NONE | `startRequest`: a fresh key kept PENDING, the record in `sessionStorage`, the tab goes to the provider (nonce lbw1 + id + key) | pending key; record | PENDING_TRIP |
+| PENDING_TRIP | back with a token (`finishRequest`): the fragment and the record are removed first; state, age (10 minutes) and nonce checked; its sub is the account | pending key becomes the key, account written; the QR shown | KEY(account) |
+| PENDING_TRIP | back with Back (no `state`, `id_token`, `error`) | record and pending key removed; `finishRequest` answers undefined | NONE |
+| PENDING_TRIP | back with a wrong or missing `state` (`state_mismatch`), an old record (`sign_in_timeout`), the provider's refusal (`sign_in_cancelled`, `sign_in_failed`) or a bad token (`token_invalid`) | record and pending key removed; the code thrown | NONE |
+| KEY(a) | `startRequest`: the kept key is used, the tab goes to the provider | record only | KEY_TRIP(a) |
+| KEY_TRIP(a) | `finishRequest` and the token's account is a | nothing new written; the QR shown | KEY(a) |
+| KEY_TRIP(a) | `finishRequest` and the token's account is another | LEAVE: `keys/leave` signed with the old key (a failure never holds anything back) | LEAVING |
+| KEY_TRIP(a) | Back, or a refused return | record removed; the kept key stays | KEY(a) |
+| LEAVING | the leave answered or failed | DELETE: the old key and its account deleted, any pending key cleared | NONE |
+| NONE | the same `finishRequest` starts again by itself (`usesKept` false, so it cannot loop): a NEW pending key, the tab goes to the provider again (the nonce is bound to the key) | pending key; record; `finishRequest` answers undefined | PENDING_TRIP |
 | KEY(a) | `deleteKey` (the product's account deletion, after `leave()`) | key and account deleted | NONE |
 | KEY(a) | `me()` and the server knows the key | nothing | ADMITTED |
 | KEY(a) | `me()` and the server answers `not_signed_in` | nothing (exit: a new QR read by a parent's phone) | NOT_ADMITTED |
 | NOT_ADMITTED | a parent's phone admits the key | none on the browser | the next `me()`: ADMITTED |
 | ADMITTED | `leave()` (`keys/leave`) | keyhole removed on the server; the key stays | NOT_ADMITTED |
 | any | cleared site data, eviction | the key gone | NONE (a new key, admitted again) |
-A KeyStore that fails at the switch leaves no key and no QR (the error is the store's code). The token is never written anywhere in the browser; it lives in memory until the QR is built.
+A KeyStore that fails at the switch leaves no key and no QR (the error is the store's code). The token is never written anywhere in the browser: it is in the URL fragment for the moment of the return (removed from the address before anything else), then in memory until the QR is built.
+The same trip (record in `sessionStorage`, pending key, return, Back self-exit) serves `startRecoverParent` / `finishRecoverParent` (RECOVER_TRIP: the entry and expected parents are in the record; `other_account` and `account_changed` after the return), `startAnswerCode` / `finishAnswerCode` (ANSWER_TRIP: the code's id, key, add key and role are in the record) and the team's `start*` / `finishRedirect` (TEAM_TRIP: the new device key waits in the team store's `pending` slot; Back or any failure clears it).
 
 ### 6b. The phone's `answerBrowser` (`answer` routes an lbw1 link to it)
 CONFIG (no admit: `admit_missing`) -> PARSE (`qr_invalid`; the shared cases of vectors/browser/cases.json, 1.59: with the browser's consent `exp` and `s`) -> APP (1.59: the link's app id is the `LocalKeyholes` app id: `wrong_app`) -> TOKEN (provider's keys, issuer, audience among the phone's audiences, expiry, a non-empty subject, nonce = the lbw1 nonce: `request_invalid`, `request_expired`, `other_request`) -> SAME_ACCOUNT (not signed in: `signin_required`; another subject or provider: `other_account`) -> CONFIRM (role child; false: DECLINED, nothing sent) -> RECHECK (the sign-in again: `signin_required`, `other_account`) -> KEY (the phone's own key for that account; none: `no_key`) -> SIGN (the add: appId, the browser's key, child, now, signer = its key) -> ADMIT (`POST keys/admit { add, consent }` through the product's `KeyholeClient` with the phone's own signed header, the consent carried unchanged from the QR; the server's code is the error) -> ADMITTED (Taken) or DECLINED. Every refusal sends nothing to the browser (there is no connection) and nothing is kept. Exit for every refusal: the person fixes the cause on the phone (sign in, configure, the right account), and the browser shows a new QR (the old token may be spent: Apple about 10 minutes).

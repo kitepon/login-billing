@@ -4,6 +4,7 @@ import { b64u, BrowserError, fromB64u, randomBytes, sha256, utf8 } from "./codec
 import { buf, claims, EC, isLowS, JOIN, KEY_HEADER, lowS, rawPub, signedHeader, type Provider } from "./device.js";
 import { runIdb } from "./keystore.js";
 import { qrSvg } from "./qr.js";
+import { browserHost, checkRedirect, startRedirect, takeRedirect, type Pending, type RedirectHost, type RedirectOptions } from "./signin.js";
 
 export type TeamRole = "representative" | "administrator" | "member";
 /** A password, or a provider with the callback that signs in asking for the nonce and returns the identity token. */
@@ -12,6 +13,17 @@ export type TeamProof = string | { provider: Provider; signIn: (nonce: string) =
 export interface UntilStatement { until: number; issued: number; signer: string; s: string; source?: "migration" }
 /** `members` (12.9) is answered to the representative and administrators only: each member's id, role and whether it has claimed its place. */
 export interface TeamMe { team: string; entry: string; role: TeamRole; until: UntilStatement | null; writableUntil: number | null; writable: boolean; representativeKeys: string[]; members?: { member: string; role: TeamRole; claimed: boolean }[] }
+
+/** What finishRedirect completed: the same answer as the single-call method, with the flow's name. */
+export type TeamRedirectResult =
+  | { op: "create" | "join" | "claim"; team: string; entry: string; role: TeamRole }
+  | { op: "recover" | "cancel" | "rekey"; team: string; entry: string };
+
+/** The record a start* keeps in sessionStorage across the trip: ids, the name hash and v only (no name, no password, no token). */
+type Flow =
+  | { op: "create" | "join" | "claim"; team: string; q?: string; nameHash: string; n: string; v: string; key: string }
+  | { op: "recover"; team: string; nameHash: string; field: "q" | "replacement"; reference: string; v: string; removeOthers: boolean; key: string }
+  | { op: "cancel" | "rekey"; team: string; n: string; v: string; key: string };
 
 const ITERATIONS = 600000;
 const PENDING = "pending";
@@ -204,6 +216,8 @@ export interface TeamDeviceOptions {
   /** The product's keys routes (docs/keyholes.md), up to and including the slash: recovery posts keys/accept there. */
   keysUrl: string;
   fetch?: typeof fetch;
+  /** 1.67: the page's sessionStorage, location and address bar for the same-tab provider redirect; the browser's own when not given. */
+  redirect?: RedirectHost;
 }
 
 function checkProof(p: TeamProof): void {
@@ -218,11 +232,17 @@ async function prove(proof: TeamProof, appId: string, team: string, nameHash: st
     kauth.fill(0);
     return { kind: "password" as const, kenc, secret: { kauth: kauthText } as Record<string, string> };
   }
-  const token = await proof.signIn(nonce);
+  return fromToken(proof.provider, await proof.signIn(nonce), appId, v);
+}
+
+/** The provider proof from an identity token (its sub read without a check, the server checks). */
+async function fromToken(provider: Provider, token: string, appId: string, v: string) {
   const sub = claims(token)?.sub;
   if (typeof sub !== "string" || sub === "") throw new BrowserError("token_invalid");
-  return { kind: proof.provider, kenc: await providerKenc(appId, v, proof.provider, sub), secret: { token } as Record<string, string> };
+  return { kind: provider, kenc: await providerKenc(appId, v, provider, sub), secret: { token } as Record<string, string> };
 }
+type Proved = Awaited<ReturnType<typeof prove>>;
+type Adopt = (entry: string) => Promise<void>;
 
 export class TeamDevice {
   private readonly doFetch: typeof fetch;
@@ -277,9 +297,14 @@ export class TeamDevice {
   }
 
   private async checked(name: string, proof: TeamProof): Promise<string> {
+    const norm = await this.checkedName(name);
+    checkProof(proof);
+    return norm;
+  }
+
+  private async checkedName(name: string): Promise<string> {
     const norm = normName(name);
     if (norm === undefined) throw new BrowserError("name_invalid");
-    checkProof(proof);
     return norm;
   }
 
@@ -288,15 +313,18 @@ export class TeamDevice {
     const nameHash = await nameHashOf(this.appId, team, await this.checked(name, proof));
     return this.withPending(team, nameHash, async (pair, key, adopt) => {
       const n = b64u(randomBytes(16)), v = b64u(randomBytes(32));
-      const p = await prove(proof, this.appId, team, nameHash, v, await tokenNonce(op, q ?? n, key));
-      try {
-        const { add, rblob } = await newSecret(this.appId, team, p.kenc, key, Date.now() + this.offsetMs);
-        const a = await this.post(this.options.teamUrl + op, pair, { team, ...(q ? (op === "claim" ? { ticket: q } : { q }) : {}), add, nameHash, kind: p.kind, v, ...p.secret, rblob }, n);
-        if (a.team !== team || typeof a.entry !== "string" || typeof a.role !== "string") throw new BrowserError("request_failed");
-        await adopt(a.entry);
-        return { team, entry: a.entry, role: a.role as TeamRole };
-      } finally { p.kenc.fill(0); }
+      return this.submitEnter(pair, key, adopt, op, team, q, nameHash, n, v, await prove(proof, this.appId, team, nameHash, v, await tokenNonce(op, q ?? n, key)));
     });
+  }
+
+  private async submitEnter(pair: CryptoKeyPair, key: string, adopt: Adopt, op: "create" | "join" | "claim", team: string, q: string | undefined, nameHash: string, n: string, v: string, p: Proved): Promise<{ team: string; entry: string; role: TeamRole }> {
+    try {
+      const { add, rblob } = await newSecret(this.appId, team, p.kenc, key, Date.now() + this.offsetMs);
+      const a = await this.post(this.options.teamUrl + op, pair, { team, ...(q ? (op === "claim" ? { ticket: q } : { q }) : {}), add, nameHash, kind: p.kind, v, ...p.secret, rblob }, n);
+      if (a.team !== team || typeof a.entry !== "string" || typeof a.role !== "string") throw new BrowserError("request_failed");
+      await adopt(a.entry);
+      return { team, entry: a.entry, role: a.role as TeamRole };
+    } finally { p.kenc.fill(0); }
   }
 
   /** A new team; the creator is its representative. */
@@ -355,20 +383,23 @@ export class TeamDevice {
       const url = this.options.teamUrl;
       const b = await this.post(url + "recover/begin", pair, body);
       if (!canon(b.v, 32) || b.kind !== (typeof proof === "string" ? "password" : proof.provider)) throw new BrowserError("recover_failed");
-      const p = await prove(proof, this.appId, team, nameHash, b.v as string, await tokenNonce("recover", reference, key));
-      try {
-        const a = await this.post(url + "recover", pair, { ...body, ...p.secret });
-        const { entry, rpub } = a, rblob = canon(a.rblob, 60);
-        if (typeof entry !== "string" || !canon(rpub, 65) || !rblob) throw new BrowserError("request_failed");
-        await withOpenedR(this.appId, team, p.kenc, rpub as string, rblob, key, Date.now() + this.offsetMs, async (add, r) => {
-          const accepted = await this.post(this.options.keysUrl + "accept", pair, { add });
-          if (accepted.entry !== entry) throw new BrowserError("request_failed");
-          await adopt(entry);
-          if (removeOthers) await this.post(this.options.keysUrl + "others", await r(), {});
-        });
-        return { team, entry };
-      } finally { p.kenc.fill(0); }
+      return this.submitRecover(pair, key, adopt, team, body, removeOthers, await prove(proof, this.appId, team, nameHash, b.v as string, await tokenNonce("recover", reference, key)));
     });
+  }
+
+  private async submitRecover(pair: CryptoKeyPair, key: string, adopt: Adopt, team: string, body: object, removeOthers: boolean, p: Proved): Promise<{ team: string; entry: string }> {
+    try {
+      const a = await this.post(this.options.teamUrl + "recover", pair, { ...body, ...p.secret });
+      const { entry, rpub } = a, rblob = canon(a.rblob, 60);
+      if (typeof entry !== "string" || !canon(rpub, 65) || !rblob) throw new BrowserError("request_failed");
+      await withOpenedR(this.appId, team, p.kenc, rpub as string, rblob, key, Date.now() + this.offsetMs, async (add, r) => {
+        const accepted = await this.post(this.options.keysUrl + "accept", pair, { add });
+        if (accepted.entry !== entry) throw new BrowserError("request_failed");
+        await adopt(entry);
+        if (removeOthers) await this.post(this.options.keysUrl + "others", await r(), {});
+      });
+      return { team, entry };
+    } finally { p.kenc.fill(0); }
   }
 
   /** cancel-recovery and rekey: a new R and a new v, the secret record replaced; the request is signed by this device's own D. */
@@ -376,16 +407,120 @@ export class TeamDevice {
     checkProof(proof);
     const m = await this.member(team), key = await rawPub(m.pair.publicKey);
     const n = b64u(randomBytes(16)), v = b64u(randomBytes(32));
-    const p = await prove(proof, this.appId, team, m.nameHash, v, await tokenNonce(op, n, key));
+    return this.submitReKey(route, key, m.pair, team, n, v, await prove(proof, this.appId, team, m.nameHash, v, await tokenNonce(op, n, key)));
+  }
+
+  private async submitReKey(route: string, key: string, pair: CryptoKeyPair, team: string, n: string, v: string, p: Proved): Promise<{ entry: string }> {
     try {
       const { add, rblob } = await newSecret(this.appId, team, p.kenc, key, Date.now() + this.offsetMs);
-      const a = await this.post(this.options.teamUrl + route, m.pair, { add, kind: p.kind, v, ...p.secret, rblob }, n);
+      const a = await this.post(this.options.teamUrl + route, pair, { add, kind: p.kind, v, ...p.secret, rblob }, n);
       return { entry: a.entry as string };
     } finally { p.kenc.fill(0); }
   }
 
   cancelRecovery(team: string, proof: TeamProof) { return this.reKey("cancel", "cancel-recovery", team, proof); }
   rekey(team: string, proof: TeamProof) { return this.reKey("rekey", "rekey", team, proof); }
+
+  // ---- 1.67: the same-tab provider redirect (no popup). A start* leaves the page for the provider; finishRedirect runs on the page it returns to and completes the same call as the single-call method. Password proofs keep the single-call methods.
+
+  private host(): RedirectHost { return this.options.redirect ?? browserHost(); }
+  private pendingKey(): string { return "login-billing:team-web:" + this.appId; }
+
+  /** A new D held in the pending slot across the trip, the flow's record kept, this tab sent to the provider; a failure before it leaves drops the pending D. */
+  private async leaveFor<X extends object>(o: RedirectOptions, nonce: string, flow: X, pending: boolean): Promise<void> {
+    try { startRedirect(this.host(), this.pendingKey(), o, "team", nonce, flow); } catch (e) { if (pending) await this.store.delete(PENDING); throw e; }
+  }
+
+  private async startEnter(op: "create" | "join" | "claim", team: string, q: string | undefined, name: string, o: RedirectOptions): Promise<void> {
+    checkRedirect(this.host(), o);
+    const nameHash = await nameHashOf(this.appId, team, await this.checkedName(name));
+    const pair = await crypto.subtle.generateKey(EC, false, ["sign", "verify"]);
+    await this.store.put(PENDING, { pair, team, entry: "", nameHash });
+    const key = await rawPub(pair.publicKey), n = b64u(randomBytes(16)), v = b64u(randomBytes(32));
+    await this.leaveFor(o, await tokenNonce(op, q ?? n, key), { op, team, q, nameHash, n, v, key }, true);
+  }
+
+  startCreate(name: string, o: RedirectOptions) { return this.startEnter("create", b64u(randomBytes(16)), undefined, name, o); }
+
+  async startClaim(team: string, ticket: string, name: string, o: RedirectOptions) {
+    if (!canon(team, 16) || !canon(ticket, 16)) throw new BrowserError("link_invalid");
+    return this.startEnter("claim", team, ticket, name, o);
+  }
+
+  async startJoin(link: string, name: string, o: RedirectOptions) {
+    const l = parseTeamLink(link);
+    if (!l) throw new BrowserError("link_invalid");
+    return this.startEnter("join", l.team, l.q, name, o);
+  }
+
+  async startRecover(link: string, name: string, o: RedirectOptions, removeOthers = false) {
+    const l = parseTeamLink(link);
+    if (!l) throw new BrowserError("link_invalid");
+    return this.startRecoverWith(l.team, name, o, removeOthers, async () => ["q", l.q]);
+  }
+
+  async startRecoverSponsored(team: string, name: string, o: RedirectOptions, authorize: (key: string) => Promise<string>, removeOthers = false) {
+    if (!canon(team, 16)) throw new BrowserError("link_invalid");
+    return this.startRecoverWith(team, name, o, removeOthers, async (key) => {
+      const reference = await authorize(key);
+      if (!canon(reference, 16)) throw new BrowserError("replacement_invalid");
+      return ["replacement", reference];
+    });
+  }
+
+  /** recover/authorize and recover/begin happen before the trip (the provider's nonce names the reference and D); the proof and recover after it. */
+  private async startRecoverWith(team: string, name: string, o: RedirectOptions, removeOthers: boolean, authorize: (key: string) => Promise<["q" | "replacement", string]>): Promise<void> {
+    checkRedirect(this.host(), o);
+    const nameHash = await nameHashOf(this.appId, team, await this.checkedName(name));
+    const pair = await crypto.subtle.generateKey(EC, false, ["sign", "verify"]);
+    await this.store.put(PENDING, { pair, team, entry: "", nameHash });
+    try {
+      const key = await rawPub(pair.publicKey);
+      const [field, reference] = await authorize(key);
+      const b = await this.post(this.options.teamUrl + "recover/begin", pair, { team, [field]: reference, nameHash });
+      if (!canon(b.v, 32) || b.kind !== o.provider) throw new BrowserError("recover_failed");
+      await this.leaveFor(o, await tokenNonce("recover", reference, key), { op: "recover", team, nameHash, field, reference, v: b.v, removeOthers, key }, true);
+    } catch (e) { await this.store.delete(PENDING); throw e; }
+  }
+
+  private async startReKey(op: "cancel" | "rekey", team: string, o: RedirectOptions): Promise<void> {
+    checkRedirect(this.host(), o);
+    const m = await this.member(team), key = await rawPub(m.pair.publicKey);
+    const n = b64u(randomBytes(16)), v = b64u(randomBytes(32));
+    await this.leaveFor(o, await tokenNonce(op, n, key), { op, team, n, v, key }, false);
+  }
+
+  startCancelRecovery(team: string, o: RedirectOptions) { return this.startReKey("cancel", team, o); }
+  startRekey(team: string, o: RedirectOptions) { return this.startReKey("rekey", team, o); }
+
+  /** On the page the provider returned to: completes what a start* began and answers its result; undefined when there is nothing to finish (or the person came back with Back, which drops the pending D). A failure drops it too. */
+  async finishRedirect(): Promise<TeamRedirectResult | undefined> {
+    let r;
+    try { r = takeRedirect<Flow>(this.host(), this.pendingKey(), "team"); } catch (e) { await this.store.delete(PENDING).catch(() => undefined); throw e; }
+    if (r === "exit") { await this.store.delete(PENDING); return undefined; }
+    if (!r) return undefined;
+    const { rec, token } = r, f = rec as Pending & Flow;
+    const pending = f.op === "cancel" || f.op === "rekey" ? undefined : await this.store.get(PENDING);
+    try {
+      if (f.op === "cancel" || f.op === "rekey") {
+        const m = await this.member(f.team);
+        if (await rawPub(m.pair.publicKey) !== f.key) throw new BrowserError("not_member");
+        const { entry } = await this.submitReKey(f.op === "cancel" ? "cancel-recovery" : "rekey", f.key, m.pair, f.team, f.n, f.v, await fromToken(rec.provider, token, this.appId, f.v));
+        return { op: f.op, team: f.team, entry };
+      }
+      if (!pending || pending.team !== f.team || await rawPub(pending.pair.publicKey) !== f.key) throw new BrowserError("no_key");
+      const e = f as Extract<Flow, { nameHash: string }>;
+      const adopt: Adopt = async (entry) => this.store.put(await deviceLabel(this.appId, e.team, entry), { pair: pending.pair, team: e.team, entry, nameHash: e.nameHash });
+      const p = await fromToken(rec.provider, token, this.appId, e.v);
+      if (e.op === "recover") {
+        const { entry } = await this.submitRecover(pending.pair, e.key, adopt, e.team, { team: e.team, [e.field]: e.reference, nameHash: e.nameHash }, e.removeOthers, p);
+        return { op: "recover", team: e.team, entry };
+      }
+      return { op: e.op, ...(await this.submitEnter(pending.pair, e.key, adopt, e.op, e.team, e.q, e.nameHash, e.n, e.v, p)) };
+    } finally {
+      if (f.op !== "cancel" && f.op !== "rekey") await this.store.delete(PENDING);
+    }
+  }
 
   invite(team: string) { return this.call(team, "invite") as Promise<{ id: string; team: string; secret: string }>; }
   async revokeInvite(team: string, id: string): Promise<void> { await this.call(team, "invite/revoke", { id }); }

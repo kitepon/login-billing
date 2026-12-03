@@ -171,10 +171,10 @@ A browser is a device with a key and a keyhole like any other, but it cannot lis
 - **me() and leave():** helpers over `fetch` that send `keys/me` and `keys/leave` with the signed header. A browser learns it is admitted by `me()`: its entry and role, or `not_signed_in` while it is not.
 
 ### The browser's request and its QR (lbw1)
-`makeRequest({ provider, signIn })` returns `{ id, qr, svg }`:
-1. A candidate key: the kept one, or a fresh one. `id` = 16 random bytes, b64u.
-2. `nonce` = `b64u(SHA-256("lbw1|" + id + "|" + key))` (UTF-8; `key` is the 87-character text as sent). The product's `signIn(nonce)` returns the identity token with that nonce (the glue below).
-3. The account comes from the token's `sub` (read only; the phone checks the token). Another account than the kept key's: leave, delete, a new key, and sign in again (the nonce is bound to the key). The key and the account are kept once the account is known.
+1.67: two calls on two page loads, because the sign-in is a same-tab redirect (no popup; "The browser's sign-in" below). `startRequest(o)` leaves the page; `finishRequest()` runs on the page the provider returned to and answers `{ id, qr, svg }`, or `undefined` when there is nothing to finish (no request started, the person came back with the Back button, or an account switch sent the tab to the provider a second time):
+1. `startRequest` checks the app id, the provider and the redirect address (the page's own origin) and makes a candidate key: the kept one (the pending key is cleared), or a fresh non-extractable one kept in the store's **pending** slot (`getPending`, `putPending`, `deletePending`; IndexedDB key `"p"` of the existing object store, no version change). The pending key is not the active key: `pub()`, `me()` and `header()` report no key until `finishRequest` succeeds. `id` = 16 random bytes, b64u.
+2. `nonce` = `b64u(SHA-256("lbw1|" + id + "|" + key))` (UTF-8; `key` is the 87-character text as sent). The tab goes to the provider asking for that nonce; the record kept across the trip is in "The browser's sign-in".
+3. `finishRequest` reads the token, checks its nonce and `sub` (`token_invalid`; the phone checks the rest), and takes the account from `sub` (a hash; the subject is not kept). Another account than the kept key's: leave (a failure never stops it), delete the key, clear the pending key, and `startRequest` runs again by itself for a fresh key (`usesKept` false, so it cannot loop); `finishRequest` answers `undefined` and the second return completes the QR. The key and the account are kept once the account is known, and the pending key is cleared.
 4. (1.59) The consent: `exp` = now + 600000 (ms, decimal) and `s` = the browser's own key's signature (raw r ‖ s, low s, b64u, 86 characters) over `lbk1/admit-consent/<appId>/<key>/<id>/<exp>`. It is made with the same non-extractable key, so only this browser can make it.
 5. `qr` is the text, `svg` the same text as an SVG (qrcode-generator, error correction level L, quiet zone 4).
 
@@ -190,12 +190,16 @@ https://login-billing.kitepon.dev/join/<appId>#lbw1:<id>.<key>.<provider>.<exp>.
 - The token's nonce claim equals the nonce above exactly, for Google and for Apple (as `lbl2` and `lbp2` do).
 - Every part's `isLibraryQR` or scanner accepts exactly the cases of `vectors/browser/cases.json` with `ok: true` and refuses the others, and so does its parser. The bare `lbw1:` text is refused; the `lbq4:` cases are unchanged.
 
-### The browser's sign-in glue
-The browser signs in itself with the provider, on the product's page, and the token stays in the page; it is never sent to the product's server. It goes to the phone only inside the QR, on the screen.
-- **Google:** Google's OAuth popup (`response_type=id_token`, `scope=openid`, the nonce, a `state`, the redirect to the page's own origin; the token is read from the fragment of the return, and only with the page's own state). **Never Google Identity Services:** its credential carries e-mail, name and picture, and the token is shown in a QR to anyone who sees the screen. With scope openid alone the token holds no e-mail, name or picture.
-- **Apple:** Sign in with Apple JS, `AppleID.auth.init` with the Services ID and `usePopup`, `signIn` with **no scope** and the nonce and state.
-- The product's web client id (Google) or Services ID (Apple) must be among the audiences of the phone that answers.
-- These two are thin browser glue; everything else of the part runs on a memory store in tests.
+### The browser's sign-in: a same-tab redirect (contract 1.67; `js/src/web/signin.ts`)
+Popups are gone (iPhone Safari and iPhone Chrome block them after an asynchronous key step). The tab itself goes to the provider and comes back with the identity token in the URL fragment. The token stays in the page; it is never sent to the product's server. It goes to the phone only inside the QR (or a sealed reply), on the screen. Removed from the web part: `signInGoogle`, `signInApple`, `GoogleOptions`, `AppleOptions`, `BrowserSignIn`, `window.open` polling, Sign in with Apple JS, and the single-call `BrowserDevice.makeRequest`, `recoverParent` and `answerCode`. The wire (lbw1, `keys/*`) is unchanged.
+- **`RedirectOptions`** = `{ provider, clientId, redirectUri }`. `redirectUri` must be on the page's own origin: another origin (or none) is `redirect_uri_invalid`, before anything is stored or opened; another provider is `provider_invalid`.
+- **Google:** `location.assign` to `https://accounts.google.com/o/oauth2/v2/auth` with `client_id`, `redirect_uri`, `response_type=id_token`, `scope=openid`, `nonce`, `state` (16 random bytes, b64u), `prompt=select_account`. **Never Google Identity Services** (its credential carries e-mail, name and picture, and the token is shown in a QR); with scope openid alone the token holds none of them.
+- **Apple:** `location.assign` to `https://appleid.apple.com/auth/authorize` with `client_id` (the Services ID), `redirect_uri`, `response_type=code%20id_token` (the space is `%20`, never `+`), `response_mode=fragment`, `state`, `nonce` and **no `scope`**, as the Swift, Kotlin and desktop web sign-ins. No Apple script is loaded. Apple's `code` in the fragment is never read.
+- **The record across the trip:** `sessionStorage` `login-billing:web:<appId>` holds `{ kind, provider, clientId, redirectUri, nonce, state, at }` and the flow's own ids (request id and public key, recovery's entry and expected parents, the add's signer): no token, no subject, no name. Starting a redirect replaces a stale record.
+- **The return:** the `id_token` is read from `location.hash` only, never from the query (`error` with `state` may come in the query when the fragment is empty). When a record of the flow's kind exists and `state`, `id_token` or `error` is present: the fragment is removed from the address (`replaceState(pathname + search)`) **before** any asynchronous step or throw, the record is removed at once (single use), then: older than 10 minutes `sign_in_timeout`; a missing or different `state` `state_mismatch`; `access_denied` (Google) or `user_cancelled_authorize` (Apple) `sign_in_cancelled`; another error or no `id_token` `sign_in_failed`. A failure also drops the pending key.
+- **Back button (self-exit):** a record exists but the page came back with none of `state`, `id_token`, `error`: the record and the pending key are removed and `finish*` answers `undefined`, no error. The person starts again; nothing waits.
+- **`RedirectHost`** = `{ storage, location, replaceUrl, now? }` (`BrowserDeviceOptions.redirect`, `TeamDeviceOptions.redirect`): the page's `sessionStorage`, `location`, `history.replaceState` and `Date.now` by default; a test gives its own.
+- The product's web client id (Google) or Services ID (Apple) must be among the audiences of the phone that answers, and `redirectUri` must be registered with the provider.
 
 ### What the phone checks and does (`answerBrowser`; `answer` routes an lbw1 link to it)
 In this order; each failure ends it with its code and sends nothing:
@@ -241,8 +245,8 @@ Entry ids are 16 random bytes, b64u, and never change. The store holds nothing e
 - WebCrypto only (workerd).
 
 ## Web part API (`@kitepon/login-billing/web`, 1.57)
-- `BrowserDevice(appId, store)`: `header(method, url, body)`, `pub`, `forAccount`, `deleteKey`, `makeRequest({ provider, signIn })` -> `{ id, qr, svg }`, `me()`, `leave()`. `KeyStore` (`get`, `put`, `delete`), `IndexedDbKeyStore`, `MemoryKeyStore`. `qrSvg(text)` (level L, quiet zone 4). `signInGoogle` and `signInApple`: the browser glue above.
-- WebCrypto, IndexedDB and `fetch` only; one dependency, qrcode-generator 2.0.4. Nothing here sends a token to a server.
+- `BrowserDevice(appId, store, options)`: `header(method, url, body)`, `pub`, `forAccount`, `deleteKey` (the active and the pending key), `startRequest(o)` / `finishRequest()` -> `{ id, qr, svg }` | `undefined`, `startRecoverParent(o)` (`{ entry, role }` at once when the key is already the parent's) / `finishRecoverParent()`, `startAnswerCode(text, o, confirm)` -> `boolean` / `finishAnswerCode()` -> the return link | `undefined`, `me()`, `leave()` (`o` is `RedirectOptions`). `KeyStore` (`get`, `put`, `delete`, `getPending`, `putPending`, `deletePending`), `IndexedDbKeyStore`, `MemoryKeyStore`. `qrSvg(text)` (level L, quiet zone 4). `RedirectOptions` and `RedirectHost`: the sign-in above.
+- WebCrypto, IndexedDB, `sessionStorage` and `fetch` only; one dependency, qrcode-generator 2.0.4. Nothing here sends a token to a server.
 
 ### Android .NET HTTPS session (contract 1.66)
 

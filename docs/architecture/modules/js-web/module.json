@@ -2,9 +2,9 @@
   "title": "JS web part (browser device)",
   "owner": "プリカ",
   "botId": "bot-35b395eb",
-  "scope": "The browser device: non-extractable key, lbw1 QR, signed requests, browser sign-in glue.",
+  "scope": "The browser device: non-extractable key, lbw1 QR, signed requests, same-tab provider redirect sign-in (no popup).",
   "provides": [
-    "npm ./web: BrowserDevice, KeyStore, qrSvg, signInGoogle, signInApple"
+    "npm ./web: BrowserDevice, TeamDevice, KeyStore, qrSvg, RedirectOptions, RedirectHost"
   ],
   "uses": [
     {

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { createECDH, createHash, createPublicKey, pbkdf2Sync, verify as nodeVerify } from "node:crypto";
 import { BrowserError } from "./codec.js";
 import { JOIN } from "./device.js";
+import { asked as askedUrl, fakeHost, giveToken, type FakeHost } from "./host.test.js";
 import { InvitePage, IndexedDbTeamKeyStore, MemoryTeamKeyStore, TeamDevice, deriveKeys, gcmOpen, gcmSeal, nameHashOf, normName, openRecord, parseInvite, parseTeamLink, providerKenc, recordVersion, sealRecord, signAdd, tokenNonce, untilText, addText, wrapR, deviceLabel, type StoredTeamKey, type TeamProof } from "./team.js";
 
 type J = Record<string, any>;
@@ -532,4 +533,131 @@ test("recover with removeOthers: after keys/accept (signed by D) the fresh R sig
   assert.notEqual(oth!.k, acc!.k);
   assert.ok(b.store.kept.has(await deviceLabel(APP, team, entry)), "adopted");
   assert.equal((await b.dev.me(team)).entry, entry);
+});
+
+
+// ---- 1.67: the same-tab provider redirect (no popup)
+
+const ROPT = (provider: "google" | "apple" = "google") => ({ provider, clientId: "web-id", redirectUri: "https://app.example.com/login" });
+function deviceR(srv = server(), store = new SpyStore()) {
+  const host = fakeHost();
+  return { srv, store, host, dev: new TeamDevice(APP, store, { teamUrl: TEAM_URL, keysUrl: KEYS_URL, fetch: srv.fetch, redirect: host }) };
+}
+/** The provider sends the person back with a token for the nonce the page asked with. */
+const comeBack = (h: FakeHost, sub: string) => giveToken(h, jwt({ nonce: askedUrl(h).get("nonce"), sub }));
+
+test("redirect create (provider): start leaves for the provider with the nonce of create over the request's n and D; the pending D waits; finishRedirect makes the same call as create and adopts D", async () => {
+  const { srv, store, host, dev } = deviceR();
+  await dev.startCreate("alice", ROPT());
+  assert.equal(srv.log.length, 0, "nothing is sent before the trip");
+  assert.deepEqual(store.kept.has("pending"), true);
+  assert.equal(host.assigned.length, 1);
+  const rec = JSON.parse(host.store.get("login-billing:team-web:" + APP)!);
+  assert.deepEqual(Object.keys(rec).sort(), ["at", "clientId", "key", "kind", "n", "nameHash", "nonce", "op", "provider", "redirectUri", "state", "team", "v"].sort(), "ids and hashes only: no name, no token");
+  comeBack(host, "sub-1");
+  const r = await dev.finishRedirect();
+  const c = srv.log[0]!;
+  assert.equal(askedUrl(host).get("nonce"), b64u(sha("lbt1|create|" + c.n + "|" + c.k)));
+  assert.deepEqual(Object.keys(c.body), ["team", "add", "nameHash", "kind", "v", "token", "rblob"]);
+  assert.deepEqual(r, { op: "create", team: c.body.team, entry: [...srv.members.values()][0]!.entry, role: "representative" });
+  assert.deepEqual([...store.kept.keys()], [await deviceLabel(APP, c.body.team, (r as { entry: string }).entry)], "the pending slot is empty again, D is adopted");
+  const kenc = sha("lbt1/k|" + APP + "|" + c.body.v + "|google:sub-1");
+  assert.equal((await gcmOpen(kenc, "lbt1/r|" + APP + "|" + c.body.team + "|" + c.body.add.signer, unb(c.body.rblob))).length, 32);
+  assert.deepEqual([host.store.size, host.location.hash, host.replaced], [0, "", ["/login"]]);
+  assert.equal(await dev.finishRedirect(), undefined, "spent");
+});
+
+test("redirect join and recover (provider, Apple): q from the link; recover/begin happens before the trip and the proof and recover after it", async () => {
+  const a = deviceR();
+  await a.dev.startCreate("alice", ROPT("apple"));
+  assert.ok(askedUrl(a.host).has("nonce") && a.host.assigned[0]!.includes("response_type=code%20id_token"));
+  comeBack(a.host, "sub-a");
+  const { team } = (await a.dev.finishRedirect())!;
+  const link = openIn(a.srv, team), q = parseTeamLink(link)!.q;
+
+  const b = deviceR(a.srv);
+  await b.dev.startJoin(link, "bob", ROPT("apple"));
+  comeBack(b.host, "sub-b");
+  const joined = (await b.dev.finishRedirect())!;
+  assert.deepEqual([joined.op, joined.team, (joined as { role: string }).role], ["join", team, "member"]);
+  const jc = a.srv.log.at(-1)!;
+  assert.equal(jc.route, "join");
+  assert.equal(askedUrl(b.host).get("nonce"), b64u(sha("lbt1|join|" + q + "|" + jc.k)));
+
+  const c = deviceR(a.srv);
+  const link2 = openIn(a.srv, team);
+  await c.dev.startRecover(link2, "alice", ROPT("apple"));
+  assert.equal(a.srv.routes().at(-1), "recover/begin", "begin was asked before the trip, no proof sent");
+  comeBack(c.host, "sub-a");
+  const rec = (await c.dev.finishRedirect())!;
+  assert.deepEqual([rec.op, rec.team], ["recover", team]);
+  assert.equal(a.srv.routes().slice(-2).join(), "recover,accept");
+  assert.equal(c.store.kept.size, 1);
+  assert.equal(askedUrl(c.host).get("nonce"), b64u(sha("lbt1|recover|" + parseTeamLink(link2)!.q + "|" + (await pubOfD(c.store, team)))));
+});
+
+test("redirect recover: a wrong kind is refused at the start (no trip, no pending key); a wrong account is refused after it and keeps no key", async () => {
+  const a = deviceR();
+  await a.dev.startCreate("alice", ROPT());
+  comeBack(a.host, "sub-9");
+  const { team } = (await a.dev.finishRedirect())!;
+  const link = openIn(a.srv, team);
+  const b = deviceR(a.srv);
+  assert.equal(await err(b.dev.startRecover(link, "alice", ROPT("apple"))), "recover_failed", "begin says google");
+  assert.deepEqual([b.host.assigned.length, b.host.store.size, b.store.kept.size], [0, 0, 0]);
+  await b.dev.startRecover(link, "alice", ROPT("google"));
+  comeBack(b.host, "other-sub");
+  assert.equal(await err(b.dev.finishRedirect()), "recover_failed");
+  assert.equal(b.store.kept.size, 0);
+});
+
+test("redirect rekey and cancelRecovery: signed by this device's own D, the provider nonce is the request's n", async () => {
+  const a = deviceR();
+  await a.dev.startCreate("alice", ROPT());
+  comeBack(a.host, "sub-1");
+  const { team } = (await a.dev.finishRedirect())!;
+  const D = await pubOfD(a.store, team);
+  for (const [start, route, op] of [["startRekey", "rekey", "rekey"], ["startCancelRecovery", "cancel-recovery", "cancel"]] as const) {
+    await a.dev[start](team, ROPT());
+    comeBack(a.host, "sub-1");
+    const r = (await a.dev.finishRedirect())!;
+    const c = a.srv.log.at(-1)!;
+    assert.deepEqual([c.route, c.k, r.op, r.team], [route, D, op, team]);
+    assert.equal(askedUrl(a.host).get("nonce"), b64u(sha("lbt1|" + op + "|" + c.n + "|" + D)));
+    assert.deepEqual(Object.keys(c.body), ["add", "kind", "v", "token", "rblob"]);
+  }
+  const stranger = deviceR(a.srv);
+  assert.equal(await err(stranger.dev.startRekey(team, ROPT())), "not_member");
+});
+
+test("redirect: Back from the provider drops the pending D and the record; a refused return and a cross-origin address leave no pending D either", async () => {
+  const { srv, store, host, dev } = deviceR();
+  await dev.startCreate("alice", ROPT());
+  assert.ok(store.kept.has("pending"));
+  assert.equal(await dev.finishRedirect(), undefined);
+  assert.deepEqual([store.kept.size, host.store.size, srv.log.length], [0, 0, 0]);
+  await dev.startCreate("alice", ROPT());
+  host.location.hash = "#id_token=a.b.c&state=OTHER";
+  assert.equal(await err(dev.finishRedirect()), "state_mismatch");
+  assert.deepEqual([store.kept.size, host.store.size, host.location.hash], [0, 0, ""]);
+  await dev.startCreate("alice", ROPT());
+  host.location.hash = "#error=access_denied&state=" + askedUrl(host).get("state");
+  assert.equal(await err(dev.finishRedirect()), "sign_in_cancelled");
+  assert.equal(store.kept.size, 0);
+  const n = host.assigned.length;
+  assert.equal(await err(dev.startCreate("alice", { ...ROPT(), redirectUri: "https://evil.example.com/login" })), "redirect_uri_invalid");
+  assert.equal(await err(dev.startCreate("", ROPT())), "name_invalid");
+  assert.equal(await err(dev.startJoin("https://x/#lbt1:bad", "alice", ROPT())), "link_invalid");
+  assert.equal(await err(dev.startCreate("alice", { ...ROPT(), provider: "github" as "google" })), "provider_invalid");
+  assert.deepEqual([store.kept.size, host.store.size, host.assigned.length], [0, 0, n]);
+  assert.equal(await dev.finishRedirect(), undefined, "nothing to finish");
+});
+
+test("redirect: a refusal of the server after the trip clears the pending D, and a failed finish does not adopt", async () => {
+  const { srv, store, host, dev } = deviceR();
+  srv.refuse.set("create", { status: 409, error: "name_taken" });
+  await dev.startCreate("alice", ROPT());
+  comeBack(host, "sub-1");
+  assert.equal(await err(dev.finishRedirect()), "name_taken");
+  assert.equal(store.kept.size, 0);
 });

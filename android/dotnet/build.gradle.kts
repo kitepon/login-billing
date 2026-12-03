@@ -1,4 +1,4 @@
-version = "0.29.5"
+version = "0.30.0"
 
 // The .NET Android facade (contract: docs/function-diagram.md "Android .NET part"): translation only, every rule stays in :android.
 plugins {
