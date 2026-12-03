@@ -1,8 +1,9 @@
 // A browser as a child (contract 1.57, docs/keyholes.md): one ECDSA P-256 key per account per browser profile, made non-extractable with WebCrypto.
-// The identity token stays in the page and goes only into the QR; it is never sent to the product's server. Nothing is logged and errors carry codes only.
+// The identity token stays in the page and goes only into the QR (or a sealed reply); it is never sent to the product's server. Sign-in is a same-tab redirect (contract 1.67, signin.ts): startX leaves the page, finishX runs when it is back. Nothing is logged and errors carry codes only.
 import { b64u, BrowserError, fromB64u, randomBytes, sha256, utf8 } from "./codec.js";
 import type { KeyStore, StoredKey } from "./keystore.js";
 import { qrSvg } from "./qr.js";
+import { browserHost, checkRedirect, startRedirect, takeRedirect, type Pending, type RedirectHost, type RedirectOptions } from "./signin.js";
 import { tokenChecker, type TokenRules } from "../identity.js";
 
 export type Provider = "google" | "apple";
@@ -60,17 +61,14 @@ export async function signedHeader(appId: string, pair: CryptoKeyPair, method: s
 
 interface Entry { entry: string; role: Role }
 
-export interface BrowserSignIn {
-  provider: Provider;
-  signIn: (nonce: string) => Promise<string>;
-}
-
 export interface BrowserDeviceOptions {
   /** The product's keys routes up to and including the slash (for example https://api.example.com/p/keys/); me() and leave() post to <keysUrl>me and <keysUrl>leave. */
   keysUrl: string;
   fetch?: typeof fetch;
   /** Client IDs accepted in recovery and code replies; fetch, when set, is for provider public keys only. */
   identity?: Pick<TokenRules, "audiences" | "fetch">;
+  /** 1.67: the page's sessionStorage, location and address bar; the browser's own when not given. */
+  redirect?: RedirectHost;
 }
 
 export interface BrowserRequest {
@@ -104,7 +102,7 @@ export class BrowserDevice {
     return kept && kept.account === (await accountOf(provider, sub)) ? this.rawPub(kept.pair.publicKey) : undefined;
   }
 
-  async deleteKey(): Promise<void> { await this.store.delete(); }
+  async deleteKey(): Promise<void> { await this.store.delete(); await this.store.deletePending(); }
 
   /** The value of the Login-Billing-Key header for a request to `url`, signed with the kept key exactly as docs/keyholes.md 11.8. */
   async header(method: string, url: string, body?: Uint8Array | string): Promise<string> {
@@ -148,8 +146,24 @@ export class BrowserDevice {
     throw new BrowserError(typeof v?.error === "string" ? v.error : "request_failed");
   }
 
-  /** Recover the same entry after verifying a fresh sign-in against the original key's local account binding. */
-  async recoverParent(o: BrowserSignIn): Promise<Entry> {
+  private host(): RedirectHost { return this.options.redirect ?? browserHost(); }
+  private pendingKey(): string { return "login-billing:web:" + this.appId; }
+
+  /** The return of a sign-in this device started (kind), or undefined when there is none or the person came back with nothing (Back: the pending key goes too). A failure drops the pending key as well. */
+  private async returned<X extends object>(kind: string): Promise<{ rec: Pending & X; token: string } | undefined> {
+    try {
+      const r = takeRedirect<X>(this.host(), this.pendingKey(), kind);
+      if (r === "exit") await this.store.deletePending();
+      return typeof r === "object" ? r : undefined;
+    } catch (e) {
+      await this.store.deletePending().catch(() => undefined);
+      throw e;
+    }
+  }
+
+  /** Recover the same entry after a fresh sign-in is checked against the original key's local account binding: this reads the entry, and (when this device is not its parent yet) leaves for the provider; finishRecoverParent completes it. Answers the entry and role at once when this device already is the parent. */
+  async startRecoverParent(o: RedirectOptions): Promise<{ entry: string; role: Role } | undefined> {
+    checkRedirect(this.host(), o);
     const kept = await this.store.get();
     if (!kept) throw new BrowserError("no_key");
     const pub = await this.rawPub(kept.pair.publicKey);
@@ -164,31 +178,51 @@ export class BrowserDevice {
       expected = { parent };
     }
     const nonce = b64u(await sha256(utf8("lbk1-recover|" + b64u(randomBytes(16)))));
-    if (await this.checkedAccount(o.provider, await o.signIn(nonce), nonce) !== kept.account) throw new BrowserError("other_account");
-    const current = await this.requireKept(kept, pub);
-    const confirmed = await this.recoveryResponse(await this.post("recover", JSON.stringify({ entry, ...expected }), current));
+    startRedirect(this.host(), this.pendingKey(), o, "recover", nonce, { entry, expected, pub });
+    return undefined;
+  }
+
+  /** Back on the page after startRecoverParent: the token is checked (other_account, account_changed), then keys/recover. undefined when there is nothing to finish. */
+  async finishRecoverParent(): Promise<{ entry: string; role: Role } | undefined> {
+    const r = await this.returned<{ entry: string; expected: object; pub: string }>("recover");
+    if (!r) return undefined;
+    const kept = await this.store.get();
+    if (!kept) throw new BrowserError("no_key");
+    if (await this.checkedAccount(r.rec.provider, r.token, r.rec.nonce) !== kept.account) throw new BrowserError("other_account");
+    const current = await this.requireKept(kept, r.rec.pub);
+    const confirmed = await this.recoveryResponse(await this.post("recover", JSON.stringify({ entry: r.rec.entry, ...r.rec.expected }), current));
     return { entry: confirmed.entry, role: confirmed.role };
   }
 
-  /** Answer a pasted replacement code with a sealed key-only return link after confirmation. */
-  async answerCode(text: string, o: BrowserSignIn, confirm: (role: Role) => boolean | Promise<boolean>): Promise<string | undefined> {
+  /** A pasted replacement code: its token and role are checked and confirmed, then this tab leaves for the provider to sign the add's nonce; finishAnswerCode seals the return link. false when the confirmation is declined. */
+  async startAnswerCode(text: string, o: RedirectOptions, confirm: (role: Role) => boolean | Promise<boolean>): Promise<boolean> {
+    checkRedirect(this.host(), o);
     const code = await readReplacementCode(text);
     const kept = await this.store.get();
     if (!kept) throw new BrowserError("no_key");
-    const provider = o.provider;
     const requestNonce = b64u(await sha256(utf8(["lbl2-code", code.id, code.dk, code.r].join("|"))));
-    if (await this.checkedAccount(provider, code.t, requestNonce) !== kept.account) throw new BrowserError("other_account");
-    if (!await confirm(code.r)) return undefined;
+    if (await this.checkedAccount(o.provider, code.t, requestNonce) !== kept.account) throw new BrowserError("other_account");
+    if (!await confirm(code.r)) return false;
     const signer = await this.rawPub(kept.pair.publicKey);
     const nonce = b64u(await sha256(utf8("lbp2|" + code.id + "|" + b64u(await sha256(fromB64u(signer))))));
-    const pt = await o.signIn(nonce);
-    if (await this.checkedAccount(provider, pt, nonce) !== kept.account) throw new BrowserError("other_account");
-    const current = await this.requireKept(kept, signer);
+    startRedirect(this.host(), this.pendingKey(), o, "answer", nonce, { code: { id: code.id, key: b64u(code.key), dk: code.dk, r: code.r, w: code.w }, signer });
+    return true;
+  }
+
+  /** Back on the page after startAnswerCode: the same-account token is checked, the add is signed and the sealed key-only return link is answered. undefined when there is nothing to finish. */
+  async finishAnswerCode(): Promise<string | undefined> {
+    const r = await this.returned<{ code: { id: string; key: string; dk: string; r: Role; w: string }; signer: string }>("answer");
+    if (!r) return undefined;
+    const kept = await this.store.get();
+    if (!kept) throw new BrowserError("no_key");
+    if (await this.checkedAccount(r.rec.provider, r.token, r.rec.nonce) !== kept.account) throw new BrowserError("other_account");
+    const current = await this.requireKept(kept, r.rec.signer);
+    const { code } = r.rec;
     const issued = Date.now();
-    const statement = ["lbk1", "add", this.appId, code.dk, code.r, String(issued), signer].join("\n");
+    const statement = ["lbk1", "add", this.appId, code.dk, code.r, String(issued), r.rec.signer].join("\n");
     const s = b64u(lowS(new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, current.pair.privateKey, buf(utf8(statement))))));
-    const reply = JSON.stringify({ v: 1, id: code.id, s: "none", pt, add: { key: code.dk, role: code.r, issued, signer, s } });
-    const key = await crypto.subtle.importKey("raw", buf(code.key), "AES-GCM", false, ["encrypt"]);
+    const reply = JSON.stringify({ v: 1, id: code.id, s: "none", pt: r.token, add: { key: code.dk, role: code.r, issued, signer: r.rec.signer, s } });
+    const key = await crypto.subtle.importKey("raw", buf(fromB64u(code.key)), "AES-GCM", false, ["encrypt"]);
     const iv = randomBytes(12);
     const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: buf(iv), additionalData: buf(utf8("lbl2|" + code.id + "|reply")) }, key, buf(utf8(reply))));
     const body = new Uint8Array(iv.length + sealed.length);
@@ -215,36 +249,66 @@ export class BrowserDevice {
   }
 
   /**
-   * A QR for a phone to admit this browser as a child. `signIn(nonce)` signs in with the provider asking for that nonce and returns the identity token.
-   * The kept key is used when it was made for the token's account; for another account the old key leaves the server (its failure never stops this), is deleted, and a new key signs in again.
+   * 1.67: the first half of a QR for a phone to admit this browser as a child: the kept key, or a new non-extractable key kept pending, then this tab goes to the provider asking for the nonce of that key.
+   * The page that is back from the provider calls finishRequest.
    */
-  async makeRequest(o: BrowserSignIn): Promise<BrowserRequest> {
-    if (o.provider !== "google" && o.provider !== "apple") throw new BrowserError("provider_invalid");
+  async startRequest(o: RedirectOptions): Promise<void> {
+    checkRedirect(this.host(), o);
     if (!APP_ID.test(this.appId)) throw new BrowserError("app_id_invalid");
     const kept = await this.store.get();
-    const attempt = async (pair: CryptoKeyPair) => {
-      const id = b64u(randomBytes(16)), key = await this.rawPub(pair.publicKey);
-      const nonce = b64u(await sha256(utf8("lbw1|" + id + "|" + key)));
-      const token = await o.signIn(nonce);
-      const c = claims(token);
-      if (!c || c.nonce !== nonce || typeof c.sub !== "string" || c.sub === "") throw new BrowserError("token_invalid");
-      return { id, key, token, account: await accountOf(o.provider, c.sub) };
-    };
-    let pair = kept?.pair ?? (await crypto.subtle.generateKey(EC, false, ["sign", "verify"]));
-    let a = await attempt(pair);
-    if (kept && kept.account !== a.account) {
-      await this.leave().catch(() => undefined);
-      await this.store.delete();
+    let pair: CryptoKeyPair;
+    if (kept) {
+      pair = kept.pair;
+      await this.store.deletePending();
+    } else {
       pair = await crypto.subtle.generateKey(EC, false, ["sign", "verify"]);
-      a = await attempt(pair);
+      await this.store.putPending(pair);
     }
-    await this.store.put({ pair, account: a.account });
-    const c = await this.consent(pair, a.key, a.id);
-    const qr = JOIN + this.appId + "#lbw1:" + a.id + "." + a.key + "." + o.provider + "." + c.exp + "." + c.s + "." + a.token;
-    return { id: a.id, qr, svg: qrSvg(qr) };
+    const id = b64u(randomBytes(16)), key = await this.rawPub(pair.publicKey);
+    const nonce = b64u(await sha256(utf8("lbw1|" + id + "|" + key)));
+    startRedirect(this.host(), this.pendingKey(), o, "request", nonce, { id, key, usesKept: kept !== undefined });
+  }
+
+  /**
+   * The second half, on the page the provider returned to: the QR, or undefined when there is nothing to finish (no request started, or the person came back with Back).
+   * The kept key is used when it was made for the token's account; for another account the old key leaves the server (its failure never stops this), is deleted, and a new key goes through the provider again (this tab leaves once more, and undefined is answered).
+   */
+  async finishRequest(): Promise<BrowserRequest | undefined> {
+    const r = await this.returned<{ id: string; key: string; usesKept: boolean }>("request");
+    if (!r) return undefined;
+    try {
+      const { rec } = r;
+      const c = claims(r.token);
+      if (!c || c.nonce !== rec.nonce || typeof c.sub !== "string" || c.sub === "") throw new BrowserError("token_invalid");
+      const account = await accountOf(rec.provider, c.sub);
+      const kept = await this.store.get();
+      let pair: CryptoKeyPair;
+      if (rec.usesKept) {
+        if (!kept || await this.rawPub(kept.pair.publicKey) !== rec.key) throw new BrowserError("account_changed");
+        if (kept.account !== account) {
+          await this.leave().catch(() => undefined);
+          await this.store.delete();
+          await this.store.deletePending();
+          await this.startRequest({ provider: rec.provider, clientId: rec.clientId, redirectUri: rec.redirectUri });
+          return undefined;
+        }
+        pair = kept.pair;
+      } else {
+        const pending = await this.store.getPending();
+        if (!pending || await this.rawPub(pending.publicKey) !== rec.key) throw new BrowserError("no_key");
+        pair = pending;
+      }
+      await this.store.put({ pair, account });
+      await this.store.deletePending();
+      const consent = await this.consent(pair, rec.key, rec.id);
+      const qr = JOIN + this.appId + "#lbw1:" + rec.id + "." + rec.key + "." + rec.provider + "." + consent.exp + "." + consent.s + "." + r.token;
+      return { id: rec.id, qr, svg: qrSvg(qr) };
+    } catch (e) {
+      await this.store.deletePending().catch(() => undefined);
+      throw e;
+    }
   }
 }
-
 
 // No LAN addresses are used by a browser. Read only the fields the return link and add need.
 async function readReplacementCode(text: string) {
