@@ -1,6 +1,16 @@
 {
   "name": "@kitepon/login-billing",
   "version": "0.30.0",
+  "license": "MIT",
+  "homepage": "https://login-billing.kitepon.dev/screen-placement/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kitepon/login-billing.git",
+    "directory": "js"
+  },
+  "bugs": {
+    "url": "https://github.com/kitepon/login-billing/issues"
+  },
   "private": true,
   "type": "module",
   "description": "Shared login and billing library: the server part of the keyholes (WebCrypto only) and the browser part.",

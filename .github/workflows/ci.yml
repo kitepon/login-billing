@@ -3,9 +3,15 @@ on:
   push:
     branches: [main]
   pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   js:
-    runs-on: [self-hosted, factory, linux-workstation]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       matrix:
         node: [22, 24]
@@ -22,7 +28,8 @@ jobs:
       - run: node workerd/smoke.mjs
         if: matrix.node == 24
   kotlin:
-    runs-on: [self-hosted, factory, linux-workstation]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: android
@@ -37,7 +44,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      # self-hosted runners have no preinstalled Android SDK; keep it inside this job's temp folder
+      # keep the Android SDK inside this job's temp folder so the build does not depend on the runner image's SDK
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools

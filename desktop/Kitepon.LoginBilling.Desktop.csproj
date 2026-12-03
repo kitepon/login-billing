@@ -7,6 +7,8 @@
     <RootNamespace>Kitepon.LoginBilling.Desktop</RootNamespace>
     <PackageId>Kitepon.LoginBilling.Desktop</PackageId>
     <Version>0.30.0</Version>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/kitepon/login-billing</RepositoryUrl>
     <Authors>kitepon</Authors>
     <Description>login-billing for .NET desktop apps (Windows, Linux): the local form (QR, the phone's sealed reply, Google and Apple sign-in with a loopback return) and keyholes.</Description>
     <IsTrimmable>true</IsTrimmable>
