@@ -110,13 +110,13 @@
         <p class="products">BellTeam</p>
       </div>
       <div class="card-sm">
-        <span class="pill p3">パターン 3：運営ホスト・親スマホ専用（子なし）</span>
+        <span class="pill p3">パターン 3：運営ホスト・親スマホ専用</span>
         <h3>運営がサーバーをホストし、親スマホだけで課金する</h3>
         <p>子端末が存在しない課金専用スマホアプリ（WebはDiscordログイン）。1層目の自OS親ボタンのみ置き、子参加ボタンは置かない。機種変更用の引き継ぎ設計だけは別途必須。</p>
         <p class="products">MMOAuction（AuctionBOT）</p>
       </div>
       <div class="card-sm">
-        <span class="pill p4">パターン 4：運営ホスト・チーム単位課金（12節）</span>
+        <span class="pill p4">パターン 4：運営ホスト・チーム単位課金</span>
         <h3>運営がサーバーをホストし、チーム単位で課金する</h3>
         <p>個人の親子QRとは別。招待URL＋5分回転QRから「ユーザー名＋Apple/Google or パスワード」で参加し、代表スマホ1台がチームのストア課金を担う。</p>
         <p class="products">MMOBank</p>
@@ -128,13 +128,13 @@
     <h2>2. 実際に押して確認できる画面モック（全パターン対応）</h2>
     <p class="lead">上のタブでパターン・端末を切り替えて、画面内のボタンを押してみてください。画面遷移と API 呼び出し回数が右に出ます。</p>
     <div class="tabs" id="tabs">
-      <button class="tab active" data-dev="ios">パターン1・2：iPhone・iPad・Mac</button>
-      <button class="tab" data-dev="android">パターン1・2：Android</button>
-      <button class="tab" data-dev="web">パターン1・2：Web・Windows・Linux</button>
-      <button class="tab" data-dev="parentOnly">パターン3（親スマホ専用）：MMOAuction</button>
-      <button class="tab" data-dev="team">パターン4（チーム課金）：MMOBank</button>
-      <button class="tab" data-dev="billingWarn">必須：課金時の警告・免責</button>
-      <button class="tab" data-dev="recover">必須：子から親へ昇格（親紛失時）</button>
+      <button class="tab active" data-dev="ios">パターン 1・2（運営ホスト / ユーザー無償設置）：iPhone・iPad・Mac</button>
+      <button class="tab" data-dev="android">パターン 1・2（運営ホスト / ユーザー無償設置）：Android</button>
+      <button class="tab" data-dev="web">パターン 1・2（運営ホスト / ユーザー無償設置）：Web・Windows・Linux</button>
+      <button class="tab" data-dev="parentOnly">パターン 3（運営ホスト・親スマホ専用）：MMOAuction</button>
+      <button class="tab" data-dev="team">パターン 4（運営ホスト・チーム単位課金）：MMOBank</button>
+      <button class="tab" data-dev="billingWarn">必須 ①：課金時の警告・免責</button>
+      <button class="tab" data-dev="recover">必須 ③：子から親へ昇格（親紛失時）</button>
     </div>
     <div class="sim-area">
       <div class="phone">
@@ -229,11 +229,11 @@
 const state = { dev: 'ios', step: 'l1', provider: null, handOver: false, ack: false };
 
 const DEV = {
-  ios: { notch: 'パターン1・2：Apple端末（App Store）', parentVendor: 'apple', parentLabel: 'Apple でサインイン', store: 'App Store', hasParent: true, hasChild: true, mode: 'std' },
-  android: { notch: 'パターン1・2：Android（Google Play）', parentVendor: 'google', parentLabel: 'Google でサインイン', store: 'Google Play', hasParent: true, hasChild: true, mode: 'std' },
-  web: { notch: 'パターン1・2：Web・PC（ストアなし・子専用）', parentVendor: null, parentLabel: null, store: null, hasParent: false, hasChild: true, mode: 'std' },
-  parentOnly: { notch: 'パターン3（親スマホ専用）：MMOAuction 等', parentVendor: 'apple', parentLabel: 'Apple でサインイン（AndroidはGoogle）', store: '自OSストア', hasParent: true, hasChild: false, mode: 'std' },
-  team: { notch: 'パターン4（チーム課金）：MMOBank', parentVendor: null, parentLabel: null, store: '代表スマホのストア', hasParent: false, hasChild: false, mode: 'team' },
+  ios: { notch: 'パターン 1・2（運営ホスト / ユーザー無償設置）：Apple端末', parentVendor: 'apple', parentLabel: 'Apple でサインイン', store: 'App Store', hasParent: true, hasChild: true, mode: 'std' },
+  android: { notch: 'パターン 1・2（運営ホスト / ユーザー無償設置）：Android', parentVendor: 'google', parentLabel: 'Google でサインイン', store: 'Google Play', hasParent: true, hasChild: true, mode: 'std' },
+  web: { notch: 'パターン 1・2（運営ホスト / ユーザー無償設置）：Web・PC', parentVendor: null, parentLabel: null, store: null, hasParent: false, hasChild: true, mode: 'std' },
+  parentOnly: { notch: 'パターン 3（運営ホスト・親スマホ専用）：MMOAuction', parentVendor: 'apple', parentLabel: 'Apple でサインイン（AndroidはGoogle）', store: '自OSストア', hasParent: true, hasChild: false, mode: 'std' },
+  team: { notch: 'パターン 4（運営ホスト・チーム単位課金）：MMOBank', parentVendor: null, parentLabel: null, store: '代表スマホのストア', hasParent: false, hasChild: false, mode: 'team' },
   billingWarn: { notch: '必須 ①：課金時点の警告・免責画面', mode: 'billingWarn' },
   recover: { notch: '必須 ③：子端末から親へ昇格（親紛失時）', mode: 'recover' },
 };
