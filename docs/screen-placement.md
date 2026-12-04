@@ -56,7 +56,7 @@ Every product that adopts the library MUST implement all three:
 Where a product differs: a product whose server the user hosts (such as BellTeam) still ships rules 2 and 3 for device roles and explains how local server access and store restoration work; a team-model product (section 12) uses section 12's member recovery plus the purchase-time notice. The wording and layout are the product's; the three duties are not optional.
 
 ## What stays as it is
-- `keepSignIn()` (1.52) is kept in every part for a product that also offers "make this device the parent (first use)" beside an open request QR: `keepSignIn()` keeps that request's own sign-in with no second sheet and ends the request, then the product calls `start()`.
+- `keepSignIn()` (1.52) is kept in every part for a product that also offers "make this device the parent (first use)" (store-capable devices only) beside an open request QR: `keepSignIn()` keeps that request's own sign-in with no second sheet and ends the request, then the product calls `start()`.
 - A device that started its own entry on Layer 1 by mistake merges cleanly when the real parent reads its join QR (`joined`).
 - `signer_not_parent` (a QR read by a device that is not the parent) is shown as: read the QR with the parent device.
 - `other_account`: the two devices are signed in to different accounts; ask the person to sign in on this device with the parent's account (Apple or Google) and show the QR again.

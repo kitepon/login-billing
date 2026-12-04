@@ -106,7 +106,7 @@ add
 
 | Route | Body | Rule | Answer |
 |---|---|---|---|
-| `keys/start` | `{ "role": "parent" }` | key in no entry; role must be parent; called only on the person's choice of "start here" (1.49), never on sign-in | 200 `{ entry, role }`; key already in an entry: 409 `already_in_entry`; role child: 403 `not_parent` |
+| `keys/start` | `{ "role": "parent" }` | key in no entry; role must be parent; called only on the person's choice of "start here" (1.49), never on sign-in; sent by store-capable parts only (0.30.3: the desktop part and the browser have no `start`) | 200 `{ entry, role }`; key already in an entry: 409 `already_in_entry`; role child: 403 `not_parent` |
 | `keys/accept` | `{ "add": {…} }` | see below | 200 `{ entry, role }` |
 | `keys/others` | `{}` | caller is a parent | 200 `{ removed: n }`; child: 403 `not_parent` |
 | `keys/leave` | `{}` | caller in an entry | 200 `{}` |

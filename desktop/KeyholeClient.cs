@@ -6,7 +6,7 @@ namespace Kitepon.LoginBilling.Desktop;
 /// <summary>Whether the server was told of a sign-out; the device is signed out either way. Delivered: the server removed the keyhole or no longer had it, or no key was kept. NotDelivered: no connection, a timeout or any other answer.</summary>
 public enum SignOutResult { Delivered, NotDelivered }
 
-/// <summary>What the server answers to keys/start and keys/accept: the entry and the role of this device's keyhole.</summary>
+/// <summary>What the server answers to keys/me and keys/accept: the entry and the role of this device's keyhole.</summary>
 public sealed record KeyholeEntry(string Entry, string Role);
 
 
@@ -54,10 +54,6 @@ public sealed class KeyholeClient
 
     /// <summary>1.48 11.10: when the product's own call (signed with <see cref="Header"/>) is refused with 401 time_off, give the answer's "now" (the server's ms, from the JSON body { "error": "time_off", "now": ... }); every later header is signed with that clock. Then sign the call again with a new header, once.</summary>
     public void UseServerTime(long nowMs) => Interlocked.Exchange(ref offsetMs, nowMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-
-    /// <summary>keys/start: this device becomes the first keyhole of a new entry, its one parent. 1.49: call it only when the person chooses "start here" on the first device; the library never calls it. already_in_entry (409) when its key is in one; not_parent (403).</summary>
-    public async Task<KeyholeEntry> StartAsync(CancellationToken ct = default) =>
-        Entry(await Call("start", new JsonObject { ["role"] = "parent" }, ct).ConfigureAwait(false));
 
     /// <summary>The entry and current server-side role of this device's registered key.</summary>
     public async Task<KeyholeEntry> MeAsync(CancellationToken ct = default) =>

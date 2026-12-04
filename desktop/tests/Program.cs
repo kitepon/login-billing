@@ -1603,7 +1603,7 @@ if (!OperatingSystem.IsWindows())
         if (verdict is not null) return Json(401, "{\"error\":\"key_invalid\"}");
         return r.RequestUri!.AbsolutePath switch
         {
-            "/auth/v1/keys/start" => Json(200, "{\"entry\":\"E1\",\"role\":\"parent\"}"),
+            "/auth/v1/keys/me" => Json(200, "{\"entry\":\"E1\",\"role\":\"child\"}"),
             "/auth/v1/keys/accept" => Json(200, "{\"entry\":\"E1\",\"role\":\"child\"}"),
             "/auth/v1/keys/others" => Json(200, "{\"removed\":2}"),
             "/auth/v1/keys/leave" => Json(200, "{}"),
@@ -1618,8 +1618,9 @@ if (!OperatingSystem.IsWindows())
     var after = long.Parse(System.Text.RegularExpressions.Regex.Match(client.Header("GET", new Uri(baseUri, "x"), [])!, " t=(\\d+) ").Groups[1].Value);
     Check(Math.Abs(after - before - 300_000) < 5_000, "1.48 11.10 keyholes client: UseServerTime sets the clock the next header is signed with");
     client.UseServerTime(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-    var started = await client.StartAsync();
-    Check(started == new KeyholeEntry("E1", "parent") && seen[0].Path == "/auth/v1/keys/start" && seen[0].Body == "{\"role\":\"parent\"}", "keyholes client: start posts the parent role and reads entry and role");
+    var started = await client.MeAsync();
+    Check(started == new KeyholeEntry("E1", "child") && seen[0].Path == "/auth/v1/keys/me" && seen[0].Body == "{}", "keyholes client: me reads entry and role");
+    Check(typeof(KeyholeClient).GetMethod("StartAsync") is null, "r99: a desktop key cannot start an entry as parent");
     Check(calls == 1, "keyholes client: a good signature is accepted by the server's checks (header fields, signature, origin, time)");
     var add = Keyholes.SignAdd(keys, appId, Keyholes.PublicKey(ECDsa.Create(ECCurve.NamedCurves.nistP256)), "child", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     Check(Keyholes.VerifyAdd(appId, add) && add.Signer == pub, "keyholes client: SignAdd with the device's key verifies under its pub");
@@ -1637,12 +1638,12 @@ if (!OperatingSystem.IsWindows())
     Check(client.Header("GET", new Uri("https://evil.example/api"), []) is null && client.Header("GET", new Uri("http://api.example.com/api"), []) is null && client.Header("GET", new Uri("https://api.example.com:8443/api"), []) is null && client.Header("GET", new Uri("/api", UriKind.Relative), []) is null, "keyholes client: Header is null for another origin");
     Check(client.Header("GET", new Uri("https://API.example.com:443/ws"), []) is not null, "keyholes client: Header is given for the same origin however it is written");
     Check(new KeyholeClient(baseUri, appId, new DeviceKeys(new MemoryDeviceKeyStore()), fake).Header("GET", own, []) is null, "keyholes client: Header is null while the device has no key");
-    Check((await Fails(() => new KeyholeClient(baseUri, appId, new DeviceKeys(new MemoryDeviceKeyStore()), fake).StartAsync())).Code == "no_key", "keyholes client: a call without a key is no_key");
+    Check((await Fails(() => new KeyholeClient(baseUri, appId, new DeviceKeys(new MemoryDeviceKeyStore()), fake).MeAsync())).Code == "no_key", "keyholes client: a call without a key is no_key");
 
     // time_off: the server's clock is 10 minutes ahead; the client takes the offset and retries once with a new nonce.
     skew = 600_000;
     calls = 0; nonces.Clear();
-    var again = await client.StartAsync();
+    var again = await client.MeAsync();
     Check(again.Entry == "E1" && calls == 2 && nonces[0] != nonces[1], "keyholes client: time_off then 200, retried once with a new nonce");
     calls = 0;
     await client.SignOutOthersAsync();
@@ -1650,14 +1651,14 @@ if (!OperatingSystem.IsWindows())
     // A server that says time_off every time: one retry, then the code.
     var always = new KeyholeClient(baseUri, appId, keys, new FakeHttp((r, b) => { calls++; return Json(401, "{\"error\":\"time_off\",\"now\":1}"); }));
     calls = 0;
-    var off = await Fails(() => always.StartAsync());
+    var off = await Fails(() => always.MeAsync());
     Check(off.Code == "time_off" && off.Status == 401 && calls == 2, "keyholes client: a second time_off gives up with time_off");
     // Errors carry the server's code and status; a redirect is not followed.
     var refusing = new KeyholeClient(baseUri, appId, keys, new FakeHttp((r, b) => Json(403, "{\"error\":\"not_parent\"}")));
     var np = await Fails(() => refusing.SignOutOthersAsync());
     Check(np.Code == "not_parent" && np.Status == 403, "keyholes client: an error answer is its code and status");
     var redirecting = new KeyholeClient(baseUri, appId, keys, new FakeHttp((r, b) => new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = new Uri("https://evil.example/") } }));
-    Check((await Fails(() => redirecting.StartAsync())).Code == "bad_response", "keyholes client: a redirect is not followed");
+    Check((await Fails(() => redirecting.MeAsync())).Code == "bad_response", "keyholes client: a redirect is not followed");
     Check((await Fails(async () => _ = new KeyholeClient(new Uri("http://api.example.com/auth/v1"), appId, keys))).Code == "bad_request", "keyholes client: plain http is refused for a remote host");
 
     // leave: the server removes it, and the key is gone either way.
