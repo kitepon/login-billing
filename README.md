@@ -42,7 +42,7 @@ login-billing takes the customer out of your server altogether. Each device sign
 ```mermaid
 flowchart LR
   subgraph W["Wanting device (PC / Web / second phone)"]
-    W1["Signs in itself<br/>(Apple or Google)"] --> W2["Shows a QR and its copyable text"]
+    W1["Signs in itself<br/>(Apple or Google)"] --> W2["Shows a QR and a copyable code"]
   end
   subgraph P["Parent phone (App Store / Google Play)"]
     P1["Signs in itself"] --> P2["Reads the QR and checks<br/>its own store purchase"]
@@ -127,8 +127,8 @@ Every call, option and flow is in the [integration guide](docs/integration.md).
 
 Where the sign-in buttons go is part of the contract, because a wrong layout makes people sign in twice or hides the way to join. The short form (full text: [docs/screen-placement.md](docs/screen-placement.md), live demo: https://login-billing.kitepon.dev/screen-placement/):
 - **Parent: one layer.** On a phone or tablet, the main login screen shows the device's own vendor button (Apple on Apple devices, Google on Android) beside a "join from another device" button that needs **no sign-in first**. If your product offers a store introductory free period, announce it on this screen, matching the store's offer exactly.
-- **Child: two layers.** The join button opens a screen offering **both Apple and Google**; the chosen vendor calls `makeRequest(provider)` once and shows the QR with its copyable text and the parent-camera guidance. Web, Windows and Linux show only this child path.
-- **Every QR comes with its copyable text (contract 1.70).** Beside every QR a product shows, it always shows the QR's own text, copyable (selectable text and a copy button), so the step still works where the other device has no camera. The reading app offers a paste field that hands the text to `isLibraryQR` and then `answer`, which takes it exactly as the scan. The join code is optional: a keyless request may show `code`, and a product with keyholes may offer a button that makes `boundCode()` on the person's tap.
+- **Child: two layers.** The join button opens a screen offering **both Apple and Google**; the chosen vendor calls `makeRequest(provider)` once and shows the QR with a copyable code and the parent-camera guidance. Web, Windows and Linux show only this child path.
+- **Beside every QR, show a code the person can copy (contract 1.70).** So the step still works where the other device has no camera.
 - **Device replacement, Option A (mandatory for every product).** If the parent and every child device are lost, the server-side data cannot be recovered; the store subscription stays with the store. A product therefore MUST: (1) warn strongly at purchase time, before the purchase completes, say that this follows from the policy of holding no personally identifiable information on the server, encrypted or not, and recommend registering a child device; (2) offer the QR parent handover `makeRequest(provider, handOver = true)`; (3) offer child-to-parent promotion `recoverParent`.
 
 ## Supported platforms and release artifacts

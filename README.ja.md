@@ -42,7 +42,7 @@ login-billing は、顧客をサーバーの外に出します。各端末が Ap
 ```mermaid
 flowchart LR
   subgraph W["参加したい端末（PC / Web / 2台目のスマホ）"]
-    W1["自分でサインイン<br/>（Apple または Google）"] --> W2["QR とそのコピーできる文字を表示"]
+    W1["自分でサインイン<br/>（Apple または Google）"] --> W2["QR とコピーできるコードを表示"]
   end
   subgraph P["親のスマホ（App Store / Google Play）"]
     P1["自分でサインイン"] --> P2["QR を読み、自分のストアの<br/>購入を確認"]
@@ -127,8 +127,8 @@ val answered = local.answer(activity, scannedText) { askThePerson() }        // 
 <p align="center"><a href="https://login-billing.kitepon.dev/screen-placement/"><img src="https://raw.githubusercontent.com/kitepon/login-billing/main/.github/simulator-layer1.png" width="100%" alt="画面配置シミュレーター: 一層目。その端末のベンダーの親ボタンと、別の端末から参加するボタンが並ぶ"></a></p>
 
 - **親は一層。** スマホとタブレットのメインのログオン画面に、その端末のベンダーのボタン（Apple 端末は Apple、Android は Google）と、先にサインインを求めない「別の端末から参加する」を並べます。製品にストアの初回無料期間がある場合は、この一層目に、ストアの内容と一致させて案内します（**一層目の無料期間案内**）。
-- **子は二層。** 参加ボタンの先の画面で **Apple と Google の両方** を出し、選んだベンダーで `makeRequest(provider)` を1回だけ呼んで、QR、そのコピーできる文字、親のカメラへの案内を出します。Web・Windows・Linux は、この子の導線だけを出します。
-- **QRの横には、必ずそのコピーできる文字を出す（契約 1.70）。** 製品がライブラリの QR を出すときは、その横に、QR 自身の文字列を、選択してコピーできる形（コピーボタン付き）で必ず出します。相手の端末にカメラがなくても手順が止まらないようにするためです。読む側のアプリには貼り付け欄を置き、貼られた文字を `isLibraryQR` と `answer` に渡します。`answer` は、読み取りと同じようにそれを受け取ります。参加コードは任意です。鍵なしのリクエストなら `code` を出してよく、鍵ありの製品は、タップで `boundCode()` を作るボタンを置けます。
+- **子は二層。** 参加ボタンの先の画面で **Apple と Google の両方** を出し、選んだベンダーで `makeRequest(provider)` を1回だけ呼んで、QR、コピーできるコード、親のカメラへの案内を出します。Web・Windows・Linux は、この子の導線だけを出します。
+- **QRの横に、コピーできるコードを出す（契約 1.70）。** 相手の端末にカメラがなくても手順が止まらないようにするためです。
 - **機種変更は案 A（すべての製品で必須）。** 親と子の全端末を失うと、サーバー側のデータは復旧できません。ストアの購読はストアに残ります。そのため製品は次の3つを必ず実装します。（1）購入が完了する前に強く警告し、これは **運営サーバーに個人を特定できる情報を、暗号化の有無にかかわらず一切持たないという個人情報保護の方針のため** であることを伝え、子端末の登録を勧める。（2）QR で親を引き継ぐ `makeRequest(provider, handOver = true)`。（3）子から親への昇格 `recoverParent`。
 
 ## 対応プラットフォームとリリース成果物
