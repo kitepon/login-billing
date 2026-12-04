@@ -42,7 +42,7 @@ login-billing は、顧客をサーバーの外に出します。各端末が Ap
 ```mermaid
 flowchart LR
   subgraph W["参加したい端末（PC / Web / 2台目のスマホ）"]
-    W1["自分でサインイン<br/>（Apple または Google）"] --> W2["QR とそのコピーできる文字を表示"]
+    W1["自分でサインイン<br/>（Apple または Google）"] --> W2["QR とコピーできるコードを表示"]
   end
   subgraph P["親のスマホ（App Store / Google Play）"]
     P1["自分でサインイン"] --> P2["QR を読み、自分のストアの<br/>購入を確認"]

@@ -22,7 +22,7 @@ Layer 1 (main login)                     Layer 2 (child join)
 +--------------------------------+       +--------------------------------+
 | [ Sign in with <own vendor> ]  |       | [ Apple ]   [ Google ]         |
 |   signInLocal -> start()       |       |   one tap = makeRequest(p) once |
-| [ Join from another device ] --+-----> |   QR + copyable text + guidance |
+| [ Join from another device ] --+-----> |   QR + copyable code + guidance |
 |   no sign-in before it         |       |   approval -> sendAdd           |
 +--------------------------------+       +--------------------------------+
 ```
