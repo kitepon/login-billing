@@ -882,7 +882,9 @@ class LocalDirectTest {
         val childKey = jca(); val parentKey = jca()
         // not_this_app: another app's purchase; product_unknown: this app's purchase of a product the rules do not list; not_this_app too with no store rules at all
         for ((cfg, data, code) in listOf(Triple(null, playOther, "not_this_app"), Triple(playRules(listOf("not-monthly")), playOk, "product_unknown"), Triple(playRules(null), playOk, "not_this_app"))) {
-            val (req, o) = outcomeOver(form(keyholes = kh("child", childKey), cfg = cfg), LocalAnswered.Taken, kh("parent", parentKey)) { n -> playReply(n, data = data) }
+            val fj = form(keyholes = kh("child", childKey), cfg = cfg)
+            val (req, o) = outcomeOver(fj, LocalAnswered.Taken, kh("parent", parentKey)) { n -> playReply(n, data = data) }
+            assertEquals(code, Keyholes.account("google", "subject-A"), fj.keptSignIn()?.account) // 1.71: joined keeps its own sign-in also when the proof is refused
             assertTrue(code, o.joined); assertEquals(code, o.refused); assertNull(o.paid)
             assertTrue(Keyholes.verifyAdd(appId, o.add!!)); assertEquals(childKey.pub(), o.add!!.key); assertEquals(parentKey.pub(), o.add!!.signer)
             assertEquals(code, (runCatching { req.awaitPaid() }.exceptionOrNull() as LoginBillingException).code) // awaitPaid is unchanged
@@ -900,7 +902,9 @@ class LocalDirectTest {
 
     @Test fun aPaidReplyWithAnAddIsJoinedAndPaidAndOneWithoutKeyholesIsNotJoined() = blocking {
         val childKey = jca(); val parentKey = jca()
-        val (_, o) = outcomeOver(form(keyholes = kh("child", childKey)), LocalAnswered.Taken, kh("parent", parentKey)) { n -> playReply(n) }
+        val fp = form(keyholes = kh("child", childKey))
+        val (_, o) = outcomeOver(fp, LocalAnswered.Taken, kh("parent", parentKey)) { n -> playReply(n) }
+        assertEquals(Keyholes.account("google", "subject-A"), fp.keptSignIn()?.account); assertEquals("monthly", fp.paidUntil()?.productId)
         assertTrue(o.joined); assertEquals("monthly", o.paid!!.productId); assertNull(o.refused); assertEquals(parentKey.pub(), o.add!!.signer)
         for (p in listOf(null, kh("parent", null))) {
             val (_, plain) = outcomeOver(form(keyholes = kh("child", childKey)), LocalAnswered.Taken, p) { n -> playReply(n) }
@@ -912,10 +916,14 @@ class LocalDirectTest {
 
     @Test fun aNoneReplyWithAnAddIsJoinedWithNoPurchaseAndNoRefusal() = blocking {
         val childKey = jca(); val parentKey = jca()
-        val (req, o) = outcomeOver(form(keyholes = kh("child", childKey)), LocalAnswered.NoPurchase, kh("parent", parentKey)) { n -> PhoneReply("none", pt = google("subject-A", n)) }
+        val fn = form(keyholes = kh("child", childKey))
+        val (req, o) = outcomeOver(fn, LocalAnswered.NoPurchase, kh("parent", parentKey)) { n -> PhoneReply("none", pt = google("subject-A", n)) }
+        assertEquals(Keyholes.account("google", "subject-A"), fn.keptSignIn()?.account); assertNull(fn.paidUntil()) // 1.71: joined keeps its own sign-in with no purchase
         assertTrue(o.joined); assertNull(o.paid); assertNull(o.refused); assertEquals(parentKey.pub(), o.add!!.signer)
         assertEquals("not_paid", (runCatching { req.awaitPaid() }.exceptionOrNull() as LoginBillingException).code) // unchanged
-        val (_, bare) = outcomeOver(form(), LocalAnswered.NoPurchase, null) { n -> PhoneReply("none", pt = google("subject-A", n)) }
+        val fb = form()
+        val (_, bare) = outcomeOver(fb, LocalAnswered.NoPurchase, null) { n -> PhoneReply("none", pt = google("subject-A", n)) }
+        assertNull(fb.keptSignIn()) // 1.37: no counted add, nothing kept
         assertFalse(bare.joined); assertNull(bare.paid); assertNull(bare.refused)
     }
 

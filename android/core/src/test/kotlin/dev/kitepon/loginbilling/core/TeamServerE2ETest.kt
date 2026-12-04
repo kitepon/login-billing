@@ -185,7 +185,16 @@ class TeamServerE2ETest {
             assertEquals("parent", recovered.role)
             assertEquals("not_signed_in", code { old.me() })
             if (provider == "google") assertEquals("not_signed_in", code { legacy.me() })
-            assertEquals(null, store.get())
+            // 1.71: the checked sign-in is kept; already parent with that account kept needs no sheet (cancel would fail it)
+            assertEquals(Keyholes.account(provider, "same"), form.keptSignIn()?.account)
+            cancel = true
+            assertEquals("parent", form.recoverParent(provider, child).role)
+            cancel = false
+            // 1.71: a device promoted before this repair (server shows parent, no sign-in kept) keeps it from the fresh check
+            form.signOutLocal()
+            assertEquals("parent", form.recoverParent(provider, child).role)
+            assertEquals(Keyholes.account(provider, "same"), form.keptSignIn()?.account)
+            form.signOutLocal()
 
             val newKeys = MemoryDeviceKeys(storeCapable = true)
             val replacement = KeyholeClient(keyholeOrigin, appId, newKeys, wire)
@@ -204,6 +213,7 @@ class TeamServerE2ETest {
             assertFalse(asked)
             val link = form.answerReplacementCode(join) { it == "child" }!!
             val add = wanting.take(link).add!!
+            assertEquals(Keyholes.account(provider, "same"), wanting.keptSignIn()?.account) // 1.71: the none reply that joined keeps the sign-in
             assertEquals(childKey.pub(), add.signer)
             assertEquals(entry, replacement.sendAdd(add).entry)
             assertTrue(replacement.leave())

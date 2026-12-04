@@ -220,13 +220,16 @@ class LocalForm(
         val (_, claims) = identify(provider, nonce)
         keyFor(provider, claims.sub)
         synchronized(lock) {
-            val old = kept()
             // The same account again keeps what it was paid for; another account starts clean and ends the open request.
-            if (old?.str("p") == provider && old.str("sub") == claims.sub) return
+            if (isKept(provider, claims.sub)) return
             endOpen()
-            store.set(buildJsonObject { put("p", provider); put("sub", claims.sub) }.toString())
+            setKept(provider, claims.sub)
         }
     }
+
+    // Under [lock]: whether this account is the kept sign-in; setKept replaces it (and with it the paid record).
+    private fun isKept(provider: String, sub: String) = kept()?.let { it.str("p") == provider && it.str("sub") == sub } == true
+    private fun setKept(provider: String, sub: String) = store.set(buildJsonObject { put("p", provider); put("sub", sub) }.toString())
 
     /** Recover the same entry with the registered key and a fresh, read-only check of its bound account. */
     suspend fun recoverParent(provider: String, client: KeyholeClient): KeyholeEntry {
@@ -234,10 +237,17 @@ class LocalForm(
         keys.requireStoreCapable()
         val pub = keys.current()?.pub() ?: throw LoginBillingException("no_key")
         val before = client.recovery(pub)
-        if (before.role == "parent") return before.result()
+        // 1.71: already parent and this key's account is the kept sign-in: as before, no sheet.
+        if (before.role == "parent") {
+            val own = synchronized(lock) { kept() }?.let { k -> k.str("p")?.let { p -> k.str("sub")?.let { p to it } } }
+            if (own != null && keys.keptFor(own.first, own.second)?.pub() == pub) return before.result()
+        }
         val (_, claims) = identify(provider, localNonce("lbk1-recover", Binding.b64u(randomBytes(16))))
         if (keys.keptFor(provider, claims.sub)?.pub() != pub) throw LoginBillingException("other_account")
-        return client.recover(before, pub, provider, claims.sub)
+        // 1.71: the checked sign-in is kept (also when the server already shows parent: a device promoted before this repair).
+        val entry = if (before.role == "parent") before.result() else client.recover(before, pub, provider, claims.sub)
+        synchronized(lock) { if (!isKept(provider, claims.sub)) { endOpen(); setKept(provider, claims.sub) } }
+        return entry
     }
 
     private suspend fun identify(provider: String, nonce: String): Pair<String, IdentityClaims> = withContext(Dispatchers.IO) {
@@ -275,10 +285,9 @@ class LocalForm(
     private fun keepRequestSignIn(open: Open) {
         synchronized(lock) {
             if (current !== open) throw LoginBillingException("request_gone")
-            val old = kept()
-            val same = old?.str("p") == open.provider && old.str("sub") == open.sub
+            val same = isKept(open.provider, open.sub)
             endOpen()
-            if (!same) store.set(buildJsonObject { put("p", open.provider); put("sub", open.sub) }.toString())
+            if (!same) setKept(open.provider, open.sub)
         }
     }
 
@@ -369,12 +378,16 @@ class LocalForm(
         open.listener.commitIfOpen(write)
     }
 
+    /** 1.71, under [lock]: the taken request's own sign-in kept as [signInLocal] keeps one (same account: the paid record stays; another replaces it). */
+    private fun keepJoined(open: Open) { if (!isKept(open.provider, open.sub)) setKept(open.provider, open.sub) }
+
     private fun acceptChecked(open: Open, r: JsonObject, seen: Int): LocalPaid {
         val now = clock.instant()
         val s = r.str("s")
         if (s == "none") { // 1.47: the add is readable on the request before it ends not_paid
             val add = noneAdd(open, r, now)
-            commit(open, seen) { open.add = add; open.outcome = LocalOutcome(add, null, null) }
+            // 1.71: a none reply whose add counts joins this device: its own sign-in is kept in the same step (the request already left [current]).
+            commit(open, seen) { open.add = add; open.outcome = LocalOutcome(add, null, null); if (add != null) keepJoined(open) }
             throw LoginBillingException("not_paid")
         }
         if (s != "apple" && s != "google") throw LoginBillingException("request_invalid")
@@ -385,7 +398,7 @@ class LocalForm(
         val claims = verifyIdentityToken(r.str("pt") ?: throw LoginBillingException("proof_invalid"), provider, jwks.keys(provider), config.audiences, ptNonce, now)
         if (claims.sub != open.sub) throw LoginBillingException("other_account")
         val taken = replyAdd(open, r)
-        commit(open, seen) { open.add = taken } // 1.56: taken as soon as the pt has verified, before the store proof is judged; SEC-152: only while the request stands
+        commit(open, seen) { open.add = taken; if (taken != null) keepJoined(open) } // 1.71: joined keeps its sign-in, also when the proof is refused below. 1.56: taken as soon as the pt has verified, before the store proof is judged; SEC-152: only while the request stands
         val paid: LocalPaid
         val record = try { buildJsonObject {
             put("p", provider); put("sub", claims.sub); put("s", s)
