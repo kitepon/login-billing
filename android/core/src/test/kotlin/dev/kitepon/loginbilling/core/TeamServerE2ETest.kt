@@ -141,18 +141,18 @@ class TeamServerE2ETest {
 
     private suspend fun recoverAndReplace(wire: WireClient) {
         for (provider in listOf("google", "apple")) {
-            val oldKeys = MemoryDeviceKeys()
+            val oldKeys = MemoryDeviceKeys(storeCapable = true)
             val old = KeyholeClient(keyholeOrigin, appId, oldKeys, wire)
             val oldKey = oldKeys.keyFor(provider, "same")
             val entry = old.start().entry
-            val legacyKeys = MemoryDeviceKeys()
+            val legacyKeys = MemoryDeviceKeys(storeCapable = true)
             val legacy = KeyholeClient(keyholeOrigin, appId, legacyKeys, wire)
             if (provider == "google") {
                 val legacyPub = legacyKeys.keyFor(provider, "same").pub()
                 assertEquals(200, rawPost("/test/legacy", obj("entry" to entry, "key" to legacyPub)).first)
                 assertEquals("parent", legacy.me().role)
             }
-            val childKeys = MemoryDeviceKeys()
+            val childKeys = MemoryDeviceKeys(storeCapable = true)
             val child = KeyholeClient(keyholeOrigin, appId, childKeys, wire)
             val childKey = childKeys.keyFor(provider, "same")
             child.sendAdd(Keyholes.signAdd(appId, oldKey, childKey.pub(), "child", clock.millis()))
@@ -187,7 +187,7 @@ class TeamServerE2ETest {
             if (provider == "google") assertEquals("not_signed_in", code { legacy.me() })
             assertEquals(null, store.get())
 
-            val newKeys = MemoryDeviceKeys()
+            val newKeys = MemoryDeviceKeys(storeCapable = true)
             val replacement = KeyholeClient(keyholeOrigin, appId, newKeys, wire)
             val target = newKeys.keyFor(provider, "same")
             val address = AddressSource { listOf(java.net.InetAddress.getByName("192.168.1.3")) }
@@ -208,7 +208,7 @@ class TeamServerE2ETest {
             assertEquals(entry, replacement.sendAdd(add).entry)
             assertTrue(replacement.leave())
 
-            val browserKeys = MemoryDeviceKeys()
+            val browserKeys = MemoryDeviceKeys(storeCapable = true)
             val browserKey = browserKeys.keyFor(provider, "same")
             val browser = KeyholeClient(keyholeOrigin, appId, browserKeys, wire)
             val id = Binding.b64u(randomBytes(16))

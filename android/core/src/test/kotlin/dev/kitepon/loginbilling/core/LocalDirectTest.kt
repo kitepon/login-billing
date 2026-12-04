@@ -797,6 +797,7 @@ class LocalDirectTest {
     private val appId = "dev.example.app.keys"
     // Scaffold: a store that holds the given key whatever the account (old tests); the 1.48 tests use MemoryDeviceKeys.
     private class FixedKeys(private val key: DeviceKey?) : DeviceKeys {
+        override val storeCapable = true
         override fun current() = key
         override fun keptFor(provider: String, subject: String) = key
         override fun keyFor(provider: String, subject: String) = key ?: throw LoginBillingException("key_store_unavailable")
@@ -805,6 +806,20 @@ class LocalDirectTest {
     }
     private fun jca() = Keyholes.newSoftwareKey().let { (priv, pub) -> JcaDeviceKey(priv, pub) }
     private fun kh(role: String, key: DeviceKey?) = LocalKeyholes(appId, FixedKeys(key))
+
+    // r106 (0.30.4): a plain JVM (Linux) key is never a parent; only a store-capable device (the Android part) may ask for the parent role.
+    @Test fun aKeyThatIsNotStoreCapableCannotAskForTheParentRoleOrRecoverOrAnswerAReplacement() = blocking {
+        val plain = LocalKeyholes(appId, MemoryDeviceKeys().also { it.keyFor("google", "subject-A") })
+        val f = form(keyholes = plain)
+        f.signInLocal("google")
+        assertEquals("parent_unsupported", runCatching { f.makeRequest("google", handOver = true) }.exceptionOrNull().let { (it as LoginBillingException).code })
+        val child = f.makeRequest("google") // child stays possible
+        child.close()
+        assertEquals("parent_unsupported", runCatching { f.recoverParent("google", KeyholeClient("https://api.example.com", appId, plain.keys, WireClient("https://api.example.com"))) }.exceptionOrNull().let { (it as LoginBillingException).code })
+        assertEquals("parent_unsupported", runCatching { f.answerReplacementCode("lbc1:x") { true } }.exceptionOrNull().let { (it as LoginBillingException).code })
+        assertEquals("parent_unsupported", runCatching { KeyholeClient("https://api.example.com", appId, plain.keys, WireClient("https://api.example.com")).start() }.exceptionOrNull().let { (it as LoginBillingException).code })
+        assertTrue(!FileDeviceKeys(java.io.File(System.getProperty("java.io.tmpdir"), "lb-r106")).storeCapable && !MemoryDeviceKeys().storeCapable && MemoryDeviceKeys(storeCapable = true).storeCapable)
+    }
 
     @Test fun aWantingDevicesHelloCarriesItsKeyAndRoleOnlyWithKeyholesAndAKey() = blocking {
         val key = jca()
@@ -1112,7 +1127,7 @@ class LocalDirectTest {
 
     // K1: a stranger who holds only the QR answers "none" with a self-signed add and no pt: the request ends not_paid and keeps no add.
     @Test fun aStrangerWithOnlyTheQrAddsNoKeyOnANoneReply() = blocking {
-        val childKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
+        val childKeys = MemoryDeviceKeys(storeCapable = true).also { it.keyFor("google", "subject-A") }
         val req = form(keyholes = LocalKeyholes(appId, childKeys)).makeRequest("google")
         val qr = readQr(req)
         val paid = async { runCatching { req.awaitPaid() } }
@@ -1139,7 +1154,7 @@ class LocalDirectTest {
             Triple("not a token", { _ -> "x.y.z" }, false),
         )
         for ((name, pt, kept) in tries) {
-            val childKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
+            val childKeys = MemoryDeviceKeys(storeCapable = true).also { it.keyFor("google", "subject-A") }
             val req = form(keyholes = LocalKeyholes(appId, childKeys)).makeRequest("google")
             val qr = readQr(req)
             val paid = async { runCatching { req.awaitPaid() } }
@@ -1161,7 +1176,7 @@ class LocalDirectTest {
             Triple<String, (String) -> String, Boolean>("the add nonce", { id -> Keyholes.addNonce(id, signer.pub())!! }, true),
             Triple("the plain nonce", { id -> localNonce("lbp2", id) }, false),
         )) {
-            val childKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
+            val childKeys = MemoryDeviceKeys(storeCapable = true).also { it.keyFor("google", "subject-A") }
             val f = form(keyholes = LocalKeyholes(appId, childKeys))
             val req = f.makeRequest("google")
             val qr = readQr(req)
@@ -1178,8 +1193,8 @@ class LocalDirectTest {
 
     // K1, the phone: with an add its pt takes the add's nonce and a pt is asked for even on none; with no add it keeps the plain nonce and no pt on none.
     @Test fun aPhonesPtNonceAndPtOnNoneFollowTheAdd() = blocking {
-        val parentKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
-        val req = form(keyholes = LocalKeyholes(appId, MemoryDeviceKeys().also { it.keyFor("google", "subject-A") })).makeRequest("google")
+        val parentKeys = MemoryDeviceKeys(storeCapable = true).also { it.keyFor("google", "subject-A") }
+        val req = form(keyholes = LocalKeyholes(appId, MemoryDeviceKeys(storeCapable = true).also { it.keyFor("google", "subject-A") })).makeRequest("google")
         val qr = readQr(req)
         var seen: Pair<String, Boolean>? = null
         val paid = async { runCatching { req.awaitPaid() } }
@@ -1197,7 +1212,7 @@ class LocalDirectTest {
 
     // K2: a hello whose k or r is not what h covers is request_invalid, before the confirm and with nothing sent.
     @Test fun aHelloWhoseKOrRDiffersFromWhatTheQrHashCoversIsRequestInvalidBeforeTheConfirm() = blocking {
-        val parentKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
+        val parentKeys = MemoryDeviceKeys(storeCapable = true).also { it.keyFor("google", "subject-A") }
         val k1 = jca().pub(); val k2 = jca().pub()
         for ((name, tries) in mapOf(
             "k other than hashed" to listOf(k1, "child", k2, "child"),
@@ -1214,7 +1229,7 @@ class LocalDirectTest {
 
     // K2: a hello with only one of k and r is request_invalid, for every phone (also one that would sign nothing).
     @Test fun aHelloWithOnlyOneOfKAndRIsRequestInvalidForEveryPhone() = blocking {
-        val parentKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
+        val parentKeys = MemoryDeviceKeys(storeCapable = true).also { it.keyFor("google", "subject-A") }
         for (p in listOf(phone(), phone(keyholes = LocalKeyholes(appId, parentKeys)))) {
             for ((k, r) in listOf(jca().pub() to null, null to "child")) {
                 var confirmed = false
@@ -1227,9 +1242,9 @@ class LocalDirectTest {
 
     // K2: an honest hello (k and r both, hashed with the token) goes through to the end with an add; a child's hello too.
     @Test fun theHonestExchangeWithKeyholesWorksEndToEndWithAnAdd() = blocking {
-        val parentKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
+        val parentKeys = MemoryDeviceKeys(storeCapable = true).also { it.keyFor("google", "subject-A") }
         for (role in listOf("child", "parent")) {
-            val childKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
+            val childKeys = MemoryDeviceKeys(storeCapable = true).also { it.keyFor("google", "subject-A") }
             val req = form(keyholes = LocalKeyholes(appId, childKeys)).makeRequest("google", handOver = role == "parent")
             val qr = readQr(req)
             val paid = async { req.awaitPaid() }
@@ -1243,7 +1258,7 @@ class LocalDirectTest {
 
     // Key binding (11.2): a request made after a sign-in of another account carries the new account's key; the old key left once (with the product's leave).
     @Test fun aRequestAfterASignInOfAnotherAccountCarriesTheNewAccountsKeyAndTheOldKeyLeftOnce() = blocking {
-        val keys = MemoryDeviceKeys()
+        val keys = MemoryDeviceKeys(storeCapable = true)
         val left = mutableListOf<String>()
         val who = arrayOf("subject-A")
         val f = LocalForm(config(), GoogleTokenSource { n -> google(who[0], n) }, null, MemoryPassStore(), jwks, loopback, TestClock(now0), pollMs = 20, keyholes = LocalKeyholes(appId, keys) { k -> left += k.pub() })
@@ -1273,7 +1288,7 @@ class LocalDirectTest {
 
     // Key binding: with no leave given the old key is deleted with no server call, and signing in as the same account makes the first key.
     @Test fun withNoLeaveTheOldKeyIsDeletedAtASignInOfAnotherAccount() = blocking {
-        val keys = MemoryDeviceKeys()
+        val keys = MemoryDeviceKeys(storeCapable = true)
         val who = arrayOf("subject-A")
         val f = LocalForm(config(), GoogleTokenSource { n -> google(who[0], n) }, null, MemoryPassStore(), jwks, loopback, TestClock(now0), pollMs = 20, keyholes = LocalKeyholes(appId, keys))
         assertNull(keys.current())
@@ -1288,8 +1303,8 @@ class LocalDirectTest {
 
     // Key binding: the phone signs only with the kept key of its own kept sign-in's account, and never makes a key while answering.
     @Test fun aPhoneWhoseKeptKeyBelongsToAnotherAccountSignsNoAdd() = blocking {
-        for ((name, keys) in mapOf("another account's key" to MemoryDeviceKeys().also { it.keyFor("google", "subject-X") }, "no key" to MemoryDeviceKeys())) {
-            val req = form(keyholes = LocalKeyholes(appId, MemoryDeviceKeys().also { it.keyFor("google", "subject-A") })).makeRequest("google")
+        for ((name, keys) in mapOf("another account's key" to MemoryDeviceKeys(storeCapable = true).also { it.keyFor("google", "subject-X") }, "no key" to MemoryDeviceKeys(storeCapable = true))) {
+            val req = form(keyholes = LocalKeyholes(appId, MemoryDeviceKeys(storeCapable = true).also { it.keyFor("google", "subject-A") })).makeRequest("google")
             val paid = async { req.awaitPaid() }
             val before = keys.current()?.pub()
             var needed: Boolean? = null
@@ -1365,7 +1380,7 @@ class LocalDirectTest {
 
     // 1.48: a leave that fails never holds the switch back: the old key is deleted and the new one made.
     @Test fun aFailingLeaveDoesNotHoldTheSwitchBack() = blocking {
-        val keys = MemoryDeviceKeys()
+        val keys = MemoryDeviceKeys(storeCapable = true)
         val who = arrayOf("subject-A")
         val f = LocalForm(config(), GoogleTokenSource { n -> google(who[0], n) }, null, MemoryPassStore(), jwks, loopback, TestClock(now0), pollMs = 20, keyholes = LocalKeyholes(appId, keys) { throw LoginBillingException("unreachable") })
         f.signInLocal("google")
@@ -1390,7 +1405,7 @@ class LocalDirectTest {
         for (end in listOf("signOut", "close", "expiry", "newRequest")) for (kind in listOf("none", "refused proof", "paid")) {
             val name = "$kind while $end"
             val g = Gate(); val clock = TestClock(now0); val store = MemoryPassStore()
-            val childKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
+            val childKeys = MemoryDeviceKeys(storeCapable = true).also { it.keyFor("google", "subject-A") }
             val f = gatedForm(g, clock, LocalKeyholes(appId, childKeys), store)
             f.signInLocal("google")
             val req = f.makeRequest("google")

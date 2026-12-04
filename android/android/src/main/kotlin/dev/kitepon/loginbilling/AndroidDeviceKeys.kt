@@ -61,6 +61,8 @@ internal class AndroidEcKeys(private val alias: String) : EcKeyProvider {
 class AndroidDeviceKeys internal constructor(private val files: LibraryFiles, private val keys: EcKeyProvider) : SlotDeviceKeys() {
     constructor(context: Context, storageName: String = DEFAULT_STORAGE) : this(libraryFiles(context, storageName), AndroidEcKeys(deviceKeyAlias(storageName)))
 
+    override val storeCapable: Boolean get() = true // the Android part: the one place a key may become a parent
+
     override fun read(): Slot? = try {
         keys.find()?.let { Slot(files.read(ACCOUNT)?.toString(Charsets.UTF_8).orEmpty(), it) }
     } catch (_: GeneralSecurityException) {

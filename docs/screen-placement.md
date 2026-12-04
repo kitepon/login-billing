@@ -31,7 +31,7 @@ Layer 1 (main login)                     Layer 2 (child join)
 The Owner, 2026-12-04: 「QRコードを出す時、文字列コードもコピーできるように必ず出すようにガイドラインを更新してくれ。カメラがない時とかへの対応だ。」 The rule is one sentence: **QRの横に、コピーできるコードを出す。** / Beside every QR, show a code the person can copy. No library change: this is a guideline for products.
 
 ## Clients that are not store devices (Web, Windows, Linux)
-These can never be a parent (0.30.2: no recover, no hand-over, no pasted-code answer exist in the Web and desktop parts). Leave out the Layer 1 parent button and show only the child path: choose Apple or Google, one sign-in, the QR with a copyable code (Web: `startRequest` / `finishRequest`, docs/keyholes.md; desktop: `MakeRequestAsync`).
+These can never be a parent (Linux on the Kotlin JVM core too, 0.30.4: the parent calls refuse with `parent_unsupported`; 0.30.2: no recover, no hand-over, no pasted-code answer exist in the Web and desktop parts). Leave out the Layer 1 parent button and show only the child path: choose Apple or Google, one sign-in, the QR with a copyable code (Web: `startRequest` / `finishRequest`, docs/keyholes.md; desktop: `MakeRequestAsync`).
 
 ## Configuration both layers need across operating systems
 - **Android** signing in with Apple: set `LocalConfig.AppleWeb` (the Services ID and the return page `https://login-billing.kitepon.dev/apple-return`) wherever the device makes an Apple request; register that address as a Return URL on the Services ID.
