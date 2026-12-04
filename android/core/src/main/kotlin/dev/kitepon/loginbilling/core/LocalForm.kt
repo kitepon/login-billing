@@ -176,6 +176,8 @@ class LocalForm(
     }
 
     @Volatile private var current: Open? = null
+    /** SEC-152: the request whose reply [accept] is checking (it left [current] when the reply arrived). A sign-out, an account switch or a new request ends it too. Under [lock]. */
+    private var inFlight: Open? = null
     // 1.38 (L3): one lock for signInLocal, signOutLocal, accept and a new request; [epoch] counts the sign-ins and sign-outs that end an account, so a reply
     // verified before one of them is never written after it. The lock is never held while a token or key is fetched.
     private val lock = Any()
@@ -282,6 +284,7 @@ class LocalForm(
     private fun endOpen() {
         epoch++
         current?.listener?.close()
+        inFlight?.listener?.close() // SEC-152: a reply already being checked ends with its request
         current = null
     }
 
@@ -308,7 +311,7 @@ class LocalForm(
             val open = Open(id, provider, sub, listener, own, (if (handOver) "parent" else "child").takeIf { own != null })
             synchronized(lock) {
                 if (epoch != seen) throw LoginBillingException("request_gone") // the catch below closes the listener; nothing is registered
-                current?.listener?.close(); current = open
+                current?.listener?.close(); inFlight?.listener?.close(); current = open
             }
             listener.serve(buildJsonObject { put("v", 1); put("t", token); open.k?.let { put("k", it); put("r", open.role!!) } }.toString(), takenOnRefusal = { open.add != null }) { accept(it) }
             // 1.49: the join link of the product's app id (config, else the keyholes' one), the lbq4 text in its fragment
@@ -343,11 +346,34 @@ class LocalForm(
             val r = try { json.parseToJsonElement(reply).jsonObject } catch (_: Exception) { throw LoginBillingException("request_invalid") }
             if (r.str("id") != open.id) throw LoginBillingException("request_gone")
             current = null
+            inFlight = open
             Triple(open, r, epoch)
         }
+        try {
+            return acceptChecked(open, r, seen)
+        } catch (e: LoginBillingException) {
+            // SEC-152: a reply that met the end of its request (sign-out, another account, close, expiry) leaves nothing behind: no add, no outcome, no taken
+            if (e.code == "request_gone" || e.code == "request_expired") synchronized(lock) { open.add = null; open.outcome = null; open.paid = null }
+            throw e
+        } finally {
+            synchronized(lock) { if (inFlight === open) inFlight = null }
+        }
+    }
+
+    /** SEC-152: records [write] on [open] only while its request still stands: no sign-out or account switch since [seen], and the listener open and inside its lifetime, as one step. */
+    private fun commit(open: Open, seen: Int, write: () -> Unit) = synchronized(lock) {
+        if (epoch != seen) throw LoginBillingException("request_gone")
+        open.listener.commitIfOpen(write)
+    }
+
+    private fun acceptChecked(open: Open, r: JsonObject, seen: Int): LocalPaid {
         val now = clock.instant()
         val s = r.str("s")
-        if (s == "none") { open.add = noneAdd(open, r, now); open.outcome = LocalOutcome(open.add, null, null); throw LoginBillingException("not_paid") } // 1.47: the add is readable on the request before it ends not_paid
+        if (s == "none") { // 1.47: the add is readable on the request before it ends not_paid
+            val add = noneAdd(open, r, now)
+            commit(open, seen) { open.add = add; open.outcome = LocalOutcome(add, null, null) }
+            throw LoginBillingException("not_paid")
+        }
         if (s != "apple" && s != "google") throw LoginBillingException("request_invalid")
         // 1.46: pt is required, of this request's own provider and subject; the kept sign-in is replaced by it below (1.37 as ruled).
         val provider = open.provider
@@ -355,7 +381,8 @@ class LocalForm(
         val ptNonce = (r["add"] as? JsonObject)?.str("signer")?.let { Keyholes.addNonce(open.id, it) } ?: localNonce("lbp2", open.id)
         val claims = verifyIdentityToken(r.str("pt") ?: throw LoginBillingException("proof_invalid"), provider, jwks.keys(provider), config.audiences, ptNonce, now)
         if (claims.sub != open.sub) throw LoginBillingException("other_account")
-        open.add = replyAdd(open, r) // 1.56: taken as soon as the pt has verified, before the store proof is judged
+        val taken = replyAdd(open, r)
+        commit(open, seen) { open.add = taken } // 1.56: taken as soon as the pt has verified, before the store proof is judged; SEC-152: only while the request stands
         val paid: LocalPaid
         val record = try { buildJsonObject {
             put("p", provider); put("sub", claims.sub); put("s", s)
@@ -371,13 +398,13 @@ class LocalForm(
                 paid = googlePaid(data, sig, claims.iat, now)
                 put("data", data); put("sig", sig); put("iat", claims.iat.epochSecond)
             }
-        } } catch (e: LoginBillingException) { open.outcome = LocalOutcome(open.add, null, e.code); throw e } // 1.63: the store proof's own refusal, after the add was taken: an answer of awaitOutcome
+        } } catch (e: LoginBillingException) { commit(open, seen) { open.outcome = LocalOutcome(open.add, null, e.code) }; throw e } // 1.63: the store proof's own refusal, after the add was taken: an answer of awaitOutcome
         synchronized(lock) {
             if (epoch != seen) throw LoginBillingException("request_gone")
             open.listener.settle { store.set(record.toString()) } // 1.44 F2: written only while the request is open; a reply that ends after the 10 minutes writes nothing
+            open.paid = paid
+            open.outcome = LocalOutcome(open.add, paid, null)
         }
-        open.paid = paid
-        open.outcome = LocalOutcome(open.add, paid, null)
         return paid
     }
 

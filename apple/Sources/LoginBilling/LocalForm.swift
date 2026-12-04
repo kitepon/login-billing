@@ -154,12 +154,15 @@ final class RequestBook: @unchecked Sendable {
     struct Open { let provider: String; let subject: String; let server: LocalServer; let request: LocalRequest; var k: String? = nil; var r: KeyholeRole? = nil }
     private let lock = NSLock()
     private var open: [String: Open] = [:]
+    /// SEC-152: the requests whose reply is being checked (taken out of `open` when it arrived): a sign-out or an account change ends them too.
+    private var flying: [String: Open] = [:]
     func add(_ id: String, _ o: Open) { lock.withLock { open[id] = o } }
     func remove(_ id: String) { lock.withLock { open[id] = nil } }
     func get(_ id: String) -> Open? { lock.withLock { open[id] } }
-    func take(_ id: String) -> Open? { lock.withLock { open.removeValue(forKey: id) } }
-    /// Forgets every open request and hands back their listeners to finish (1.38, L3).
-    func dropAll() -> [LocalServer] { lock.withLock { defer { open = [:] }; return open.values.map(\.server) } }
+    func take(_ id: String) -> Open? { lock.withLock { guard let o = open.removeValue(forKey: id) else { return nil }; flying[id] = o; return o } }
+    func done(_ id: String) { lock.withLock { flying[id] = nil } }
+    /// Forgets every open request and hands back their listeners to finish (1.38, L3), those with a reply being checked included (SEC-152).
+    func dropAll() -> [LocalServer] { lock.withLock { defer { open = [:] }; return open.values.map(\.server) + flying.values.map(\.server) } }
 }
 
 /// One request on the wanting device: show qr, then await the phone's reply.
@@ -194,7 +197,7 @@ public final class LocalRequest: @unchecked Sendable {
     public func boundCode() async throws -> String { try await form.boundCode(id: id, build: buildCode) }
 
     func keep(add: Add?) { lock.withLock { kept = add } }
-    func keep(refused: String) { lock.withLock { refusedCode = refused } }
+    func keep(refused: String?) { lock.withLock { refusedCode = refused } }
 
     /// 1.63: the outcome of a reply that was taken: nil paid with the stored refusal when `error` is the proof's refusal; nil when it is anything else (no outcome: the error is thrown).
     func outcome(paid: LocalPaid?, error: Error? = nil) -> LocalOutcome? {
@@ -435,29 +438,43 @@ public actor LocalForm {
     public func accept(_ reply: LocalReply) async throws -> LocalPaid? { try await acceptChecked(reply, onAdd: { _ in }) }
 
     /// accept, and the reply's add when it counts, handed to `onAdd` (1.48 K1: behind a pt made with the add's nonce; nil otherwise, never an error). 1.56: the add comes as soon as the pt has verified, before the proof is judged, so a refused proof still leaves it; a reply whose pt fails exposes none.
-    func acceptChecked(_ reply: LocalReply, onAdd: @Sendable (Add?) -> Void, onRefused: @Sendable (String) -> Void = { _ in }) async throws -> LocalPaid? {
+    func acceptChecked(_ reply: LocalReply, onAdd: @Sendable (Add?) -> Void, onRefused: @Sendable (String?) -> Void = { _ in }) async throws -> LocalPaid? {
         guard let open = book.take(reply.id) else { throw LoginBillingError(code: "request_gone") }
-        // 1.48: a Play proof answers only a Google request
-        if reply.s == "google", open.provider != "google" { throw LoginBillingError(code: "request_invalid") }
-        if reply.s == "none" { onAdd(await noneAdd(reply, open)); return nil }
+        defer { book.done(reply.id) }
         let started = epoch
-        guard let pt = reply.pt else { throw LoginBillingError(code: "proof_invalid") }
-        let token = try await verify(pt, provider: open.provider, nonce: Self.ptNonce(reply))
-        guard token.sub == open.subject else { throw LoginBillingError(code: "other_account") }
-        onAdd(checkedAdd(reply.add, open))
-        let kept = Kept(s: reply.s, jws: reply.jws, data: reply.data, sig: reply.sig, since: token.iat.timeIntervalSince1970)
-        let paid: LocalPaid
-        do { paid = try evaluate(kept, now: seams.now()) } catch { if let e = error as? LoginBillingError { onRefused(e.code) }; throw error } // 1.63: the store proof's refusal
-        // 1.38, L3: a sign-out or an account change while this reply was checked discards it; nothing awaits from here to the writes.
-        // The kept sign-in may be another account's: this request's token replaces it (1.37), the other open requests end.
-        guard epoch == started else { throw LoginBillingError(code: "request_gone") }
-        // 1.44 F2: the request must still be open at the write: its 10 minutes, a close() or a drop that came while this was checked leave nothing written.
-        let record = try JSONEncoder().encode(kept)
-        try open.server.settle {
-            try keep(open.provider, open.subject)
-            try store.write(Self.paidAccount, record)
+        do {
+            // 1.48: a Play proof answers only a Google request
+            if reply.s == "google", open.provider != "google" { throw LoginBillingError(code: "request_invalid") }
+            if reply.s == "none" {
+                let add = await noneAdd(reply, open)
+                // SEC-152: the add is kept only while the request stands: no sign-out or account change since the reply came, not closed, inside its lifetime (one step with the check)
+                guard epoch == started else { throw LoginBillingError(code: "request_gone") }
+                try open.server.settle { onAdd(add) }
+                return nil
+            }
+            guard let pt = reply.pt else { throw LoginBillingError(code: "proof_invalid") }
+            let token = try await verify(pt, provider: open.provider, nonce: Self.ptNonce(reply))
+            guard token.sub == open.subject else { throw LoginBillingError(code: "other_account") }
+            guard epoch == started else { throw LoginBillingError(code: "request_gone") }
+            try open.server.settle { onAdd(checkedAdd(reply.add, open)) } // 1.56: taken as soon as the pt has verified, before the proof is judged; SEC-152: only while the request stands
+            let kept = Kept(s: reply.s, jws: reply.jws, data: reply.data, sig: reply.sig, since: token.iat.timeIntervalSince1970)
+            let paid: LocalPaid
+            do { paid = try evaluate(kept, now: seams.now()) } catch { if let e = error as? LoginBillingError { try open.server.settle { onRefused(e.code) } }; throw error } // 1.63: the store proof's refusal
+            // 1.38, L3: a sign-out or an account change while this reply was checked discards it; nothing awaits from here to the writes.
+            // The kept sign-in may be another account's: this request's token replaces it (1.37), the other open requests end.
+            guard epoch == started else { throw LoginBillingError(code: "request_gone") }
+            // 1.44 F2: the request must still be open at the write: its 10 minutes, a close() or a drop that came while this was checked leave nothing written.
+            let record = try JSONEncoder().encode(kept)
+            try open.server.settle {
+                try keep(open.provider, open.subject)
+                try store.write(Self.paidAccount, record)
+            }
+            return paid
+        } catch let e as LoginBillingError where e.code == "request_gone" || e.code == "request_expired" {
+            // SEC-152: a reply that met the end of its request (sign-out, another account, close, expiry) leaves nothing behind: no add, no refusal, no taken
+            onAdd(nil); onRefused(nil)
+            throw e
         }
-        return paid
     }
 
     /// 1.48 K1: the nonce of the reply's pt: the add's when the add's signer is a canonical 65-byte point, else the plain one.

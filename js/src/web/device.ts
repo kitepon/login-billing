@@ -44,6 +44,14 @@ export function claims(token: string): Record<string, unknown> | undefined {
   }
 }
 
+/** A product's base URL for its routes (keysUrl, teamUrl): absolute, https, or http only for localhost, 127.0.0.1 and [::1] (as the other parts' wire client); anything else is url_invalid before a key is ever signed for it. */
+export function checkBaseUrl(url: string): void {
+  let u: URL;
+  try { u = new URL(url); } catch { throw new BrowserError("url_invalid"); }
+  const local = u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]";
+  if (!(u.protocol === "https:" || (u.protocol === "http:" && local)) || u.username !== "" || u.password !== "") throw new BrowserError("url_invalid");
+}
+
 /** The account a key was made for: a hash, so the browser keeps no subject. */
 const accountOf = async (provider: Provider, sub: string): Promise<string> => b64u(await sha256(utf8(provider + "|" + sub)));
 
@@ -84,6 +92,7 @@ export class BrowserDevice {
   private readonly doFetch: typeof fetch;
   private readonly checkToken?: ReturnType<typeof tokenChecker>;
   constructor(readonly appId: string, private readonly store: KeyStore, private readonly options: BrowserDeviceOptions) {
+    checkBaseUrl(options.keysUrl);
     this.doFetch = options.fetch ?? ((input, init) => fetch(input, init));
     if (options.identity) this.checkToken = tokenChecker({ ...options.identity, expirySkewSeconds: 0 }, (code) => { throw new BrowserError(code); });
   }
@@ -104,8 +113,11 @@ export class BrowserDevice {
 
   async deleteKey(): Promise<void> { await this.store.delete(); await this.store.deletePending(); }
 
-  /** The value of the Login-Billing-Key header for a request to `url`, signed with the kept key exactly as docs/keyholes.md 11.8. */
+  /** The value of the Login-Billing-Key header for a request to `url`, signed with the kept key exactly as docs/keyholes.md 11.8. Only for the configured origin (keysUrl's): another is origin_invalid, as the other parts give none. */
   async header(method: string, url: string, body?: Uint8Array | string): Promise<string> {
+    let origin: string | undefined;
+    try { origin = new URL(url).origin; } catch { /* refused below */ }
+    if (origin === undefined || origin !== new URL(this.options.keysUrl).origin) throw new BrowserError("origin_invalid");
     const kept = await this.store.get();
     if (!kept) throw new BrowserError("no_key");
     return this.sign(kept, method, url, typeof body === "string" ? utf8(body) : (body ?? new Uint8Array()));

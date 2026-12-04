@@ -1,7 +1,7 @@
 // The team model in a browser (docs/team.md, contract 1.64 section 12): TeamDevice (the calls of one membership), InvitePage (the rotating join QR), the lbt1 / lbi1 link parsers and the team key stores.
 // WebCrypto and plain JS only. The recovery key R lives only while an add is signed (its scalar is zeroed at once), the data keys only in memory until wipe(). Nothing is logged and errors carry codes only.
 import { b64u, BrowserError, fromB64u, randomBytes, sha256, utf8 } from "./codec.js";
-import { buf, claims, EC, isLowS, JOIN, KEY_HEADER, lowS, rawPub, signedHeader, type Provider } from "./device.js";
+import { buf, checkBaseUrl, claims, EC, isLowS, JOIN, KEY_HEADER, lowS, rawPub, signedHeader, type Provider } from "./device.js";
 import { runIdb } from "./keystore.js";
 import { qrSvg } from "./qr.js";
 import { browserHost, checkRedirect, startRedirect, takeRedirect, type Pending, type RedirectHost, type RedirectOptions } from "./signin.js";
@@ -249,6 +249,7 @@ export class TeamDevice {
   private readonly dk = new Map<string, Map<number, Uint8Array>>();
   private offsetMs = 0;
   constructor(readonly appId: string, private readonly store: TeamKeyStore, private readonly options: TeamDeviceOptions) {
+    checkBaseUrl(options.teamUrl); checkBaseUrl(options.keysUrl);
     this.doFetch = options.fetch ?? ((input, init) => fetch(input, init));
   }
 
@@ -268,7 +269,9 @@ export class TeamDevice {
    */
   async header(team: string, method: string, url: string, body?: Uint8Array | string): Promise<string | undefined> {
     const m = await this.store.find(team);
-    if (!m || new URL(url).origin !== new URL(this.options.teamUrl).origin) return undefined;
+    let same = false;
+    try { same = new URL(url).origin === new URL(this.options.teamUrl).origin; } catch { /* not a URL: no header */ }
+    if (!m || !same) return undefined;
     return signedHeader(this.appId, m.pair, method, url, typeof body === "string" ? utf8(body) : (body ?? new Uint8Array()), undefined, this.offsetMs);
   }
 
@@ -619,7 +622,7 @@ const REFRESH_MS = 300_000;
 export class InvitePage {
   private timer: ReturnType<typeof setInterval> | undefined;
   private link: string | undefined;
-  constructor(private readonly o: InvitePageOptions) {}
+  constructor(private readonly o: InvitePageOptions) { checkBaseUrl(o.teamUrl); }
 
   private async refresh(): Promise<void> {
     let r: Response;

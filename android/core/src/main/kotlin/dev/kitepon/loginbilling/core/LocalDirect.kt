@@ -468,6 +468,16 @@ class LocalListener private constructor(
         await()
     }
 
+    /**
+     * SEC-152: runs [write] only while the request stands (closed: request_gone, past the lifetime: request_expired), as one step with that check, without ending it:
+     * for what is recorded about a reply before the request ends in that reply's own result (the add, the outcome).
+     */
+    @Synchronized fun commitIfOpen(write: () -> Unit) {
+        if (closed.get()) throw LoginBillingException("request_gone")
+        if (!clock.instant().isBefore(expiresAt)) throw LoginBillingException("request_expired")
+        write()
+    }
+
     @Synchronized private fun fail(e: LoginBillingException) {
         if (settled) return
         outcome.completeExceptionally(e); close()

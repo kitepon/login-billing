@@ -1,8 +1,8 @@
-# Function diagram (library 0.30.0, contract 1.67)
+# Function diagram (library 0.30.1, contract 1.69)
 
 Purpose: zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
-Source: the library's public contract (version 1.69; library 0.30.0). This file is the library's own diagram; code follows it. 0.23.0 removed the operator form (server sign-in, pass, check, store verification, web sign-in, handoff) and the self-hosted form (the home part); 0.22.x keeps them for products that have not moved.
+Source: the library's public contract (version 1.69; library 0.30.1). This file is the library's own diagram; code follows it. 0.23.0 removed the operator form (server sign-in, pass, check, store verification, web sign-in, handoff) and the self-hosted form (the home part); 0.22.x keeps them for products that have not moved.
 
 ## Parts
 | Part | Runs in | Owns | Never |
@@ -35,7 +35,7 @@ Not in the library since 0.23.0: server sign-in, pass, check, store verification
 | apple | `AppleWeb.swift` (1.58) | `AppleWebRules(servicesId:, returnURL:)` in `LocalRules.appleWeb`; the web sign-in for a Developer ID Mac: `LoopbackReturn` (NWListener on 127.0.0.1, random path, one return, 10 minutes), the authorize address (response_type `code id_token`, response_mode `fragment`, no scope, nonce, state `<path>.<port>`), the token checked with audience = the Services ID alone; one log line per return (time, fields, Apple's code); the browser opens through `LocalSeams.openBrowser` (`NSWorkspace.open` on macOS only) |
 | apple | `PassStore.swift` | `PassStore`, `KeychainPassStore(service:accessGroup:)` (AfterFirstUnlockThisDeviceOnly, not synchronizable; the data protection keychain), `InMemoryPassStore`: the local record's store; a read error throws |
 | apple | `QRScannerView.swift` (iOS, not Mac Catalyst: VisionKit's DataScannerViewController is unavailable there) | `QRScannerView(onPayload:)`: VisionKit, QR only, hands on only a join link (lbq4 or lbw1, 1.57) or a bare lbq4: that `LocalQR.parse` and `BrowserQR` accept (`scannerAccepts`, compiled on every platform for its tests); other codes are ignored |
-| android core | `Wire.kt` | `WireClient(baseUrl, timeoutMs)`: https base only (http for localhost, 127.0.0.1, [::1]); `request(url, method, body, headers)`; an optional HTTPS wire port takes signed calls after same-origin validation; bodies capped at 64 KB, redirects never followed; `LoginBillingException(code, status)`, `wireJson`, `originOf`, `errorCodeOf` |
+| android core | `Wire.kt` | `WireClient(baseUrl, timeoutMs)`: https base only (http for localhost, 127.0.0.1, [::1]); `request(url, method, body, headers)` (a direct call only to the client's own origin, else `bad_request`; the body as UTF-8); an optional HTTPS wire port takes signed calls after same-origin validation; bodies capped at 64 KB, redirects never followed; `LoginBillingException(code, status)`, `wireJson`, `originOf`, `errorCodeOf` |
 | android core | `Stores.kt` | `PassStore { get, set, delete }`, `MemoryPassStore`, `LibraryFiles(dir)` (atomic file writes): the local record's store |
 | android | `GoogleSignIn.kt` | `GoogleSignIn.idToken(activity, serverClientId, nonce)` -> id token string only |
 | android | `KeystorePassStore.kt` | `KeystorePassStore(context, alias?, storageName)`: AES-GCM key in AndroidKeyStore under `alias` (default `<storageName>_pass_key`), created once (synchronized); the sealed record in noBackupFilesDir/<storageName> (default `login_billing`; a name is `[a-z0-9_]{1,40}`); `libraryFiles(context, storageName)` is that folder; it is deleted only on a missing key or a failed authentication tag |

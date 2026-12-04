@@ -30,6 +30,7 @@ public final class KeychainPassStore: PassStore {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: kCFBooleanFalse as Any, // never iCloud Keychain: the record stays on this device, stated and not left to the default
         ]
         #if os(macOS)
         q[kSecUseDataProtectionKeychain as String] = true

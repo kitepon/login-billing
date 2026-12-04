@@ -26,11 +26,25 @@ class WireClientTest : ServerTest() {
     }
 
     @Test fun anUnreachableHostIsOnlyACode() = runBlocking {
+        val url = server.url("/a").toString()
         server.close()
-        val e = failure { wire.request("http://127.0.0.1:1/a") }
+        val e = failure { wire.request(url) }
         assertEquals("unreachable", e.code)
         assertEquals("unreachable", e.message)
         assertFalse(e.toString().contains("127.0.0.1"))
+    }
+
+    @Test fun aDirectCallGoesOnlyToTheClientsOwnOrigin() = runBlocking {
+        for (other in listOf("https://other.example/a", "http://127.0.0.1:1/a", "http://localhost.evil.example/a", "not a url")) {
+            assertEquals(other, "bad_request", failure { wire.request(other) }.code)
+        }
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun aBodyWithNonAsciiTextIsSentAsUtf8() = runBlocking {
+        server.enqueue(reply(200, "{}"))
+        wire.request(server.url("/a").toString(), "POST", "{\"name\":\"日本語é\"}")
+        assertEquals("{\"name\":\"日本語é\"}", server.takeRequest().body!!.utf8())
     }
 
     @Test fun redirectIsNotFollowed() = runBlocking {
@@ -40,7 +54,7 @@ class WireClientTest : ServerTest() {
     }
 
     @Test fun baseUrlMustBeHttpsExceptForLocalHosts() {
-        for (bad in listOf("http://app.example/auth/v1", "ftp://app.example", "app.example/auth", "https:///x", "http://localhost.evil.example/a", "")) {
+        for (bad in listOf("http://app.example/auth/v1", "ftp://app.example", "app.example/auth", "https:///x", "http://localhost.evil.example/a", "ftp://localhost/a", "file://localhost/a", "")) {
             assertEquals(bad, "bad_request", try { WireClient(bad); "accepted" } catch (e: LoginBillingException) { e.code })
         }
         for (ok in listOf("https://app.example/auth/v1", "http://localhost:8080/a", "http://127.0.0.1/a", "http://[::1]:3000/a", "HTTPS://App.Example")) WireClient(ok)

@@ -1,4 +1,4 @@
-# Data flow (library 0.30.0, contract 1.67; states in docs/state-diagram.md)
+# Data flow (library 0.30.1, contract 1.69; states in docs/state-diagram.md)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
