@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Kitepon.LoginBilling</RootNamespace>
     <PackageId>Kitepon.LoginBilling.Android</PackageId>
-    <Version>0.30.4</Version>
+    <Version>0.30.5</Version>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/kitepon/login-billing</RepositoryUrl>
     <Authors>kitepon</Authors>

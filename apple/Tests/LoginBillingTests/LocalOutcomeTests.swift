@@ -34,6 +34,8 @@ import Testing
         let o = try await outcome(via, wanting, request) { LF.reply($0, jws: LF.jws("another app"), add: add) }
         #expect(o == LocalOutcome(add: add, paid: nil, refused: "not_this_app") && o.joined)
         #expect(request.add == add)
+        let own = LocalSignIn(provider: "google", account: DeviceKeys.accountHash(provider: "google", subject: "acct-1"))
+        #expect(await wanting.keptSignIn() == own) // 1.71: joined keeps its own sign-in also when the proof is refused
         #expect(await LF.code { _ = try await request.awaitPaid() } == (via == .take ? "not_this_app" : "request_gone")) // awaitPaid still throws the proof's own code (over the LAN the one reply was awaitOutcome's)
     }
 
@@ -52,6 +54,9 @@ import Testing
         let request = try await wanting.makeRequest(provider: "google")
         let o = try await outcome(via, wanting, request) { LF.reply($0, add: add) }
         #expect(o == LocalOutcome(add: add, paid: LocalPaid(productId: "monthly", until: LF.goodUntil, store: "apple"), refused: nil) && o.joined)
+        let own = LocalSignIn(provider: "google", account: DeviceKeys.accountHash(provider: "google", subject: "acct-1"))
+        #expect(await wanting.keptSignIn() == own)
+        #expect(await wanting.paidUntil() != nil) // 1.71
         if via == .take { #expect(try await request.awaitPaid() == o.paid) } // awaitPaid answers the same purchase
     }
 
@@ -61,6 +66,9 @@ import Testing
         let request = try await wanting.makeRequest(provider: "google")
         let o = try await outcome(via, wanting, request) { LF.reply($0, s: "none", jws: nil, add: add) }
         #expect(o == LocalOutcome(add: add, paid: nil, refused: nil) && o.joined)
+        let own = LocalSignIn(provider: "google", account: DeviceKeys.accountHash(provider: "google", subject: "acct-1"))
+        #expect(await wanting.keptSignIn() == own)
+        #expect(await wanting.paidUntil() == nil) // 1.71: joined keeps its own sign-in, buys nothing
     }
 
     // (5) a form without keyholes: paid, not joined
@@ -77,6 +85,7 @@ import Testing
         let request = try await wanting.makeRequest(provider: "google")
         let o = try await outcome(via, wanting, request) { LF.reply($0, jws: LF.jws("another app")) }
         #expect(o == LocalOutcome(add: nil, paid: nil, refused: "not_this_app") && !o.joined)
+        #expect(await wanting.keptSignIn() == nil) // 1.37: no counted add, nothing kept
     }
 
     // (6) no reply taken: still thrown

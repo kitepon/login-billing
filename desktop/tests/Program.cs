@@ -701,7 +701,7 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                 var app63 = "dev.example.wanting";
                 var addJson = good.ToJson();
                 // kind: apple | google | none; the phone's pt is honest for the add; via: "lan" (the phone connects) or "take" (the return link). Code: the error when no outcome was answered.
-                async Task<(LocalOutcome? Out, string? Code, string? Back, LocalRequest Req)> OutRun(LocalKeyholes? setup, string kind, JsonNode? addNode, LocalConfig? cfg, string via, Func<string, string>? pt = null)
+                async Task<(LocalOutcome? Out, string? Code, string? Back, LocalRequest Req, DesktopLocal Local)> OutRun(LocalKeyholes? setup, string kind, JsonNode? addNode, LocalConfig? cfg, string via, Func<string, string>? pt = null)
                 {
                     var local = NewLocal(kh: setup, cfg: (cfg ?? config) with { AppId = app63 });
                     var req = await local.MakeRequestAsync("google", OpenBrowser);
@@ -720,7 +720,7 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                     string? code = null;
                     try { o = await taking; } catch (LoginBillingException e) { code = e.Code; }
                     if (via == "take") { try { Check((await waiting).Equals(o), "1.63 local form: the wait answers the outcome the take answered"); } catch (LoginBillingException) { } }
-                    return (o, code, (await phone).Item2, req);
+                    return (o, code, (await phone).Item2, req, local);
                 }
                 var noRules = config with { Apple = null };
                 var noProducts = config with { Apple = config.Apple! with { Products = [] } };
@@ -734,10 +734,13 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                     Check(r3.Out is { Joined: true, Refused: null, Paid.ProductId: "monthly" } && r3.Out.Add == good && r3.Req.Add == good, "1.63 local form (" + via + "): a paid reply with an add answers Joined and the purchase");
                     var r4 = await OutRun(kh, "none", addJson, null, via);
                     Check(r4.Out is { Joined: true, Paid: null, Refused: null } && r4.Out.Add == good && r4.Code is null, "1.63 local form (" + via + "): a none reply with an add answers Joined, no purchase, no refusal");
+                    var own71 = new LocalSignIn("google", Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("google:subject-A"))));
+                    Check(r1.Local.KeptSignIn() == own71 && r2.Local.KeptSignIn() == own71 && r3.Local.KeptSignIn() == own71 && r4.Local.KeptSignIn() == own71 && r4.Local.PaidUntil() is null, "1.71 local form (" + via + "): a joined device (none reply, paid reply, refused proof) keeps its own sign-in in the same step; the none reply buys nothing");
                 }
                 var r5 = await OutRun(null, "apple", addJson, null, "lan");
                 Check(r5.Out is { Joined: false, Add: null, Refused: null, Paid.ProductId: "monthly" }, "1.63 local form: a form without keyholes and a paid reply answers not Joined and the purchase");
                 var r5b = await OutRun(kh, "apple", null, noRules, "lan");
+                Check(r5b.Local.KeptSignIn() is null, "1.71 local form: no counted add, nothing kept (1.37)");
                 Check(r5b.Out is { Joined: false, Add: null, Paid: null, Refused: "not_this_app" } && r5b.Back is null, "1.63 local form: a refused proof with no add answers the refusal, not Joined, and the phone hears no taken");
                 // No reply taken: it throws, as AwaitPaidAsync does.
                 var bad = await OutRun(kh, "apple", addJson, noRules, "lan", Honest(addJson, "subject-B"));

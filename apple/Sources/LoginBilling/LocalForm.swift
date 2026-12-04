@@ -276,12 +276,16 @@ public actor LocalForm {
     public func recoverParent(_ provider: String, using client: KeyholeClient) async throws -> KeyholeEntry {
         guard let keys = keyholes?.keys, let pub = try keys.publicKey() else { throw LoginBillingError(code: "no_key") }
         let before = try await client.recovery(key: pub)
-        if before.role == .parent { return before.result }
+        // 1.71: already parent and this key's account is the kept sign-in: as before, no sheet.
+        if before.role == .parent, let s = keptSignin(), let kept = try keys.privateKey(provider: s.provider, subject: s.subject), Keyholes.publicKey(of: kept) == pub { return before.result }
         let nonce = localNonce(prefix: "lbk1-recover", id: Keyholes.newNonce())
         let own = try await identify(provider, nonce: nonce)
         guard let key = try keys.privateKey(provider: provider, subject: own.subject),
               Keyholes.publicKey(of: key) == pub else { throw LoginBillingError(code: "other_account") }
-        return try await client.recover(before, key: pub, provider: provider, subject: own.subject)
+        // 1.71: the checked sign-in is kept (also when the server already shows parent: a device promoted before this repair).
+        let entry = before.role == .parent ? before.result : try await client.recover(before, key: pub, provider: provider, subject: own.subject)
+        try keep(provider, own.subject)
+        return entry
     }
 
     /// Answer a pasted replacement code with a sealed key-only return link after confirmation.
@@ -334,12 +338,12 @@ public actor LocalForm {
         open.server.finish(LoginBillingError(code: "request_gone"))
     }
 
-    private func keep(_ provider: String, _ subject: String) throws {
+    private func keep(_ provider: String, _ subject: String, except: LocalServer? = nil) throws {
         let had = keptSignin()
         let changed = had?.provider != provider || had?.subject != subject
         if changed { try store.delete(Self.paidAccount) }
         try store.write(Self.signinAccount, JSONEncoder().encode(Signin(provider: provider, subject: subject)))
-        if changed { dropRequests() }
+        if changed { dropRequests(except: except) }
     }
 
     private func keptSignin() -> Signin? {
@@ -354,9 +358,10 @@ public actor LocalForm {
     var signedIn: (provider: String, subject: String)? { keptSignin().map { ($0.provider, $0.subject) } }
 
     /// Ends every open request and discards any reply still being checked (1.38, L3).
-    private func dropRequests() {
+    /// [except]: the request whose reply is being settled (it holds its own lock: finishing it here would deadlock, and it ends by its own taken).
+    private func dropRequests(except: LocalServer? = nil) {
         epoch += 1
-        book.dropAll().forEach { $0.finish(LoginBillingError(code: "request_gone")) }
+        book.dropAll().filter { $0 !== except }.forEach { $0.finish(LoginBillingError(code: "request_gone")) }
     }
 
     public func signOutLocal() throws {
@@ -441,7 +446,7 @@ public actor LocalForm {
     func acceptChecked(_ reply: LocalReply, onAdd: @Sendable (Add?) -> Void, onRefused: @Sendable (String?) -> Void = { _ in }) async throws -> LocalPaid? {
         guard let open = book.take(reply.id) else { throw LoginBillingError(code: "request_gone") }
         defer { book.done(reply.id) }
-        let started = epoch
+        var started = epoch
         do {
             // 1.48: a Play proof answers only a Google request
             if reply.s == "google", open.provider != "google" { throw LoginBillingError(code: "request_invalid") }
@@ -449,14 +454,16 @@ public actor LocalForm {
                 let add = await noneAdd(reply, open)
                 // SEC-152: the add is kept only while the request stands: no sign-out or account change since the reply came, not closed, inside its lifetime (one step with the check)
                 guard epoch == started else { throw LoginBillingError(code: "request_gone") }
-                try open.server.settle { onAdd(add) }
+                // 1.71: a none reply whose add counts joins this device: its own sign-in is kept in the same step.
+                try open.server.settle { onAdd(add); if add != nil { try keep(open.provider, open.subject, except: open.server) } }
                 return nil
             }
             guard let pt = reply.pt else { throw LoginBillingError(code: "proof_invalid") }
             let token = try await verify(pt, provider: open.provider, nonce: Self.ptNonce(reply))
             guard token.sub == open.subject else { throw LoginBillingError(code: "other_account") }
             guard epoch == started else { throw LoginBillingError(code: "request_gone") }
-            try open.server.settle { onAdd(checkedAdd(reply.add, open)) } // 1.56: taken as soon as the pt has verified, before the proof is judged; SEC-152: only while the request stands
+            let taken = checkedAdd(reply.add, open)
+            try open.server.settle { onAdd(taken); if taken != nil { try keep(open.provider, open.subject, except: open.server); started = epoch } } // 1.71: joined keeps its sign-in, also when the proof is refused below. 1.56: taken as soon as the pt has verified, before the proof is judged; SEC-152: only while the request stands
             let kept = Kept(s: reply.s, jws: reply.jws, data: reply.data, sig: reply.sig, since: token.iat.timeIntervalSince1970)
             let paid: LocalPaid
             do { paid = try evaluate(kept, now: seams.now()) } catch { if let e = error as? LoginBillingError { try open.server.settle { onRefused(e.code) } }; throw error } // 1.63: the store proof's refusal
@@ -466,7 +473,7 @@ public actor LocalForm {
             // 1.44 F2: the request must still be open at the write: its 10 minutes, a close() or a drop that came while this was checked leave nothing written.
             let record = try JSONEncoder().encode(kept)
             try open.server.settle {
-                try keep(open.provider, open.subject)
+                try keep(open.provider, open.subject, except: open.server)
                 try store.write(Self.paidAccount, record)
             }
             return paid

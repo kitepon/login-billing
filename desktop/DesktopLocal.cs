@@ -370,6 +370,10 @@ public sealed class DesktopLocal
                 if (LocalProofs.VerifyIdentityToken(pt, request.Provider, CachedKeys(request.Provider), config.Audiences, Keyholes.AddNonce(reply.Id, add.Signer), now).Sub != request.OwnSub) return;
             }
             request.Add = add;
+            // 1.71: a reply whose add counts joins this device: the request's own sign-in is kept in the same step (under the gate; same account keeps its accepted reply, another starts empty).
+            var kept = Kept();
+            if (kept?["provider"]?.GetValue<string>() != request.Provider || kept["sub"]?.GetValue<string>() != request.OwnSub)
+                Keep(request.Provider, request.OwnSub, null, null);
         }
         catch (Exception) { }
     }
