@@ -50,8 +50,11 @@ class KeyholeClient(origin: String, private val appId: String, private val keys:
      */
     fun useServerTime(nowMs: Long) = caller.useServerTime(nowMs)
 
-    /** keys/start: this device's key becomes the first keyhole of a new entry, its one parent. 1.49: call it only when the person chooses "start here" on the first device; the library never calls it. */
-    suspend fun start(): KeyholeEntry = entry(post("start", buildJsonObject { put("role", "parent") }))
+    /** keys/start: this device's key becomes the first keyhole of a new entry, its one parent (store-capable device only: parent_unsupported otherwise, 0.30.4). 1.49: call it only when the person chooses "start here" on the first device; the library never calls it. */
+    suspend fun start(): KeyholeEntry {
+        keys.requireStoreCapable() // a plain JVM (Linux) key is never a parent: parent_unsupported
+        return entry(post("start", buildJsonObject { put("role", "parent") }))
+    }
 
     /** The entry and current server-side role of this device's registered key. */
     suspend fun me(): KeyholeEntry = entry(post("me", JsonObject(emptyMap())))

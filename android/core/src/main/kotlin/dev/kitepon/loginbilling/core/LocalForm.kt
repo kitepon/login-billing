@@ -231,6 +231,7 @@ class LocalForm(
     /** Recover the same entry with the registered key and a fresh, read-only check of its bound account. */
     suspend fun recoverParent(provider: String, client: KeyholeClient): KeyholeEntry {
         val keys = keyholes?.keys ?: throw LoginBillingException("no_key")
+        keys.requireStoreCapable()
         val pub = keys.current()?.pub() ?: throw LoginBillingException("no_key")
         val before = client.recovery(pub)
         if (before.role == "parent") return before.result()
@@ -246,6 +247,7 @@ class LocalForm(
 
     /** Answer a pasted replacement code with a sealed key-only return link after confirmation. */
     suspend fun answerReplacementCode(text: String, confirm: suspend (role: String) -> Boolean): String? {
+        keyholes?.keys?.requireStoreCapable()
         val code = parseCode(text)
         val w = code.wantingAppId ?: throw LoginBillingException("request_invalid")
         val target = code.deviceKey ?: throw LoginBillingException("request_invalid")
@@ -296,6 +298,7 @@ class LocalForm(
      * 1.62: [wantingAppId] is the app id the return link opens (the code's w); null keeps this app's own id. One that does not fit an app id is bad_request, before any sheet.
      */
     suspend fun makeRequest(provider: String, handOver: Boolean = false, parentAppId: String? = null, wantingAppId: String? = null): LocalRequest {
+        if (handOver) keyholes?.keys?.requireStoreCapable() // a plain JVM (Linux) key is never a parent: parent_unsupported, before any sheet
         if (provider != "google" && provider != "apple") throw LoginBillingException("bad_request")
         if (wantingAppId != null && !JOIN_APP_ID.matches(wantingAppId)) throw LoginBillingException("bad_request")
         if (provider == "apple" && (appleTokens == null || config.appleWeb == null)) throw LoginBillingException("provider_unsupported")

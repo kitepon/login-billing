@@ -20,7 +20,7 @@ class KeyholeClientTest : ServerTest() {
     private val now = 1_795_000_000_000L
     private val clock = Clock.fixed(Instant.ofEpochMilli(now), ZoneOffset.UTC)
     private val origin = Keyholes.origin(server.url("/").toString())!!
-    private val keys = MemoryDeviceKeys().also { it.keyFor("google", "sub-1") }
+    private val keys = MemoryDeviceKeys(storeCapable = true).also { it.keyFor("google", "sub-1") }
     private val client = KeyholeClient(origin, appId, keys, wire, clock)
     private val pub = keys.current()!!.pub()
 
@@ -48,7 +48,7 @@ class KeyholeClientTest : ServerTest() {
     }
 
     @Test fun sendAddPostsTheAddAsItIs() = runBlocking {
-        val parent = MemoryDeviceKeys().also { it.keyFor("apple", "p") }.current()!!
+        val parent = MemoryDeviceKeys(storeCapable = true).also { it.keyFor("apple", "p") }.current()!!
         val add = Keyholes.signAdd(appId, parent, pub, "child", now)
         server.enqueue(reply(200, """{"entry":"E","role":"child"}"""))
         assertEquals(KeyholeEntry("E", "child"), client.sendAdd(add))

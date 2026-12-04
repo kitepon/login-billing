@@ -34,7 +34,15 @@ interface DeviceKeys {
 
     /** The product's account deletion calls this after leave. Nothing kept is deleted already. */
     fun deleteKey()
+
+    /**
+     * True only for a store-capable device (the Android part): only then may this key become a parent (start, handOver, recoverParent, answerReplacementCode).
+     * A Linux or other plain JVM key is never a parent: those calls refuse with parent_unsupported. Only the Android part says true.
+     */
+    val storeCapable: Boolean get() = false
 }
+
+internal fun DeviceKeys.requireStoreCapable() { if (!storeCapable) throw LoginBillingException("parent_unsupported") }
 
 /** One key slot with its account; a store supplies only [read], [make] and [clear]. */
 abstract class SlotDeviceKeys : DeviceKeys {
@@ -70,8 +78,8 @@ abstract class SlotDeviceKeys : DeviceKeys {
     @Synchronized override fun deleteKey() = clear()
 }
 
-/** For tests. */
-class MemoryDeviceKeys : SlotDeviceKeys() {
+/** For tests. [storeCapable] true plays an Android device. */
+class MemoryDeviceKeys(override val storeCapable: Boolean = false) : SlotDeviceKeys() {
     private var slot: Slot? = null
     override fun read() = slot
     override fun make(account: String): DeviceKey {
