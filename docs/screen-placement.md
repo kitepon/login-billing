@@ -15,7 +15,7 @@ Two direct choices side by side, with **no gate before them**. `KeptSignIn()` or
 2. Tapping the chosen vendor calls `makeRequest(provider)` **once**, directly. Never call `signInLocal` first: `makeRequest` makes the one fresh sign-in itself and then shows the QR, and a copyable code beside it.
 3. **Beside the QR, always show a copyable code** (the next section), and the guidance: 「親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。」 / "Scan this QR code with the camera of your parent device (we recommend the smartphone you use for purchases)." The same line stands on the local form's QR (contract section 10).
 4. When the parent approves and the reply carries an `add`, the child hands it on with `sendAdd` and is in the entry.
-5. To hand the parent role from a working parent to a new phone, offer `makeRequest(provider, handOver = true)` on the join or hand-over path (the current parent reads it; the old phone becomes a child, every other child stays).
+5. To hand the parent role from a working parent to a new store-capable phone (iPhone, iPad, Mac, Android; the desktop part has no `handOver`), offer `makeRequest(provider, handOver = true)` on the join or hand-over path (the current parent reads it; the old phone becomes a child, every other child stays).
 
 ```
 Layer 1 (main login)                     Layer 2 (child join)
@@ -31,7 +31,7 @@ Layer 1 (main login)                     Layer 2 (child join)
 The Owner, 2026-12-04: 「QRコードを出す時、文字列コードもコピーできるように必ず出すようにガイドラインを更新してくれ。カメラがない時とかへの対応だ。」 The rule is one sentence: **QRの横に、コピーできるコードを出す。** / Beside every QR, show a code the person can copy. No library change: this is a guideline for products.
 
 ## Clients that are not store devices (Web, Windows, Linux)
-These cannot be the paying parent. Leave out the Layer 1 parent button and show only the child path: choose Apple or Google, one sign-in, the QR with a copyable code (Web: `startRequest` / `finishRequest`, docs/keyholes.md; desktop: `MakeRequestAsync`).
+These can never be a parent (0.30.2: no recover, no hand-over, no pasted-code answer exist in the Web and desktop parts). Leave out the Layer 1 parent button and show only the child path: choose Apple or Google, one sign-in, the QR with a copyable code (Web: `startRequest` / `finishRequest`, docs/keyholes.md; desktop: `MakeRequestAsync`).
 
 ## Configuration both layers need across operating systems
 - **Android** signing in with Apple: set `LocalConfig.AppleWeb` (the Services ID and the return page `https://login-billing.kitepon.dev/apple-return`) wherever the device makes an Apple request; register that address as a Return URL on the Services ID.
@@ -50,8 +50,8 @@ These cannot be the paying parent. Leave out the Layer 1 parent button and show 
 
 Every product that adopts the library MUST implement all three:
 1. **Warning, strong disclaimer, privacy-policy reason and child-registration recommendation at purchase time**, before the store purchase or subscription is completed. Say plainly that if the parent and all child devices are lost, the server-side data cannot be recovered, and **say why: this is our privacy protection policy of holding zero personally identifiable information on our servers, whether it is encrypted or unencrypted** (「運営サーバーに個人を特定できる情報を、暗号化の有無にかかわらず一切持たないという個人情報保護の方針のため」). Then strongly recommend registering at least one child device so that it can be promoted to parent if the parent is lost or broken.
-2. **QR parent handover**, `makeRequest(provider, handOver = true)`, for a replacement while the old parent still works: the new phone shows its QR with a copyable code, the old parent reads it or takes the pasted text, the same entry and all other children stay.
-3. **Child-to-parent promotion**, `recoverParent` (11.13): any registered child signs in again with its bound Apple or Google account and takes the parent role when the old parent is lost or broken, then admits or hands over to the replacement phone. Tell the person that this signs out the former parent devices.
+2. **QR parent handover**, `makeRequest(provider, handOver = true)` (store-capable phones only), for a replacement while the old parent still works: the new phone shows its QR with a copyable code, the old parent reads it or takes the pasted text, the same entry and all other children stay.
+3. **Child-to-parent promotion**, `recoverParent` (11.13), on iPhone, iPad, Mac and Android only: a registered child on one of those signs in again with its bound Apple or Google account and takes the parent role when the old parent is lost or broken, then admits or hands over to the replacement phone. Tell the person that this signs out the former parent devices.
 
 Where a product differs: a product whose server the user hosts (such as BellTeam) still ships rules 2 and 3 for device roles and explains how local server access and store restoration work; a team-model product (section 12) uses section 12's member recovery plus the purchase-time notice. The wording and layout are the product's; the three duties are not optional.
 

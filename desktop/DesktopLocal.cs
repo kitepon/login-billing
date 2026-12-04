@@ -29,7 +29,7 @@ public sealed record LocalConfig(IReadOnlyList<string> Audiences, string GoogleC
 
 /// <summary>
 /// 1.47 (docs/keyholes.md section 10): what makes a request carry this device's keyhole. <paramref name="AppId"/>: the product's app id (the add's signed text); <paramref name="Keys"/>: the device's key.
-/// 1.49: no role here: the hello asks for child, or parent with MakeRequestAsync(handOver: true); the server knows an entry's one parent.
+/// 1.49: no role here: the hello asks for child, never a parent (a Windows or Linux device cannot be one); the server knows an entry's one parent.
 /// 1.48 (11.2): <paramref name="Leave"/> is the product's <see cref="KeyholeClient.LeaveAsync"/>; each sign-in this part makes runs <see cref="DeviceKeys.ForAccountAsync"/> with it, so another account leaves with the old key first (none given: the old key is deleted with no server call).
 /// </summary>
 public sealed record LocalKeyholes(string AppId, DeviceKeys Keys, Func<Task>? Leave = null);
@@ -182,43 +182,6 @@ public sealed class DesktopLocal
         }
     }
 
-    /// <summary>Recovers the same entry with the registered key and a fresh, read-only check of its bound account.</summary>
-    public async Task<KeyholeEntry> RecoverParentAsync(string provider, KeyholeClient client, Func<Uri, Task>? openBrowser = null, CancellationToken ct = default)
-    {
-        var keys = keyholeSetup?.Keys ?? throw new LoginBillingException("no_key");
-        var pub = keys.Pub ?? throw new LoginBillingException("no_key");
-        var snapshot = await client.RecoveryAsync(pub, ct).ConfigureAwait(false);
-        if (snapshot.Result.Role == "parent") return snapshot.Result;
-        var nonce = LocalProofs.Nonce("lbk1-recover", Keyholes.NewNonce());
-        var (_, identity) = await IdentifyAsync(provider, nonce, openBrowser, ct).ConfigureAwait(false);
-        var account = DeviceKeys.AccountHash(provider, identity.Sub);
-        if (keys.With((_, current) => current, account) != pub) throw new LoginBillingException("other_account");
-        return await client.RecoverAsync(snapshot, pub, account, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>Answers a pasted replacement code with a sealed key-only return link after confirmation.</summary>
-    public async Task<string?> AnswerReplacementCodeAsync(string text, Func<string, Task<bool>> confirm, Func<Uri, Task>? openBrowser = null, CancellationToken ct = default)
-    {
-        var code = LocalWire.ParseCode(text);
-        if (code.DeviceKey is not { } target || code.Role is not { } role || code.WantingAppId is not { } w)
-            throw new LoginBillingException("request_invalid");
-        var provider = LocalProofs.IdentityProvider(code.Token);
-        var id = code.Qr.Id;
-        var subject = LocalProofs.VerifyIdentityToken(code.Token, provider, await KeysAsync(provider, ct).ConfigureAwait(false), config.Audiences, code.IdentityNonce, Clock()).Sub;
-        var setup = keyholeSetup ?? throw new LoginBillingException("no_key");
-        var account = DeviceKeys.AccountHash(provider, subject);
-        var pub = setup.Keys.With((_, current) => current, account) ?? throw new LoginBillingException("other_account");
-        if (!await confirm(role).ConfigureAwait(false)) return null;
-        var (token, identity) = await IdentifyAsync(provider, Keyholes.AddNonce(id, pub), openBrowser, ct).ConfigureAwait(false);
-        if (identity.Sub != subject) throw new LoginBillingException("other_account");
-        var add = setup.Keys.With((key, current) => current == pub
-            ? Keyholes.SignAdd(key, setup.AppId, target, role, Clock().ToUnixTimeMilliseconds()) : null, account)
-            ?? throw new LoginBillingException("account_changed");
-        var reply = new JsonObject { ["v"] = 1, ["id"] = id, ["s"] = "none", ["pt"] = token, ["add"] = add.ToJson() };
-        var sealedReply = LocalWire.Seal(code.Qr.Key, id, "reply", reply.ToJsonString());
-        return LocalWire.JoinLink(w, "lbr1:" + id + "." + Base64Url.EncodeToString(sealedReply.AsSpan(4)));
-    }
-
     private Task<(string Token, IdentityClaims Claims)> IdentifyAsync(string provider, string nonce, Func<Uri, Task>? openBrowser, CancellationToken ct) =>
         provider switch
         {
@@ -271,10 +234,9 @@ public sealed class DesktopLocal
     /// when that provider or subject is not the kept one, accepting the reply replaces the kept sign-in (1.38). "apple" without <see cref="LocalConfig.AppleServicesId"/>: NotSupportedException.
     /// Listens on this device's private addresses. No private address: unreachable_same_wifi at once ("put both on the same network (the same LAN), marked as a private network").
     /// </summary>
-    /// <param name="handOver">1.49: true asks the parent to hand its role to this device (the person's own choice); false (the default) asks to be a child.</param>
     /// <param name="parentAppId">1.60: the app id the join code is addressed to (the app that will answer); null takes this device's own app id (config, else the keyholes'); with neither, <see cref="LocalRequest.Code"/> is null.</param>
     /// <param name="wantingAppId">1.62: the app id the return link opens (the code's w); null takes this device's own app id. One that does not fit an app id (1 to 128 of A-Z a-z 0-9 . _ -) is an ArgumentException, before any sign-in. The QR stays this device's own app.</param>
-    public async Task<LocalRequest> MakeRequestAsync(string provider, Func<Uri, Task>? openBrowser = null, CancellationToken ct = default, bool handOver = false, string? parentAppId = null, string? wantingAppId = null)
+    public async Task<LocalRequest> MakeRequestAsync(string provider, Func<Uri, Task>? openBrowser = null, CancellationToken ct = default, string? parentAppId = null, string? wantingAppId = null)
     {
         if (provider is not ("google" or "apple")) throw new ArgumentException("provider", nameof(provider));
         if (wantingAppId is not null && !LocalWire.AppIdFits(wantingAppId)) throw new ArgumentException("wantingAppId", nameof(wantingAppId));
@@ -290,7 +252,7 @@ public sealed class DesktopLocal
         var (token, claims) = provider == "google" ? await GoogleTokenAsync(LocalProofs.Nonce("lbl2", id), openBrowser, ct).ConfigureAwait(false) : await AppleTokenAsync(LocalProofs.Nonce("lbl2", id), openBrowser, ct).ConfigureAwait(false);
         // 1.48 (11.2): after the token verified, the key of this sign-in's account (another account leaves first); its pub is the hello's k. 1.48 K2: h covers k and r too.
         var pub = await SwitchKeyAsync(provider, claims.Sub, ct).ConfigureAwait(false);
-        var role = pub is null ? null : handOver ? "parent" : "child";
+        var role = pub is null ? null : "child"; // never a parent: a Windows or Linux device cannot hold the paid role
         var request = new LocalRequest(id, RandomNumberGenerator.GetBytes(16), provider, token, Keyholes.HelloHash(token, pub, role), claims.Sub,
             addresses, Clock() + Lifetime, Lifetime, OpenTimeout, async (r, c) => { await KeysAsync(provider, c).ConfigureAwait(false); return Accept(r); }, Release, AcceptConnection,
             pub, role, parentAppId, ownAppId, wantingAppId);

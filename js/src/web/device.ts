@@ -4,7 +4,6 @@ import { b64u, BrowserError, fromB64u, randomBytes, sha256, utf8 } from "./codec
 import type { KeyStore, StoredKey } from "./keystore.js";
 import { qrSvg } from "./qr.js";
 import { browserHost, checkRedirect, startRedirect, takeRedirect, type Pending, type RedirectHost, type RedirectOptions } from "./signin.js";
-import { tokenChecker, type TokenRules } from "../identity.js";
 
 export type Provider = "google" | "apple";
 export type Role = "parent" | "child";
@@ -73,8 +72,6 @@ export interface BrowserDeviceOptions {
   /** The product's keys routes up to and including the slash (for example https://api.example.com/p/keys/); me() and leave() post to <keysUrl>me and <keysUrl>leave. */
   keysUrl: string;
   fetch?: typeof fetch;
-  /** Client IDs accepted in recovery and code replies; fetch, when set, is for provider public keys only. */
-  identity?: Pick<TokenRules, "audiences" | "fetch">;
   /** 1.67: the page's sessionStorage, location and address bar; the browser's own when not given. */
   redirect?: RedirectHost;
 }
@@ -90,11 +87,9 @@ export interface BrowserRequest {
 
 export class BrowserDevice {
   private readonly doFetch: typeof fetch;
-  private readonly checkToken?: ReturnType<typeof tokenChecker>;
   constructor(readonly appId: string, private readonly store: KeyStore, private readonly options: BrowserDeviceOptions) {
     checkBaseUrl(options.keysUrl);
     this.doFetch = options.fetch ?? ((input, init) => fetch(input, init));
-    if (options.identity) this.checkToken = tokenChecker({ ...options.identity, expirySkewSeconds: 0 }, (code) => { throw new BrowserError(code); });
   }
 
   private rawPub(key: CryptoKey): Promise<string> { return rawPub(key); }
@@ -132,30 +127,10 @@ export class BrowserDevice {
 
   private sign(kept: StoredKey, method: string, url: string, body: Uint8Array): Promise<string> { return signedHeader(this.appId, kept.pair, method, url, body); }
 
-  private async post(route: "me" | "leave" | "recovery" | "recover", body = "{}", kept?: StoredKey): Promise<Response> {
+  private async post(route: "me" | "leave", body = "{}", kept?: StoredKey): Promise<Response> {
     const url = this.options.keysUrl + route;
     const keyHeader = kept ? await this.sign(kept, "POST", url, utf8(body)) : await this.header("POST", url, body);
     return this.doFetch(url, { redirect: "error", method: "POST", headers: { "content-type": "application/json", [KEY_HEADER]: keyHeader }, body });
-  }
-
-  private async checkedAccount(provider: Provider, token: string, nonce: string): Promise<string> {
-    if (provider !== "google" && provider !== "apple") throw new BrowserError("provider_invalid");
-    if (!this.checkToken) throw new BrowserError("identity_not_configured");
-    return accountOf(provider, (await this.checkToken(provider, token, nonce)).sub);
-  }
-
-  private async requireKept(kept: StoredKey, pub: string): Promise<StoredKey> {
-    const now = await this.store.get();
-    if (!now || now.account !== kept.account || await this.rawPub(now.pair.publicKey) !== pub) throw new BrowserError("account_changed");
-    return now;
-  }
-
-  private async recoveryResponse(r: Response): Promise<Entry & { parent?: unknown; parents?: unknown }> {
-    const v = (await r.json().catch(() => ({}))) as { entry?: string; role?: Role; parent?: unknown; parents?: unknown; error?: string } | null;
-    if (r.ok && typeof v?.entry === "string" && (v.role === "parent" || v.role === "child")) {
-      return { entry: v.entry, role: v.role, parent: v.parent, parents: v.parents };
-    }
-    throw new BrowserError(typeof v?.error === "string" ? v.error : "request_failed");
   }
 
   private host(): RedirectHost { return this.options.redirect ?? browserHost(); }
@@ -171,76 +146,6 @@ export class BrowserDevice {
       await this.store.deletePending().catch(() => undefined);
       throw e;
     }
-  }
-
-  /** Recover the same entry after a fresh sign-in is checked against the original key's local account binding: this reads the entry, and (when this device is not its parent yet) leaves for the provider; finishRecoverParent completes it. Answers the entry and role at once when this device already is the parent. */
-  async startRecoverParent(o: RedirectOptions): Promise<{ entry: string; role: Role } | undefined> {
-    checkRedirect(this.host(), o);
-    const kept = await this.store.get();
-    if (!kept) throw new BrowserError("no_key");
-    const pub = await this.rawPub(kept.pair.publicKey);
-    const { entry, role, parent, parents } = await this.recoveryResponse(await this.post("recovery", "{}", kept));
-    if (role === "parent") return { entry, role };
-    let expected: { parents: string[] } | { parent: string | null };
-    if (parents !== undefined) {
-      if (!Array.isArray(parents) || !parents.every((p): p is string => typeof p === "string")) throw new BrowserError("request_failed");
-      expected = parents.length > 1 ? { parents } : { parent: parents[0] ?? null };
-    } else {
-      if (parent !== null && typeof parent !== "string") throw new BrowserError("request_failed");
-      expected = { parent };
-    }
-    const nonce = b64u(await sha256(utf8("lbk1-recover|" + b64u(randomBytes(16)))));
-    startRedirect(this.host(), this.pendingKey(), o, "recover", nonce, { entry, expected, pub });
-    return undefined;
-  }
-
-  /** Back on the page after startRecoverParent: the token is checked (other_account, account_changed), then keys/recover. undefined when there is nothing to finish. */
-  async finishRecoverParent(): Promise<{ entry: string; role: Role } | undefined> {
-    const r = await this.returned<{ entry: string; expected: object; pub: string }>("recover");
-    if (!r) return undefined;
-    const kept = await this.store.get();
-    if (!kept) throw new BrowserError("no_key");
-    if (await this.checkedAccount(r.rec.provider, r.token, r.rec.nonce) !== kept.account) throw new BrowserError("other_account");
-    const current = await this.requireKept(kept, r.rec.pub);
-    const confirmed = await this.recoveryResponse(await this.post("recover", JSON.stringify({ entry: r.rec.entry, ...r.rec.expected }), current));
-    return { entry: confirmed.entry, role: confirmed.role };
-  }
-
-  /** A pasted replacement code: its token and role are checked and confirmed, then this tab leaves for the provider to sign the add's nonce; finishAnswerCode seals the return link. false when the confirmation is declined. */
-  async startAnswerCode(text: string, o: RedirectOptions, confirm: (role: Role) => boolean | Promise<boolean>): Promise<boolean> {
-    checkRedirect(this.host(), o);
-    const code = await readReplacementCode(text);
-    const kept = await this.store.get();
-    if (!kept) throw new BrowserError("no_key");
-    const requestNonce = b64u(await sha256(utf8(["lbl2-code", code.id, code.dk, code.r].join("|"))));
-    if (await this.checkedAccount(o.provider, code.t, requestNonce) !== kept.account) throw new BrowserError("other_account");
-    if (!await confirm(code.r)) return false;
-    const signer = await this.rawPub(kept.pair.publicKey);
-    const nonce = b64u(await sha256(utf8("lbp2|" + code.id + "|" + b64u(await sha256(fromB64u(signer))))));
-    startRedirect(this.host(), this.pendingKey(), o, "answer", nonce, { code: { id: code.id, key: b64u(code.key), dk: code.dk, r: code.r, w: code.w }, signer });
-    return true;
-  }
-
-  /** Back on the page after startAnswerCode: the same-account token is checked, the add is signed and the sealed key-only return link is answered. undefined when there is nothing to finish. */
-  async finishAnswerCode(): Promise<string | undefined> {
-    const r = await this.returned<{ code: { id: string; key: string; dk: string; r: Role; w: string }; signer: string }>("answer");
-    if (!r) return undefined;
-    const kept = await this.store.get();
-    if (!kept) throw new BrowserError("no_key");
-    if (await this.checkedAccount(r.rec.provider, r.token, r.rec.nonce) !== kept.account) throw new BrowserError("other_account");
-    const current = await this.requireKept(kept, r.rec.signer);
-    const { code } = r.rec;
-    const issued = Date.now();
-    const statement = ["lbk1", "add", this.appId, code.dk, code.r, String(issued), r.rec.signer].join("\n");
-    const s = b64u(lowS(new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, current.pair.privateKey, buf(utf8(statement))))));
-    const reply = JSON.stringify({ v: 1, id: code.id, s: "none", pt: r.token, add: { key: code.dk, role: code.r, issued, signer: r.rec.signer, s } });
-    const key = await crypto.subtle.importKey("raw", buf(fromB64u(code.key)), "AES-GCM", false, ["encrypt"]);
-    const iv = randomBytes(12);
-    const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: buf(iv), additionalData: buf(utf8("lbl2|" + code.id + "|reply")) }, key, buf(utf8(reply))));
-    const body = new Uint8Array(iv.length + sealed.length);
-    body.set(iv);
-    body.set(sealed, iv.length);
-    return JOIN + code.w + "#lbr1:" + code.id + "." + b64u(body);
   }
 
   /** keys/me: the entry and role of the kept key, or undefined while it is not admitted (not_signed_in). Any other refusal is thrown with the server's code. */
@@ -320,24 +225,4 @@ export class BrowserDevice {
       throw e;
     }
   }
-}
-
-// No LAN addresses are used by a browser. Read only the fields the return link and add need.
-async function readReplacementCode(text: string) {
-  try {
-    if (!text.startsWith(JOIN) || text.length > 16_384) throw new BrowserError("qr_invalid");
-    const [app, fragment, extra] = text.slice(JOIN.length).split("#");
-    if (extra !== undefined || !app || !APP_ID.test(app) || !fragment?.startsWith("lbc1:")) throw new BrowserError("qr_invalid");
-    const encoded = fragment.slice(5);
-    const raw = fromB64u(encoded);
-    if (b64u(raw) !== encoded) throw new BrowserError("qr_invalid");
-    const { v, id, k, t, dk, r, w } = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw)) as Record<string, unknown>;
-    if (v !== 1 || typeof id !== "string" || typeof k !== "string" || typeof t !== "string" || typeof dk !== "string" ||
-        (r !== "child" && r !== "parent") || typeof w !== "string" || !APP_ID.test(w)) throw new BrowserError("qr_invalid");
-    const idBytes = fromB64u(id), key = fromB64u(k), point = fromB64u(dk);
-    if (idBytes.length !== 16 || b64u(idBytes) !== id || key.length !== 16 || b64u(key) !== k ||
-        point.length !== 65 || point[0] !== 4 || b64u(point) !== dk) throw new BrowserError("qr_invalid");
-    await crypto.subtle.importKey("raw", buf(point), EC, false, ["verify"]);
-    return { id, key, t, dk, r: r as Role, w };
-  } catch { throw new BrowserError("qr_invalid"); }
 }
