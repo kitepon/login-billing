@@ -413,9 +413,9 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                 Check(refused, "1.62 local form: a wantingAppId that is no app id is refused, never dropped: " + bad.Length);
             }
             var keys = new DeviceKeys(new MemoryDeviceKeyStore());
-            foreach (var role in new[] { "child", "parent" })
+            foreach (var role in new[] { "child" }) // never "parent": a desktop device cannot hold that role
             {
-                using var withKeys = await NewLocal(addresses: lan, kh: new LocalKeyholes("dev.example.kh", keys)).MakeRequestAsync("google", OpenBrowser, handOver: role == "parent");
+                using var withKeys = await NewLocal(addresses: lan, kh: new LocalKeyholes("dev.example.kh", keys)).MakeRequestAsync("google", OpenBrowser);
                 var bound = await withKeys.BoundCodeAsync();
                 var kc = LocalWire.ParseCode(bound);
                 Check(withKeys.Code is null && kc.DeviceKey == keys.Pub && kc.Role == role && kc.WantingAppId == "dev.example.kh" && bound.StartsWith(LocalWire.JoinPrefix + "dev.example.kh#lbc1:"), "1.60 local form: with keyholes the code carries the hello's dk and r (" + role + ") and the keyholes' app id");
@@ -585,54 +585,6 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             Check(JsonNode.Parse(Base64Url.DecodeFromChars(fiveReq.Qr.AsSpan(5)))!["a"]!.AsArray().Count == 4 && lines.SequenceEqual(["login-billing local: 1 private addresses left out of the QR (at most 4)"]), "0.22.1 local form: more than four addresses: four in the QR and the rest logged as a count, no address");
         }
 
-        // 1.65: an existing device can recover read-only, then hand a replacement a sealed reply.
-        {
-            const string app = "dev.example.app";
-            var device = new DeviceKeys(new MemoryDeviceKeyStore());
-            var child = await device.ForAccountAsync("google", "subject-A");
-            var previous = await new DeviceKeys(new MemoryDeviceKeyStore()).ForAccountAsync("google", "subject-A");
-            var second = await new DeviceKeys(new MemoryDeviceKeyStore()).ForAccountAsync("google", "subject-A");
-            var parents = new JsonArray(previous, second);
-            var recovered = false;
-            var keyTransport = new FakeHttp((request, body) =>
-            {
-                Check(request.Headers.GetValues("Login-Billing-Key").Single().StartsWith("v1 k=" + child + " "), "1.65: recovery is signed with the existing key");
-                if (request.RequestUri!.AbsolutePath.EndsWith("/recovery"))
-                    return Reply(200, new JsonObject { ["entry"] = "old-entry", ["role"] = "child", ["parents"] = parents.DeepClone() }.ToJsonString());
-                Check(JsonNode.DeepEquals(JsonNode.Parse(body), new JsonObject { ["entry"] = "old-entry", ["parents"] = parents.DeepClone() }), "1.66: recovery body carries the entry and both old parents");
-                recovered = true;
-                return Reply(200, "{\"entry\":\"old-entry\",\"role\":\"parent\"}");
-            });
-            var local = NewLocal(kh: new LocalKeyholes(app, device));
-            var client = new KeyholeClient(new Uri("https://api.example.com"), app, device, keyTransport);
-            signSub = "wrong-account";
-            var wrong = await Fails(() => local.RecoverParentAsync("google", client, OpenBrowser));
-            signSub = "subject-A";
-            Check(wrong.Code == "other_account" && !recovered && local.KeptSignIn() is null && device.Pub == child, "1.65: another account leaves the registration and local state alone");
-            Check(await local.RecoverParentAsync("google", client, OpenBrowser) == new KeyholeEntry("old-entry", "parent") &&
-                recovered && local.KeptSignIn() is null && device.Pub == child, "1.65: recovery keeps the entry and bound key");
-
-            var replacement = new DeviceKeys(new MemoryDeviceKeyStore());
-            var target = await replacement.ForAccountAsync("google", "subject-A");
-            var replacementForm = NewLocal(addresses: () => [IPAddress.Parse("192.168.1.10")], kh: new LocalKeyholes(app, replacement));
-            using var request = await replacementForm.MakeRequestAsync("google", OpenBrowser, handOver: true);
-            var code = await request.BoundCodeAsync();
-            var fields = LocalWire.ParseCode(code);
-            var id = fields.Qr.Id;
-            foreach (var (key, role) in new[] { (target, "child"), (previous, "parent") })
-            {
-                var altered = LocalWire.MakeCode(app, id, fields.Qr.Key, fields.Qr.Addresses, fields.Qr.Port, fields.Token, key, role, app)!;
-                var asked = false;
-                Check((await Fails(() => local.AnswerReplacementCodeAsync(altered, _ => { asked = true; return Task.FromResult(true); }, OpenBrowser))).Code == "other_request" &&
-                    !asked, "1.66: a changed key or role fails before confirmation");
-            }
-            var link = await local.AnswerReplacementCodeAsync(code, role => Task.FromResult(role == "parent"), OpenBrowser);
-            var reply = LocalReply.Parse(LocalWire.Open(fields.Qr.Key, id, "reply", LocalWire.ParseReturn(link!).Sealed));
-            Check(reply.Store == "none" && reply.Add is { Role: "parent" } add && add.Key == target && add.Signer == child &&
-                LocalProofs.VerifyIdentityToken(reply.Pt!, "google", JsonNode.Parse(jwksText)!, config.Audiences, Keyholes.AddNonce(id, child), now).Sub == "subject-A",
-                "1.65: the scanner-free reply carries the target's add and account-bound token");
-        }
-
         // 1.47 section 10, 1.48 K1 and K2: the hello carries k and r when the part has keyholes, and h covers them; a parent phone's add in the reply is checked and exposed as request.Add, behind a pt made with the add's nonce, and ignored when it is not for this key and role or does not verify.
         {
             const string khApp = "dev.example.app";
@@ -647,10 +599,10 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             Func<string, string> Honest(JsonNode? addNode, string sub = "subject-A") => id => Jwt(androidClient, SignerOf(addNode) is { } sg && Keyholes.IsPoint(sg) ? Keyholes.AddNonce(id, sg) : LocalProofs.Nonce("lbp2", id), sub);
             Func<string, string> Plain(string sub = "subject-A") => id => Jwt(androidClient, LocalProofs.Nonce("lbp2", id), sub);
             // pt: how the phone makes its token (null: it sends none, only for a "none" reply).
-            async Task<(LocalRequest Req, JsonNode Hello, string Outcome, string? Hash, string? Back)> KhRun(LocalKeyholes? setup, bool none, JsonNode? addNode, Func<string, string>? pt = null, bool noPt = false, bool handOver = false, LocalConfig? cfg = null)
+            async Task<(LocalRequest Req, JsonNode Hello, string Outcome, string? Hash, string? Back)> KhRun(LocalKeyholes? setup, bool none, JsonNode? addNode, Func<string, string>? pt = null, bool noPt = false, LocalConfig? cfg = null)
             {
                 var local = NewLocal(kh: setup, cfg: cfg);
-                var req = await local.MakeRequestAsync("google", OpenBrowser, handOver: handOver);
+                var req = await local.MakeRequestAsync("google", OpenBrowser);
                 var (id, _, _, hash) = QrOf(req.Qr);
                 var waiting = Wait(req);
                 var token = noPt ? null : (pt ?? Honest(addNode))(id);
@@ -740,9 +692,9 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             // 1.49: the QR is the join link of the keyholes' app id, the lbq4 text in its fragment
             Check(handedQrIsLink(await NewLocal(kh: kh).MakeRequestAsync("google", OpenBrowser)) && LocalWire.JoinLink("dev.example.app", "lbq4:x") == "https://login-billing.kitepon.dev/join/dev.example.app#lbq4:x" && LocalWire.JoinLink("app id with spaces", "lbq4:x") == "lbq4:x" && LocalWire.JoinLink(null, "lbq4:x") == "lbq4:x", "1.49 local form: the QR is the join link of the app id, the lbq4 text in its fragment");
             static bool handedQrIsLink(LocalRequest r) { using (r) return r.Qr.StartsWith("https://login-billing.kitepon.dev/join/dev.example.app#lbq4:", StringComparison.Ordinal); }
-            // 1.49: the hello asks for child; parent only with handOver (the person's choice), and h covers it
-            var handed = await KhRun(kh, false, null, handOver: true);
-            Check(handed.Hello["r"]?.GetValue<string>() == "parent" && handed.Hash == Keyholes.HelloHash(handed.Hello["t"]!.GetValue<string>(), myPub, "parent"), "1.49 local form: a hand-over request's hello asks for parent (h covers it)");
+            // r99: the hello always asks for child (a desktop device is never a parent), and no handOver parameter exists
+            Check(!typeof(DesktopLocal).GetMethod("MakeRequestAsync")!.GetParameters().Any(p => p.Name == "handOver") && typeof(DesktopLocal).GetMethod("RecoverParentAsync") is null && typeof(DesktopLocal).GetMethod("AnswerReplacementCodeAsync") is null, "r99: a desktop device has no recover, no hand-over and no pasted-code answer");
+            Check((await KhRun(kh, false, null)).Hello["r"]?.GetValue<string>() == "child", "1.49 local form: the hello asks for child");
 
             // 1.63: a taken reply answers what it came to (the add, the purchase, the proof's own refusal), over the LAN (AwaitOutcomeAsync) and by TakeAsync.
             {

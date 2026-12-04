@@ -9,7 +9,6 @@ public enum SignOutResult { Delivered, NotDelivered }
 /// <summary>What the server answers to keys/start and keys/accept: the entry and the role of this device's keyhole.</summary>
 public sealed record KeyholeEntry(string Entry, string Role);
 
-internal sealed record KeyholeRecovery(KeyholeEntry Result, string[] Parents);
 
 /// <summary>
 /// The client of contract 1.47 (docs/keyholes.md): every call is a signed request under the product's prefix, and <see cref="Header"/> signs the
@@ -64,24 +63,6 @@ public sealed class KeyholeClient
     public async Task<KeyholeEntry> MeAsync(CancellationToken ct = default) =>
         Entry(await Call("me", [], ct).ConfigureAwait(false));
 
-    internal async Task<KeyholeRecovery> RecoveryAsync(string key, CancellationToken ct)
-    {
-        var answer = await Call("recovery", [], ct, key).ConfigureAwait(false);
-        if (answer is not JsonObject obj) throw new LoginBillingException("bad_response");
-        if (obj["parents"] is JsonArray parents)
-            return new KeyholeRecovery(Entry(answer), parents.Select(p => p?.GetValue<string>() ?? throw new LoginBillingException("bad_response")).ToArray());
-        if (!obj.ContainsKey("parent")) throw new LoginBillingException("bad_response");
-        return new KeyholeRecovery(Entry(answer), obj["parent"]?.GetValue<string>() is { } parent ? [parent] : []);
-    }
-
-    internal async Task<KeyholeEntry> RecoverAsync(KeyholeRecovery snapshot, string key, string account, CancellationToken ct)
-    {
-        var body = new JsonObject { ["entry"] = snapshot.Result.Entry };
-        if (snapshot.Parents.Length <= 1) body["parent"] = snapshot.Parents.FirstOrDefault();
-        else body["parents"] = new JsonArray(snapshot.Parents.Select(p => (JsonNode?)JsonValue.Create(p)).ToArray());
-        return Entry(await Call("recover", body, ct, key, account).ConfigureAwait(false));
-    }
-
     /// <summary>keys/accept: the add that a parent signed for this device's key (the reply's "add" of section 10).</summary>
     public async Task<KeyholeEntry> SendAddAsync(Add add, CancellationToken ct = default) =>
         Entry(await Call("accept", new JsonObject { ["add"] = add.ToJson() }, ct).ConfigureAwait(false));
@@ -116,14 +97,14 @@ public sealed class KeyholeClient
         answer["entry"]?.GetValue<string>() is { } e && answer["role"]?.GetValue<string>() is { } r ? new KeyholeEntry(e, r) : throw new LoginBillingException("bad_response");
 
     // One signed POST; on time_off the offset is set from the server's now and the call goes once more with a new nonce and time.
-    private async Task<JsonNode> Call(string route, JsonObject body, CancellationToken ct, string? expectedKey = null, string? account = null)
+    private async Task<JsonNode> Call(string route, JsonObject body, CancellationToken ct)
     {
         var json = body.ToJsonString();
         var bytes = Encoding.UTF8.GetBytes(json);
         var url = new Uri(baseUrl + "/keys/" + route);
         for (var attempt = 0; ; attempt++)
         {
-            var header = Header("POST", url, bytes, expectedKey, account) ?? throw new LoginBillingException(expectedKey is null ? "no_key" : "account_changed");
+            var header = Header("POST", url, bytes) ?? throw new LoginBillingException("no_key");
             var sentAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var (status, text) = await wire.Send(url.AbsoluteUri, HttpMethod.Post, json, "application/json", ct, header).ConfigureAwait(false);
             if (status is >= 200 and < 300)
