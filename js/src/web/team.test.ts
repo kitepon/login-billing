@@ -661,3 +661,20 @@ test("redirect: a refusal of the server after the trip clears the pending D, and
   assert.equal(await err(dev.finishRedirect()), "name_taken");
   assert.equal(store.kept.size, 0);
 });
+
+
+// ---- 0.30.1 hardening: the URLs a team device is given, and the origin it signs for
+
+test("the team and keys URLs must be https (http only for localhost); header() answers undefined for another origin or a text that is no URL", async () => {
+  const srv = server();
+  const make = (teamUrl: string, keysUrl: string) => new TeamDevice(APP, new SpyStore(), { teamUrl, keysUrl, fetch: srv.fetch });
+  assert.throws(() => make("http://api.example.com/p/team/", KEYS_URL), (e: unknown) => e instanceof BrowserError && e.code === "url_invalid");
+  assert.throws(() => make(TEAM_URL, "http://api.example.com/p/keys/"), (e: unknown) => e instanceof BrowserError && e.code === "url_invalid");
+  assert.throws(() => new InvitePage({ appId: APP, teamUrl: "http://api.example.com/p/team/", team: "t", invite: "i", onQr: () => {} }), (e: unknown) => e instanceof BrowserError && e.code === "url_invalid");
+  make("http://localhost:8787/p/team/", "http://localhost:8787/p/keys/");
+  const { dev } = device();
+  const { team } = await dev.create("alice", PW);
+  assert.equal(await dev.header(team, "POST", TEAM_URL + "x", "{}") !== undefined, true);
+  assert.equal(await dev.header(team, "POST", "https://evil.example.com/p/team/x", "{}"), undefined);
+  assert.equal(await dev.header(team, "POST", "not a url", "{}"), undefined);
+});

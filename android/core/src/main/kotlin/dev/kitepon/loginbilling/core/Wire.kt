@@ -64,7 +64,7 @@ class WireClient private constructor(baseUrl: String, private val timeoutMs: Int
     private val base = baseUrl.trimEnd('/')
     private val baseOrigin = originOf(base)?.takeIf {
         val u = URI(base)
-        u.scheme.lowercase() == "https" || u.host.lowercase() in LOCAL_HOSTS
+        u.scheme.lowercase() == "https" || (u.scheme.lowercase() == "http" && u.host.lowercase() in LOCAL_HOSTS)
     } ?: throw LoginBillingException("bad_request")
 
     init {
@@ -95,6 +95,8 @@ class WireClient private constructor(baseUrl: String, private val timeoutMs: Int
                 if (r.body.toByteArray(Charsets.UTF_8).size > MAX_BODY_BYTES) throw LoginBillingException("response_too_large", r.status)
                 return@withContext r
             }
+            // A direct call goes only to this client's own origin (the keyholes and team clients always give a URL under it).
+            if (originOf(url) != baseOrigin) throw LoginBillingException("bad_request")
             var c: HttpURLConnection? = null
             try {
                 c = (try { URI.create(url).toURL() } catch (_: IllegalArgumentException) { throw MalformedURLException() }).openConnection() as HttpURLConnection
@@ -107,7 +109,7 @@ class WireClient private constructor(baseUrl: String, private val timeoutMs: Int
                 if (body != null) {
                     c.doOutput = true
                     c.setRequestProperty("Content-Type", "application/json")
-                    c.outputStream.use { it.write(body.toByteArray()) }
+                    c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                 }
                 val status = c.responseCode
                 val text = (if (status >= 400) c.errorStream else c.inputStream)?.use { it.readCapped() }.orEmpty()

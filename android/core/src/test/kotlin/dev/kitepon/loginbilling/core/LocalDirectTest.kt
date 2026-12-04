@@ -33,6 +33,7 @@ import java.time.ZoneOffset
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** Contract 1.36: the direct path over real sockets on 127.0.0.1 (through the injectable address source), with the vectors' store proofs. */
@@ -1372,5 +1373,53 @@ class LocalDirectTest {
         who[0] = "subject-B"
         f.signInLocal("google")
         assertNotEquals(keyA, keys.keptFor("google", "subject-B")!!.pub())
+    }
+
+    // ---- SEC-152 (0.30.1): a reply that is being checked ends with its request
+
+    /** Holds the first key fetch after [armed] (the pt check of an arriving reply) until [release], so a test can end the request in the middle of the check. */
+    private class Gate { val armed = AtomicBoolean(); val entered = CountDownLatch(1); val release = CountDownLatch(1) }
+
+    private fun gatedForm(g: Gate, clock: TestClock, keyholes: LocalKeyholes, store: PassStore) = LocalForm(
+        config(), GoogleTokenSource { nonce -> google("subject-A", nonce, clock.instant()) }, AppleTokenSource { nonce -> apple("apple-subject", nonce, clock.instant()) }, store,
+        JwksFetcher { p -> if (g.armed.compareAndSet(true, false)) { g.entered.countDown(); g.release.await(5, TimeUnit.SECONDS) }; jwks.keys(p) },
+        loopback, clock, pollMs = 20, keyholes = keyholes,
+    )
+
+    @Test fun aReplyBeingCheckedEndsWithItsRequestWhateverEndsIt() = blocking {
+        for (end in listOf("signOut", "close", "expiry", "newRequest")) for (kind in listOf("none", "refused proof", "paid")) {
+            val name = "$kind while $end"
+            val g = Gate(); val clock = TestClock(now0); val store = MemoryPassStore()
+            val childKeys = MemoryDeviceKeys().also { it.keyFor("google", "subject-A") }
+            val f = gatedForm(g, clock, LocalKeyholes(appId, childKeys), store)
+            f.signInLocal("google")
+            val req = f.makeRequest("google")
+            val qr = readQr(req)
+            val outcome = async { runCatching { req.awaitOutcome() } }
+            val signer = jca()
+            val add = Json.encodeToString(Add.serializer(), Keyholes.signAdd(appId, signer, childKeys.current()!!.pub(), "child", now0.toEpochMilli()))
+            val pt = google("subject-A", Keyholes.addNonce(qr.id, signer.pub())!!)
+            val text = when (kind) {
+                "none" -> """{"v":1,"id":"${qr.id}","s":"none","pt":"$pt","add":$add}"""
+                else -> reply(qr.id, "google", "data" to (if (kind == "paid") playOk else playOther).p("data"), "sig" to (if (kind == "paid") playOk else playOther).p("sig"), "pt" to pt).dropLast(1) + ",\"add\":$add}"
+            }
+            g.armed.set(true)
+            keyHolder(qr).use { s ->
+                s.sendReply(qr, text)
+                assertTrue(name, g.entered.await(5, TimeUnit.SECONDS)) // the reply is in the middle of its check
+                when (end) {
+                    "signOut" -> f.signOutLocal()
+                    "close" -> req.close()
+                    "expiry" -> clock.t = now0.plus(Duration.ofMinutes(11))
+                    else -> f.makeRequest("google") // a fresh QR on the active session
+                }
+                g.release.countDown()
+                assertTrue("$name: the phone is never told taken", runCatching { LocalFrames.read(s.getInputStream(), qr.key, qr.id, "taken") }.isFailure)
+            }
+            val code = (outcome.await().exceptionOrNull() as? LoginBillingException)?.code
+            assertTrue("$name: the request ends gone or expired, was $code", code == "request_gone" || code == "request_expired")
+            assertNull("$name: no add is kept", req.add)
+            if (end == "signOut") assertNull("$name: nothing is written", store.get())
+        }
     }
 }

@@ -1,4 +1,4 @@
-# State diagram (library 0.30.0, contract 1.67)
+# State diagram (library 0.30.1, contract 1.69)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -39,10 +39,11 @@ Part names: JVM = JVM core (`android/core`, also used by android and .NET Androi
 | CHECKING | reply `s: "none"` | `taken`; JVM and C# `awaitPaid` throws `not_paid`, Swift answers nil; `awaitOutcome` answers (1.63) | NOT_PAID |
 | CHECKING | a check fails before the add is taken (token, `pt`, `other_account`, …) | no `taken` | REFUSED |
 | CHECKING | the add was taken (pt verified with this device's subject, the add valid) and the proof is then refused (`not_this_app`, `product_unknown`, `sandbox_refused`, `ended`, …) (1.57) | the add left on the request, `taken` sent, the listener closed; `awaitPaid` throws the proof's code, `awaitOutcome` answers `refused` (1.63) | REFUSED |
-| CHECKING | the 10 minutes end, a close or a sign-out, before the write step (1.44 F2) | nothing written | EXPIRED / CLOSED / ENDED |
+| CHECKING | the 10 minutes end, a close, a sign-out or another account's sign-in (JVM: also a new request), before the add, the outcome or the write is recorded (1.44 F2; SEC-152, 0.30.1: the reply is already out of the open requests, and the end reaches it there) | nothing written, no add, no outcome, no `taken`; `awaitPaid` / `awaitOutcome` throw `request_gone` or `request_expired` | EXPIRED / CLOSED / ENDED |
 | CHECKING | every check passes and the request is still open, checked in the same step as the write | sign-in and paid record written, then `taken` | TAKEN |
 
 Rules every part holds (1.44), and the differences left within docs/local-form.md:
+- SEC-152 (0.30.1): a reply that has left the open requests (JVM `current`, Swift `book`) to be checked stays reachable by the end of its request (JVM `inFlight`, Swift `RequestBook.flying`): `signOutLocal`, another account's `signInLocal`, a close and the lifetime end it, and its add, its outcome and its `taken` are recorded only while it stands, each as one step with that check (JVM `LocalListener.commitIfOpen` under the form's lock, Swift `LocalServer.settle`); a reply that meets the end discards its add and refusal and throws `request_gone` or `request_expired`. C# already settles its request.
 - 1.44 F6: the 10 minutes start when listening starts, after any sign-in sheet (JVM binds before the sheet, so no address still fails before any sheet, but counts from serve; Swift and C# bind after it). A sign-out, or a sign-in of another account, while the sheet is open ends the request with `request_gone` and nothing is registered (JVM and Swift by the epoch, C# by its generation counter).
 - 1.44 F1: when the last listening socket fails, the request ends at once with `request_expired` (JVM counts its live accept loops; Swift's lifetime task and C#'s loop continue on their own), so `awaitPaid` always ends without the product's `close()`.
 - 1.44 F2: a reply is written as paid only while the request is open, the check and the write in one step: JVM `LocalListener.settle` under the listener's monitor (its expiry and close take the same monitor and do nothing once settled); Swift the server's recorded end checked in the write step; C# `TryClaim` before the write. An accept that finishes after the 10 minutes, or after a close or a sign-out, writes nothing.

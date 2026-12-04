@@ -102,6 +102,9 @@ async function joinAs(s: S, inv: { team: string; secret: string }, name: string,
   const r = await s.call(d, "team/join", { team: inv.team, q, add: addOf(R, d.pub, s.clock.t), nameHash: sha(name), ...f, ...(o.fields ?? {}) });
   return { d, R, team: inv.team, entry: r.body.entry, kauth: f.kauth, v: f.v, name, rblob: f.rblob, status: r.status, error: r.body.error };
 }
+/** A device an earlier, finished recovery left in the entry: no open recovery note names it (SEC-150: keys/accept admits only a key a recovery named). */
+const addOlder = (s: S, m: Member, d: Dev) => s.store.write({ set: [[d.pub, { entry: m.entry, role: "child" }]], delete: [] });
+
 async function team3(s: S) {
   const rep = await create(s);
   await pay(s, rep);
@@ -348,7 +351,7 @@ test("cancel: an older device key removes the recovered key, re-keys, and drops 
   const { rep, bob, inv } = await team3(s);
   // bob has an older second device
   const old = fresh();
-  assert.equal((await s.call(old, "keys/accept", { add: addOf(bob.R, old.pub, s.clock.t) })).status, 200);
+  addOlder(s, bob, old);
   // a thief with the password recovers and asks to drop the other devices
   const thief = await recoverPlan(s, inv, bob);
   assert.equal(thief.rec.status, 200);
@@ -379,7 +382,7 @@ test("keys/others by R after a recovery is executed only after the hold (at the 
   const s = setup();
   const { bob, inv } = await team3(s);
   const old = fresh();
-  assert.equal((await s.call(old, "keys/accept", { add: addOf(bob.R, old.pub, s.clock.t) })).status, 200);
+  addOlder(s, bob, old);
   const re = await recoverPlan(s, inv, bob);
   assert.equal((await s.call(re.d, "keys/accept", { add: addOf(bob.R, re.d.pub, s.clock.t) })).status, 200);
   const first = await s.call(bob.R, "keys/others", {});
@@ -466,7 +469,8 @@ test("team entries refuse what section 11 would allow: a parent add, a key of an
   assert.deepEqual((await s.call(p, "keys/others", {})).body, { removed: 1 });
   // others by R with no open note: at once
   const extra = fresh();
-  assert.equal((await s.call(extra, "keys/accept", { add: addOf(bob.R, extra.pub, s.clock.t) })).status, 200);
+  assert.equal((await s.call(extra, "keys/accept", { add: addOf(bob.R, extra.pub, s.clock.t) })).body.error, "team_entry", "no recovery named it: R's signature alone admits nothing (SEC-150)");
+  addOlder(s, bob, extra);
   assert.deepEqual((await s.call(bob.R, "keys/others", {})).body, { removed: 2 });
   void rep;
 });
@@ -1129,3 +1133,111 @@ for (const ending of ["team/remove", "team/leave", "team/delete"] as const) {
     });
   }
 }
+
+
+// ---- SEC-150: keys/accept on a team entry admits only a key an open recovery named, once
+
+test("SEC-150: R's signature alone admits no key; a recovery's key is admitted once; a key an open recovery admitted is not an older key of the next one", async () => {
+  const s = setup();
+  const { bob, inv } = await team3(s);
+  const old = fresh();
+  addOlder(s, bob, old);
+  const one = await recoverPlan(s, inv, bob);
+  assert.equal((await s.call(one.d, "keys/accept", { add: addOf(bob.R, one.d.pub, s.clock.t) })).status, 200);
+  // a second key signed by the recovered R, named by no recovery, is refused and never becomes a keyhole
+  const d2 = fresh();
+  assert.equal((await s.call(d2, "keys/accept", { add: addOf(bob.R, d2.pub, s.clock.t) })).body.error, "team_entry");
+  assert.equal(await s.store.keyhole(d2.pub), undefined);
+  // the named key is spent: once its keyhole is gone the same recovery cannot admit it again
+  s.store.write({ set: [], delete: [one.d.pub] });
+  assert.equal((await s.call(one.d, "keys/accept", { add: addOf(bob.R, one.d.pub, s.clock.t + 1) })).body.error, "team_entry");
+  s.store.write({ set: [[one.d.pub, { entry: bob.entry, role: "child" }]], delete: [] });
+  // a second recovery (a later moment: a note is named by its time): the first one's key is no older key of it (it could cancel, or ride past the 72 h hold, if it were)
+  s.clock.t += 60_000;
+  const two = await recoverPlan(s, inv, bob);
+  assert.equal(two.rec.status, 200, JSON.stringify(two.rec.body));
+  const note2 = s.store.records("note:").map(([, n]) => n as { newKey: string; olderKeys: string[] }).find((n) => n.newKey === two.d.pub)!;
+  assert.ok(note2.olderKeys.includes(old.pub) && note2.olderKeys.includes(bob.d.pub), "the devices that were there before are older keys");
+  assert.ok(!note2.olderKeys.includes(one.d.pub), "the recovery-admitted key is not");
+  assert.equal((await s.call(two.d, "keys/accept", { add: addOf(bob.R, two.d.pub, s.clock.t) })).status, 200);
+  const R2 = fresh();
+  const cancel = (d: Dev) => ({ add: addOf(R2, d.pub, s.clock.t), ...secretFields() });
+  assert.equal((await s.call(one.d, "team/cancel-recovery", cancel(one.d))).body.error, "not_allowed", "the first recovery's key cannot cancel");
+  assert.equal((await s.call(one.d, "keys/others", {})).status === 200, false, "nor remove the older devices with the recovered R's help");
+  const c = await s.call(old, "team/cancel-recovery", cancel(old));
+  assert.equal(c.status, 200, JSON.stringify(c.body));
+  assert.equal(await s.store.keyhole(one.d.pub), undefined);
+  assert.equal(await s.store.keyhole(two.d.pub), undefined);
+  assert.ok(await s.store.keyhole(old.pub) && await s.store.keyhole(bob.d.pub), "the older devices stay");
+});
+
+test("SEC-150: a retry after a refused add still admits the recovery's key (the note is spent only by a success)", async () => {
+  const s = setup();
+  const { bob, inv } = await team3(s);
+  const re = await recoverPlan(s, inv, bob);
+  assert.equal((await s.call(re.d, "keys/accept", { add: addOf(bob.R, re.d.pub, s.clock.t - 3_600_000) })).body.error, "time_off");
+  assert.equal((await s.call(re.d, "keys/accept", { add: addOf(bob.R, re.d.pub, s.clock.t) })).status, 200);
+});
+
+// ---- SEC-151: one queue for the team's records, and the quota after the q
+
+test("SEC-151: a removed member never receives the key the removal rotates to", async () => {
+  for (const removalFirst of [true, false]) {
+    const s = setup();
+    const { rep, bob } = await team3(s);
+    const removing = () => s.call(rep.d, "team/remove", { member: bob.entry });
+    const asking = () => s.call(bob.d, "team/key");
+    const both = removalFirst ? await Promise.all([removing(), asking()]) : await Promise.all([asking(), removing()]);
+    const removed = both[removalFirst ? 0 : 1]!, key = both[removalFirst ? 1 : 0]!;
+    assert.equal(removed.status, 200, JSON.stringify(removed.body));
+    if (key.status === 200) assert.deepEqual((key.body.keys as { n: number }[]).map((k) => k.n), [1], "only the key that was current before the removal");
+    else assert.ok(["not_signed_in", "not_member"].includes(key.body.error), JSON.stringify(key.body));
+    assert.equal((await s.call(bob.d, "team/key")).body.error, "not_signed_in");
+  }
+});
+
+test("SEC-151: a rotation and a change of the representative, the day's touch or the until date never overwrite each other", async () => {
+  const s = setup();
+  const { rep, bob } = await team3(s);
+  s.clock.t += 2 * 86_400_000; // the next team call writes lastActive
+  const results = await Promise.all([s.teams.rotate(rep.team), s.call(rep.d, "team/role", { member: bob.entry, role: "representative" }), s.call(bob.d, "team/me")]);
+  assert.equal(results[1].status, 200, JSON.stringify(results[1].body));
+  const rec = s.store.record("team:" + rep.team) as { rep: string; dk: { current: number; items: unknown[] } };
+  assert.equal(rec.rep, bob.entry, "the handover stands");
+  assert.equal(rec.dk.current, 2, "the rotation stands");
+  assert.equal(rec.dk.items.length, 2);
+  const again = await Promise.all([s.teams.rotate(rep.team), s.call(bob.d, "team/until", untilStatement(bob.d, rep.team, s.clock.t + 20 * 86_400_000, s.clock.t))]);
+  assert.equal(again[1].status, 200, JSON.stringify(again[1].body));
+  const rec2 = s.store.record("team:" + rep.team) as { rep: string; dk: { current: number }; until: { until: number } | null };
+  assert.deepEqual([rec2.rep, rec2.dk.current, rec2.until !== null], [bob.entry, 3, true]);
+});
+
+test("SEC-151: team/create twice at once with one team id makes one team; a delete racing an invite, until or me is never a 500 and leaves no orphan invite", async () => {
+  const s = setup();
+  const team = rid();
+  const make = (d: Dev, R: Dev) => s.call(d, "team/create", { team, add: addOf(R, d.pub, s.clock.t), nameHash: sha("alice"), ...secretFields() });
+  const [d1, R1, d2, R2] = [fresh(), fresh(), fresh(), fresh()];
+  const made = await Promise.all([make(d1, R1), make(d2, R2)]);
+  assert.deepEqual(made.map((r) => r.status).sort(), [200, 400], JSON.stringify(made.map((r) => r.body)));
+  const s2 = setup();
+  const rep = await create(s2);
+  await pay(s2, rep);
+  const out = await Promise.all([s2.call(rep.d, "team/delete", {}), s2.call(rep.d, "team/invite", {}), s2.call(rep.d, "team/me"), s2.call(rep.d, "team/until", untilStatement(rep.d, rep.team, s2.clock.t + 40 * 86_400_000, s2.clock.t))]);
+  assert.ok(out.every((r) => r.status !== 500), JSON.stringify(out.map((r) => r.status)));
+  assert.equal(out[0].status, 200);
+  assert.deepEqual(s2.store.records("invite:"), [], "no orphan invite");
+  assert.equal(s2.store.record("team:" + rep.team), undefined);
+});
+
+test("SEC-151: a recovery call with no live q does not spend the member's hourly recovery quota", async () => {
+  const s = setup();
+  const { bob, inv } = await team3(s);
+  for (let i = 0; i < 12; i++) {
+    const bogus = rid();
+    assert.equal((await s.call(fresh(), "team/recover/begin", { team: inv.team, q: bogus, nameHash: sha("bob") })).body.error, "qr_expired");
+    assert.equal((await s.call(fresh(), "team/recover", { team: inv.team, q: bogus, nameHash: sha("bob"), kauth: rid(32) })).body.error, "qr_expired");
+  }
+  assert.deepEqual(s.store.records("rate:"), [], "nothing was counted");
+  const ok = await recoverPlan(s, inv, bob);
+  assert.equal(ok.begin.status, 200); assert.equal(ok.rec.status, 200, JSON.stringify(ok.rec.body));
+});

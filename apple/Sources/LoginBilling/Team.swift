@@ -15,6 +15,7 @@ final class TeamSecret: @unchecked Sendable {
     private let lock = NSLock()
     private var held: [UInt8]
     init(_ bytes: [UInt8]) { held = bytes }
+    deinit { wipe() } // a secret nobody wiped is zeroed when the last reference goes
     var bytes: [UInt8] { lock.withLock { held } }
     var isZero: Bool { lock.withLock { held.allSatisfy { $0 == 0 } } }
     func wipe() { lock.withLock { held.withUnsafeMutableBytes { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) } } }

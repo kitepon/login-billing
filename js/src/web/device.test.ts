@@ -495,3 +495,18 @@ test("existing Apple and Google browser registrations recover without writing lo
     assert.deepEqual(await sibling.me(), { entry: "E", role: "child" });
   }
 });
+
+
+// ---- 0.30.1 hardening: the URL a device is given, and the origin it signs for
+
+test("the keys URL must be https (http only for localhost, 127.0.0.1 and [::1]) and carry no credentials; header() signs only for the keys URL's origin", async () => {
+  for (const bad of ["http://api.example.com/p/keys/", "ftp://api.example.com/", "/p/keys/", "https://user:pw@api.example.com/p/keys/", "not a url", ""]) {
+    assert.throws(() => new BrowserDevice(APP, new MemoryKeyStore(), { keysUrl: bad }), refusedWith("url_invalid"), bad);
+  }
+  for (const ok of ["https://api.example.com/p/keys/", "http://localhost:8787/p/keys/", "http://127.0.0.1/p/keys/", "http://[::1]:3000/p/keys/"]) new BrowserDevice(APP, new MemoryKeyStore(), { keysUrl: ok });
+  const { dev, k } = await keptDevice();
+  assert.ok((await dev.header("POST", KEYS + "me", "{}")).includes("k=" + k));
+  for (const other of ["https://evil.example.com/p/keys/me", "http://api.example.com/p/keys/me", "https://api.example.com:8443/p/keys/me", "/p/keys/me", "nope"]) {
+    await assert.rejects(dev.header("POST", other, "{}"), refusedWith("origin_invalid"), other);
+  }
+});
