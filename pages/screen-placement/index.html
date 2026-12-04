@@ -173,7 +173,7 @@
       <div class="cmp ok">
         <span class="pill ok">必須 ③ 子が親に昇格する機能（契約 11.13）</span>
         <h3>旧親を紛失・故障したときの復旧</h3>
-        登録済みの子端末（PC / Web / タブレット / 別スマホ等）で同じアカウントへ再ログインし <span class="api">recoverParent</span> を実行する。<br>
+        登録済みの子端末のうち、ストアを使える端末（iPhone / iPad / Mac / Android）で同じアカウントへ再ログインし <span class="api">recoverParent</span> を実行する。<br>
         <b>結果：</b>旧親の鍵穴だけ消して同じエントリの親へ昇格し、そこから新スマホを迎え入れられる。
       </div>
     </div>
@@ -544,7 +544,7 @@ function renderRecover(sc, ex) {
       <span class="pill p2">内部で呼ばれる API</span>
       <h3>処理の流れ</h3>
       <ul>
-        <li><span class="api">recoverParent</span>（Web は <span class="api">startRecoverParent</span> / <span class="api">finishRecoverParent</span>）を呼ぶ。</li>
+        <li><span class="api">recoverParent</span> を呼ぶ（親になれるのは Apple か Android の端末だけ。Windows・Linux・Web の子には出さない）。</li>
         <li>サーバーは <span class="api">POST keys/recovery</span> → 再サインイン照合 → <span class="api">POST keys/recover</span> で一括更新し、旧親鍵穴だけ削除（<span class="api">removed</span> 発火）。</li>
       </ul>
     `;
