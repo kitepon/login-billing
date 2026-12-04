@@ -12,7 +12,7 @@ Two direct choices side by side, with **no gate before them**. `KeptSignIn()` or
 
 ## Layer 2: the child join screen (after the child button)
 1. Offer **both Apple and Google**, so a device of either OS can join an existing parent on Apple or Google.
-2. Tapping the chosen vendor calls `makeRequest(provider)` **once**, directly. Never call `signInLocal` first: `makeRequest` makes the one fresh sign-in itself and then shows the QR, and its own copyable text beside it.
+2. Tapping the chosen vendor calls `makeRequest(provider)` **once**, directly. Never call `signInLocal` first: `makeRequest` makes the one fresh sign-in itself and then shows the QR, and a copyable code beside it.
 3. **Beside the QR, always show a copyable code** (the next section), and the guidance: 「親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。」 / "Scan this QR code with the camera of your parent device (we recommend the smartphone you use for purchases)." The same line stands on the local form's QR (contract section 10).
 4. When the parent approves and the reply carries an `add`, the child hands it on with `sendAdd` and is in the entry.
 5. To hand the parent role from a working parent to a new phone, offer `makeRequest(provider, handOver = true)` on the join or hand-over path (the current parent reads it; the old phone becomes a child, every other child stays).

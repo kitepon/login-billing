@@ -127,7 +127,7 @@ val answered = local.answer(activity, scannedText) { askThePerson() }        // 
 <p align="center"><a href="https://login-billing.kitepon.dev/screen-placement/"><img src="https://raw.githubusercontent.com/kitepon/login-billing/main/.github/simulator-layer1.png" width="100%" alt="画面配置シミュレーター: 一層目。その端末のベンダーの親ボタンと、別の端末から参加するボタンが並ぶ"></a></p>
 
 - **親は一層。** スマホとタブレットのメインのログオン画面に、その端末のベンダーのボタン（Apple 端末は Apple、Android は Google）と、先にサインインを求めない「別の端末から参加する」を並べます。製品にストアの初回無料期間がある場合は、この一層目に、ストアの内容と一致させて案内します（**一層目の無料期間案内**）。
-- **子は二層。** 参加ボタンの先の画面で **Apple と Google の両方** を出し、選んだベンダーで `makeRequest(provider)` を1回だけ呼んで、QR、そのコピーできる文字、親のカメラへの案内を出します。Web・Windows・Linux は、この子の導線だけを出します。
+- **子は二層。** 参加ボタンの先の画面で **Apple と Google の両方** を出し、選んだベンダーで `makeRequest(provider)` を1回だけ呼んで、QR、コピーできるコード、親のカメラへの案内を出します。Web・Windows・Linux は、この子の導線だけを出します。
 - **QRの横に、コピーできるコードを出す（契約 1.70）。** 相手の端末にカメラがなくても手順が止まらないようにするためです。
 - **機種変更は案 A（すべての製品で必須）。** 親と子の全端末を失うと、サーバー側のデータは復旧できません。ストアの購読はストアに残ります。そのため製品は次の3つを必ず実装します。（1）購入が完了する前に強く警告し、これは **運営サーバーに個人を特定できる情報を、暗号化の有無にかかわらず一切持たないという個人情報保護の方針のため** であることを伝え、子端末の登録を勧める。（2）QR で親を引き継ぐ `makeRequest(provider, handOver = true)`。（3）子から親への昇格 `recoverParent`。
 
