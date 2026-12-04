@@ -200,7 +200,7 @@
       <div class="cmp ng">
         <span class="pill ng">NG ④ カメラのない端末で詰まる（契約 1.70）</span>
         <h3>QR だけを出して文字コードを出さない</h3>
-        読む側の端末にカメラがないと先へ進めない。QR を出す画面には必ずコピーできる文字コードを1つだけ並べ（参加・引き継ぎの QR は参加コード。鍵付きは版が届くまで「参加コードを作る」ボタン。ブラウザの QR と招待 QR はその文字列）、読む側には貼り付け欄を置いて <span class="api">isLibraryQR</span> → <span class="api">answer</span> へ渡す。
+        読む側の端末にカメラがないと先へ進めない。QR を出す画面には、QR を読めない人のために必ずコピーできるコードを並べ（参加コードでも QR の文字列でもよい）、読む側には貼り付け欄を置いて <span class="api">isLibraryQR</span> → <span class="api">answer</span> へ渡す。
       </div>
     </div>
   </section>
@@ -239,7 +239,7 @@
         </tr>
         <tr>
           <td><b>QR を出す全画面（契約 1.70）</b></td>
-          <td>QR の横に必ずコピーできる文字コードを1つだけ出す（参加・引き継ぎの QR は参加コード <span class="api">code</span>。鍵付きは版が届くまで <span class="api">boundCode()</span> をボタンで。ブラウザの QR と招待 QR はその文字列）。読む側は貼り付け欄から <span class="api">isLibraryQR</span> → <span class="api">answer</span> へ渡す</td>
+          <td>QR の横に、QR を読めない人のために必ずコピーできるコードを出す（参加コードでも QR の文字列でもよい。今出しているコードは消さない）。読む側は貼り付け欄から <span class="api">isLibraryQR</span> → <span class="api">answer</span> へ渡す</td>
           <td>カメラのない端末では QR を読めず、参加・引き継ぎができない</td>
         </tr>
       </tbody>
