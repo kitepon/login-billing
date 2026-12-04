@@ -200,7 +200,7 @@
       <div class="cmp ng">
         <span class="pill ng">NG ④ カメラのない端末で詰まる（契約 1.70）</span>
         <h3>QR だけを出して文字コードを出さない</h3>
-        読む側の端末にカメラがないと先へ進めない。QR を出す画面には必ずコピーできる文字コード（参加コードは <span class="api">code</span>／鍵付きは <span class="api">boundCode()</span>、それ以外の QR はその QR の文字列）を並べ、読む側には貼り付け欄を置いて <span class="api">isLibraryQR</span> → <span class="api">answer</span> へ渡す。
+        読む側の端末にカメラがないと先へ進めない。QR を出す画面には必ずコピーできる文字コード（その QR の文字列で足りる。参加コードは任意で添えてよい）を並べ、読む側には貼り付け欄を置いて <span class="api">isLibraryQR</span> → <span class="api">answer</span> へ渡す。
       </div>
     </div>
   </section>
@@ -239,7 +239,7 @@
         </tr>
         <tr>
           <td><b>QR を出す全画面（契約 1.70）</b></td>
-          <td>QR の横に必ずコピーできる文字コードを出す（参加コードは <span class="api">code</span>／鍵付きは <span class="api">boundCode()</span>、それ以外はその QR の文字列）。読む側は貼り付け欄から <span class="api">isLibraryQR</span> → <span class="api">answer</span> へ渡す</td>
+          <td>QR の横に必ずコピーできる文字コードを出す（その QR の文字列で足りる。参加コードは任意）。読む側は貼り付け欄から <span class="api">isLibraryQR</span> → <span class="api">answer</span> へ渡す</td>
           <td>カメラのない端末では QR を読めず、参加・引き継ぎができない</td>
         </tr>
       </tbody>
@@ -344,7 +344,7 @@ function render() {
       <p class="screen-sub">${pName} で1回サインイン済み</p>
       <div class="qr-box"><div class="qr-inner">QR</div></div>
       <div class="hint">親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。</div>
-      <div class="hint">カメラがないときは、この参加コードをコピーして親の端末に貼り付けてください。<br><code style="user-select:all">https://login-billing.kitepon.dev/join/…#lbc1:…</code> <button class="btn ghost" onclick="navigator.clipboard&&navigator.clipboard.writeText('(join code)')">コピー</button></div>
+      <div class="hint">カメラがないときは、この文字をコピーして親の端末に貼り付けてください。<br><code style="user-select:all">https://login-billing.kitepon.dev/join/…#lbq4:…</code> <button class="btn ghost" onclick="navigator.clipboard&&navigator.clipboard.writeText('(join code)')">コピー</button></div>
       <button class="btn done" onclick="goJoined()">親スマホで読み取り・承認をシミュレート</button>
       <button class="btn ghost" onclick="goLayer2()">← 選び直す</button>
     `;
