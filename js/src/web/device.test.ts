@@ -415,5 +415,5 @@ test("the keys URL must be https (http only for localhost, 127.0.0.1 and [::1]) 
 });
 
 test("r99: a browser key can never become a parent: no recover, no pasted-code answer", () => {
-  for (const n of ["startRecoverParent", "finishRecoverParent", "startAnswerCode", "finishAnswerCode"]) assert.equal(n in BrowserDevice.prototype, false, n);
+  for (const n of ["start", "startRecoverParent", "finishRecoverParent", "startAnswerCode", "finishAnswerCode"]) assert.equal(n in BrowserDevice.prototype, false, n);
 });
