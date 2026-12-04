@@ -1,4 +1,4 @@
-# Screen placement and device replacement for products (contract 1.68 section 11.12, contract 1.69 section 11.13)
+# Screen placement and device replacement for products (contract 1.70, sections 11.12 and 11.13)
 
 The canonical guideline for where a product puts sign-in, "start here" and "join from another device". It is a guideline for products: the library ships no screens, no styling and no text constants (contract 1.50). Its only own text is the static `/join/` page. A product owns visual design, wording in its own voice, and calling the public contract.
 
@@ -13,7 +13,7 @@ Two direct choices side by side, with **no gate before them**. `KeptSignIn()` or
 ## Layer 2: the child join screen (after the child button)
 1. Offer **both Apple and Google**, so a device of either OS can join an existing parent on Apple or Google.
 2. Tapping the chosen vendor calls `makeRequest(provider)` **once**, directly. Never call `signInLocal` first: `makeRequest` makes the one fresh sign-in itself and then shows the QR and the join code.
-3. Beside the QR, show the guidance: 「親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。」 / "Scan this QR code with the camera of your parent device (we recommend the smartphone you use for purchases)." The same line stands on the local form's QR (contract section 10).
+3. **Beside the QR, always show its copyable text code** (the next section), and the guidance: 「親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。」 / "Scan this QR code with the camera of your parent device (we recommend the smartphone you use for purchases)." The same line stands on the local form's QR (contract section 10).
 4. When the parent approves and the reply carries an `add`, the child hands it on with `sendAdd` and is in the entry.
 5. To hand the parent role from a working parent to a new phone, offer `makeRequest(provider, handOver = true)` on the join or hand-over path (the current parent reads it; the old phone becomes a child, every other child stays).
 
@@ -22,13 +22,19 @@ Layer 1 (main login)                     Layer 2 (child join)
 +--------------------------------+       +--------------------------------+
 | [ Sign in with <own vendor> ]  |       | [ Apple ]   [ Google ]         |
 |   signInLocal -> start()       |       |   one tap = makeRequest(p) once |
-| [ Join from another device ] --+-----> |   QR + join code + guidance     |
+| [ Join from another device ] --+-----> |   QR + copyable code + guidance |
 |   no sign-in before it         |       |   approval -> sendAdd           |
 +--------------------------------+       +--------------------------------+
 ```
 
+## Every QR comes with a copyable text code (contract 1.70)
+The Owner, 2026-12-04: 「QRコードを出す時、文字列コードもコピーできるように必ず出すようにガイドラインを更新してくれ。カメラがない時とかへの対応だ。」 Wherever a product shows a QR from the library, it always shows beside it a text code the person can copy (selectable text and a copy button), so the step still works where the other device has no camera.
+- **Which text.** For a join or hand-over request, the join code: `LocalRequest.code` when the request is keyless, `boundCode()` (`BoundCodeAsync` in .NET) when it is keyed (1.60). For any other library QR (a browser's `lbw1` link, a team invite), the QR's own text.
+- **The reading side** offers, beside its scanner, a field where the person pastes that text, and hands the pasted text to `isLibraryQR` and then to the library's `answer`, which already takes the pasted link, the bare text and `lbc1:` codes.
+- No library change: this is a guideline for products.
+
 ## Clients that are not store devices (Web, Windows, Linux)
-These cannot be the paying parent. Leave out the Layer 1 parent button and show only the child path: choose Apple or Google, one sign-in, the QR (Web: `startRequest` / `finishRequest`, docs/keyholes.md; desktop: `MakeRequestAsync`).
+These cannot be the paying parent. Leave out the Layer 1 parent button and show only the child path: choose Apple or Google, one sign-in, the QR with its copyable code (Web: `startRequest` / `finishRequest`, docs/keyholes.md; desktop: `MakeRequestAsync`).
 
 ## Configuration both layers need across operating systems
 - **Android** signing in with Apple: set `LocalConfig.AppleWeb` (the Services ID and the return page `https://login-billing.kitepon.dev/apple-return`) wherever the device makes an Apple request; register that address as a Return URL on the Services ID.
@@ -40,13 +46,14 @@ These cannot be the paying parent. Leave out the Layer 1 parent button and show 
 1. Gating the first screen with `signInLocal` or `KeptSignIn()` before the child join button is visible.
 2. Signing in twice to show a join QR (`signInLocal` and then `makeRequest`): two sheets, and the person quits at the first.
 3. Hardcoding Android to Google only or iOS to Apple only, so cross-OS users see no way to join their existing account.
+4. A QR without its copyable text code beside it (1.70), or a scanner with no place to paste the text: a device with no camera is then shut out.
 
 ## Device replacement: three mandatory rules and Option A (contract 1.69, section 11.13)
 **Option A is the policy** (contract 1.69). The servers keep zero personal information and zero account identifiers, so when the parent device **and every registered child device** are lost, the server-side entry data cannot be recovered. A replacement phone starts a new entry. The store subscription itself stays with the App Store or Google Play and is not lost.
 
 Every product that adopts the library MUST implement all three:
 1. **Warning, strong disclaimer, privacy-policy reason and child-registration recommendation at purchase time**, before the store purchase or subscription is completed. Say plainly that if the parent and all child devices are lost, the server-side data cannot be recovered, and **say why: this is our privacy protection policy of holding zero personally identifiable information on our servers, whether it is encrypted or unencrypted** (「運営サーバーに個人を特定できる情報を、暗号化の有無にかかわらず一切持たないという個人情報保護の方針のため」). Then strongly recommend registering at least one child device so that it can be promoted to parent if the parent is lost or broken.
-2. **QR parent handover**, `makeRequest(provider, handOver = true)`, for a replacement while the old parent still works: the new phone shows its QR (and join code), the old parent reads it, the same entry and all other children stay.
+2. **QR parent handover**, `makeRequest(provider, handOver = true)`, for a replacement while the old parent still works: the new phone shows its QR (and its copyable join code), the old parent reads it or takes the pasted code, the same entry and all other children stay.
 3. **Child-to-parent promotion**, `recoverParent` (11.13): any registered child signs in again with its bound Apple or Google account and takes the parent role when the old parent is lost or broken, then admits or hands over to the replacement phone. Tell the person that this signs out the former parent devices.
 
 Where a product differs: a product whose server the user hosts (such as BellTeam) still ships rules 2 and 3 for device roles and explains how local server access and store restoration work; a team-model product (section 12) uses section 12's member recovery plus the purchase-time notice. The wording and layout are the product's; the three duties are not optional.
