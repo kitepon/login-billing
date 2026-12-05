@@ -24,10 +24,13 @@ enum GoogleSignIn {
         return c?.url
     }
 
-    /// The code from the callback, only when its state is ours.
+    /// The code from the callback, only when its state is ours. Our state with error=access_denied is signin_cancelled (1.36, as the other parts); any other error, or no code, is signin_failed.
     static func code(from callback: URL, state: String) throws -> String {
         let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        guard items.first(where: { $0.name == "state" })?.value == state, let code = items.first(where: { $0.name == "code" })?.value else { throw LoginBillingError(code: "signin_failed") }
+        func value(_ name: String) -> String? { items.first(where: { $0.name == name })?.value }
+        guard value("state") == state else { throw LoginBillingError(code: "signin_failed") }
+        if let error = value("error"), !error.isEmpty { throw LoginBillingError(code: error == "access_denied" ? "signin_cancelled" : "signin_failed") }
+        guard let code = value("code"), !code.isEmpty else { throw LoginBillingError(code: "signin_failed") }
         return code
     }
 

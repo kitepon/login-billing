@@ -27,7 +27,10 @@ import Testing
     @Test func theCallbackNeedsOurStateAndACode() throws {
         #expect(try GoogleSignIn.code(from: URL(string: "x:/oauth2redirect?state=s&code=abc")!, state: "s") == "abc")
         #expect(throws: LoginBillingError(code: "signin_failed")) { try GoogleSignIn.code(from: URL(string: "x:/oauth2redirect?state=other&code=abc")!, state: "s") }
-        #expect(throws: LoginBillingError(code: "signin_failed")) { try GoogleSignIn.code(from: URL(string: "x:/oauth2redirect?state=s&error=access_denied")!, state: "s") }
+        #expect(throws: LoginBillingError(code: "signin_cancelled")) { try GoogleSignIn.code(from: URL(string: "x:/oauth2redirect?state=s&error=access_denied")!, state: "s") }
+        #expect(throws: LoginBillingError(code: "signin_failed")) { try GoogleSignIn.code(from: URL(string: "x:/oauth2redirect?state=s&error=server_error")!, state: "s") }
+        #expect(throws: LoginBillingError(code: "signin_failed")) { try GoogleSignIn.code(from: URL(string: "x:/oauth2redirect?state=other&error=access_denied")!, state: "s") }
+        #expect(throws: LoginBillingError(code: "signin_failed")) { try GoogleSignIn.code(from: URL(string: "x:/oauth2redirect?error=access_denied")!, state: "s") }
     }
 
     @Test func theCodeIsExchangedWithoutASecret() async throws {
