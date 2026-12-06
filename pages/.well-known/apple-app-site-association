@@ -10,6 +10,10 @@
         "components": [{ "/": "/join/dev.kitepon.bellbot" }, { "/": "/join/dev.kitepon.bellbot/*" }]
       },
       {
+        "appIDs": ["TPWX489GV4.dev.kitepon.bingo"],
+        "components": [{ "/": "/join/bingo" }, { "/": "/join/bingo/*" }]
+      },
+      {
         "appIDs": ["TPWX489GV4.dev.kitepon.olremotewindow"],
         "components": [{ "/": "/join/olremotewindow" }, { "/": "/join/olremotewindow/*" }]
       },
