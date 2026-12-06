@@ -37,6 +37,13 @@ object GoogleSignIn {
     }
 }
 
+/**
+ * 1.36 / 1.48 K1: the phone's token for a reply. Tries the silent sign-in; any failure but signin_cancelled (Credential Manager on Android 16 can refuse the silent form)
+ * falls back to the interactive chooser, as Apple's identity sheet is. A cancelled silent sign-in is not asked again. [fetch] is `GoogleSignIn.idToken` with the silent flag.
+ */
+internal suspend fun replyToken(fetch: suspend (silent: Boolean) -> String): String =
+    try { fetch(true) } catch (e: LoginBillingException) { if (e.code == "signin_cancelled") throw e else fetch(false) }
+
 /** The nonce goes to Google exactly as given (the token's nonce claim is then that same text); no scope is asked beyond openid, which Credential Manager's id token carries. */
 internal fun googleIdOption(serverClientId: String, nonce: String, silent: Boolean): GetGoogleIdOption =
     GetGoogleIdOption.Builder()

@@ -167,7 +167,7 @@ class AndroidLocal(
 
     /**
      * The phone's role: reads [qr], connects to the wanting device, checks its token and that it is this phone's own account (other_account),
-     * asks [confirm], then sends this phone's Play purchase with a fresh Google token (a silent sign-in) or says none. A request with no token
+     * asks [confirm], then sends this phone's Play purchase with a fresh Google token (a silent sign-in, else the chooser unless it was cancelled) or says none. A request with no token
      * (no hash in the QR, no t in the hello) is request_invalid; one with an Apple token is other_account.
      */
     suspend fun answer(activity: Activity, qr: String, confirm: suspend () -> Boolean): LocalAnswered = answerWithRole(activity, qr) { confirm() }
@@ -180,8 +180,8 @@ class AndroidLocal(
             val own = forRequest(ownPurchases(), config.play?.products)
             // 1.48 K1: a reply that will carry an add carries a fresh token (made with the add's nonce) also when it says none.
             // A none reply whose token cannot be made goes as a plain none (no add), as on apple.
-            if (own == null) PhoneReply("none", pt = if (ptNeeded) try { GoogleSignIn.idToken(activity, serverClientId, nonce, silent = true) } catch (_: LoginBillingException) { null } else null)
-            else PhoneReply("google", data = own.originalJson, sig = own.signature, pt = GoogleSignIn.idToken(activity, serverClientId, nonce, silent = true))
+            if (own == null) PhoneReply("none", pt = if (ptNeeded) try { replyToken { GoogleSignIn.idToken(activity, serverClientId, nonce, it) } } catch (_: LoginBillingException) { null } else null)
+            else PhoneReply("google", data = own.originalJson, sig = own.signature, pt = replyToken { GoogleSignIn.idToken(activity, serverClientId, nonce, it) })
         }
         if (isCodeQR(qr)) {
             // 1.60: a join code: the LAN is only tried, so a refused local-network permission is no error here: the answer ends with the return link
