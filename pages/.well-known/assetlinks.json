@@ -35,6 +35,17 @@
     "relation": ["delegate_permission/common.handle_all_urls"],
     "target": {
       "namespace": "android_app",
+      "package_name": "dev.kitepon.bingo",
+      "sha256_cert_fingerprints": [
+        "FE:21:82:2A:39:FA:D8:85:F2:B7:9D:C3:5A:A3:45:F7:B5:9F:CF:82:9C:8C:36:5A:A9:6B:36:86:8F:CD:AF:E6",
+        "D3:4F:BA:EB:CD:4C:AC:88:8E:DD:6A:41:C1:64:44:4B:6E:B6:56:08:CB:C3:94:7C:67:AA:1F:3B:06:E3:29:7C"
+      ]
+    }
+  },
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
       "package_name": "dev.kitepon.olremotewindow",
       "sha256_cert_fingerprints": [
         "EF:D8:0B:9D:1B:F4:1E:73:9F:2E:A5:8B:3A:0D:D2:C7:D1:48:7D:1B:65:AE:D1:E6:BD:8D:5A:22:61:13:18:A8",
