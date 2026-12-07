@@ -57,6 +57,17 @@
     "relation": ["delegate_permission/common.handle_all_urls"],
     "target": {
       "namespace": "android_app",
+      "package_name": "dev.kitepon.reminderbot",
+      "sha256_cert_fingerprints": [
+        "C7:8F:8D:02:40:2E:74:7F:CB:E0:73:F8:A4:F7:2F:D6:23:59:BF:81:38:25:AC:F1:04:CF:6F:8B:24:EF:A4:0E",
+        "65:BA:70:6F:7B:26:C2:55:58:AE:C3:6E:4D:B4:05:D4:2A:FB:4A:D2:84:B6:3B:EE:26:FF:A3:9F:27:AB:6E:57"
+      ]
+    }
+  },
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
       "package_name": "dev.kitepon.yuihome",
       "sha256_cert_fingerprints": [
         "C6:77:34:7A:8E:51:CA:8A:7F:49:BB:B1:39:CD:E5:F5:0D:CD:8B:EF:74:F3:96:95:B3:36:96:9E:5A:E8:93:A1",
