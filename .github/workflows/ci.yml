@@ -71,7 +71,7 @@ jobs:
           python-version: "3.12"
       - run: pwsh -File pc/build.ps1
       - run: pwsh -File pc/tests/run.ps1
-      - run: pwsh -File pc/package.ps1 -Version 0.31.0-ci
+      - run: pwsh -Command "pc/package.ps1 -Version (Get-Content js/package.json | ConvertFrom-Json).version"
       - uses: actions/upload-artifact@v5
         with:
           name: login-billing-pc-win64
