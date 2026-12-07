@@ -14,6 +14,10 @@
         "components": [{ "/": "/join/bingo" }, { "/": "/join/bingo/*" }]
       },
       {
+        "appIDs": ["TPWX489GV4.dev.kitepon.mmobank"],
+        "components": [{ "/": "/join/mmobank" }, { "/": "/join/mmobank/*" }]
+      },
+      {
         "appIDs": ["TPWX489GV4.dev.kitepon.olremotewindow"],
         "components": [{ "/": "/join/olremotewindow" }, { "/": "/join/olremotewindow/*" }]
       },

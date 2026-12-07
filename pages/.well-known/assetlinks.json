@@ -46,6 +46,17 @@
     "relation": ["delegate_permission/common.handle_all_urls"],
     "target": {
       "namespace": "android_app",
+      "package_name": "dev.kitepon.mmobank",
+      "sha256_cert_fingerprints": [
+        "70:32:A1:E5:13:26:8A:63:2C:07:57:F5:11:2E:C7:85:22:E1:31:E1:8E:21:84:FF:28:A5:EC:08:4E:09:AD:A5",
+        "A2:E0:32:2D:76:13:EF:90:8E:A8:E6:6B:87:71:DE:26:03:D7:5B:6B:6B:DB:77:78:B8:1B:15:99:69:14:DD:1C"
+      ]
+    }
+  },
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
       "package_name": "dev.kitepon.olremotewindow",
       "sha256_cert_fingerprints": [
         "EF:D8:0B:9D:1B:F4:1E:73:9F:2E:A5:8B:3A:0D:D2:C7:D1:48:7D:1B:65:AE:D1:E6:BD:8D:5A:22:61:13:18:A8",
