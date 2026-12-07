@@ -1,0 +1,165 @@
+{
+  "note": "The direct channel's decision (contract 13.2). entitlement 1 owned, 2 trial, 3 expired. trial_days_left is the ceiling of the days left. last_seen_at never goes back. Times are UTC seconds.",
+  "cases": [
+    {
+      "name": "fresh",
+      "trial_days": 14,
+      "state": {
+        "trial_started_at": 1790000000,
+        "last_seen_at": 1790000000
+      },
+      "license_valid": false,
+      "now": 1790000000,
+      "expect": {
+        "entitlement": 2,
+        "trial_ends_at": 1791209600,
+        "trial_days_left": 14,
+        "last_seen_at": 1790000000
+      }
+    },
+    {
+      "name": "within 14 days (day 5, mid-day)",
+      "trial_days": 14,
+      "state": {
+        "trial_started_at": 1790000000,
+        "last_seen_at": 1790432000
+      },
+      "license_valid": false,
+      "now": 1790475200,
+      "expect": {
+        "entitlement": 2,
+        "trial_ends_at": 1791209600,
+        "trial_days_left": 9,
+        "last_seen_at": 1790475200
+      }
+    },
+    {
+      "name": "last second of the trial",
+      "trial_days": 14,
+      "state": {
+        "trial_started_at": 1790000000,
+        "last_seen_at": 1790000000
+      },
+      "license_valid": false,
+      "now": 1791209599,
+      "expect": {
+        "entitlement": 2,
+        "trial_ends_at": 1791209600,
+        "trial_days_left": 1,
+        "last_seen_at": 1791209599
+      }
+    },
+    {
+      "name": "expired exactly at 14 days",
+      "trial_days": 14,
+      "state": {
+        "trial_started_at": 1790000000,
+        "last_seen_at": 1790000000
+      },
+      "license_valid": false,
+      "now": 1791209600,
+      "expect": {
+        "entitlement": 3,
+        "trial_ends_at": 1791209600,
+        "trial_days_left": 0,
+        "last_seen_at": 1791209600
+      }
+    },
+    {
+      "name": "expired long ago",
+      "trial_days": 14,
+      "state": {
+        "trial_started_at": 1790000000,
+        "last_seen_at": 1791728000
+      },
+      "license_valid": false,
+      "now": 1824560000,
+      "expect": {
+        "entitlement": 3,
+        "trial_ends_at": 1791209600,
+        "trial_days_left": 0,
+        "last_seen_at": 1824560000
+      }
+    },
+    {
+      "name": "clock rollback keeps last_seen and gives no time back",
+      "trial_days": 14,
+      "state": {
+        "trial_started_at": 1790000000,
+        "last_seen_at": 1790864000
+      },
+      "license_valid": false,
+      "now": 1790172800,
+      "expect": {
+        "entitlement": 2,
+        "trial_ends_at": 1791209600,
+        "trial_days_left": 4,
+        "last_seen_at": 1790864000
+      }
+    },
+    {
+      "name": "clock rollback after expiry stays expired",
+      "trial_days": 14,
+      "state": {
+        "trial_started_at": 1790000000,
+        "last_seen_at": 1792592000
+      },
+      "license_valid": false,
+      "now": 1790086400,
+      "expect": {
+        "entitlement": 3,
+        "trial_ends_at": 1791209600,
+        "trial_days_left": 0,
+        "last_seen_at": 1792592000
+      }
+    },
+    {
+      "name": "owned overrides expired",
+      "trial_days": 14,
+      "state": {
+        "trial_started_at": 1790000000,
+        "last_seen_at": 1792592000
+      },
+      "license_valid": true,
+      "now": 1795184000,
+      "expect": {
+        "entitlement": 1,
+        "trial_ends_at": 1791209600,
+        "trial_days_left": 0,
+        "last_seen_at": 1795184000
+      }
+    },
+    {
+      "name": "owned with the clock set back",
+      "trial_days": 14,
+      "state": {
+        "trial_started_at": 1790000000,
+        "last_seen_at": 1792592000
+      },
+      "license_valid": true,
+      "now": 1790000000,
+      "expect": {
+        "entitlement": 1,
+        "trial_ends_at": 1791209600,
+        "trial_days_left": 0,
+        "last_seen_at": 1792592000
+      }
+    },
+    {
+      "name": "7-day trial setting",
+      "trial_days": 7,
+      "state": {
+        "trial_started_at": 1790000000,
+        "last_seen_at": 1790000000
+      },
+      "license_valid": false,
+      "now": 1790259200,
+      "expect": {
+        "entitlement": 2,
+        "trial_ends_at": 1790604800,
+        "trial_days_left": 4,
+        "last_seen_at": 1790259200
+      }
+    }
+  ]
+}

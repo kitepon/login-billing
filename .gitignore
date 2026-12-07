@@ -22,3 +22,4 @@ js/bundle/
 *.pem
 !vectors/local/apple-root-ca-g3.pem
 .wrangler/
+pc/out/

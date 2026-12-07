@@ -1,4 +1,4 @@
-# Function diagram (library 0.30.1, contract 1.69)
+# Function diagram (library 0.31.0, contract 1.72)
 
 Purpose: zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -15,6 +15,7 @@ Source: the library's public contract (version 1.69; library 0.30.1). This file 
 | android (`android/android`) | Android app | Credential Manager Google sign-in, Play purchase of the local form, ACCESS_LOCAL_NETWORK, AndroidKeyStore device keys, Keystore-sealed record store, the QR scanner | offers any other sign-in |
 | android .NET (`android/dotnet`) | .NET Android app (net10.0-android, min API 26) | a Java-shaped facade over the android part (callbacks with JSON strings) and a C# layer that turns each callback into a Task, for the local form and keyholes | holds a rule of its own (every rule stays in the android part) |
 | desktop .NET (`desktop/`) | Windows and Linux apps on .NET 10 | the wanting device of the local form (Google sign-in with the loopback return, Apple's web sign-in, request QR), keyholes client and device keys, the local record store (`FilePassStore`) | receipts or billing; a phone role; following a redirect |
+| pc (`pc/`, 1.72 §13) | a Windows x64 desktop app that is sold once and keeps no account (Python via ctypes, C++, any C caller) | `login_billing_pc.dll` + `login_billing_pc.h` / `.hpp` / `.py`: the entitlement of one app on one PC through three channels (direct, steam, msstore); the DPAPI state file; `lbp5` verification; the one activate call | any account, any device id, any server of ours but the activate POST; Valve headers or binaries; Stripe |
 | product (not in the library) | - | what is sold, prices, screens and wording, its own routes, the keyholes storage adapter | - |
 
 ## Server part (keyholes only)
@@ -153,6 +154,15 @@ The browser, Swift and JVM team clients expose `authorizeReplacement(team, key)`
 | every part | the cases of `vectors/team/cases.json`: name normalization, PBKDF2 to M/Kenc/Kauth, the R blob, R's scalar to its public key, the add signed by R, the until text, lbd1, the window blob, lbt1/lbi1 links, token nonces | - |
 
 Product-to-product connections: none (a product mounts `teams.handle` beside its own routes and supplies the TeamStore and the window; the window's far side, Rai's auth module, is the product's deploy layer).
+
+## Standalone PC one-time purchase (contract 1.72 §13; pc/)
+| Layer | File | Owns | Public port |
+|---|---|---|---|
+| C ABI | `pc/src/lbpc_win.cpp` | `lb_pc_create`, `lb_pc_destroy`, `lb_pc_check`, `lb_pc_purchase`, `lb_pc_activate`, `lb_pc_clear_license`, `lb_pc_error_code`; the handle (config copy, one mutex); the direct state file (DPAPI, atomic replace); the activate POST (WinHTTP); the Steam flat C calls | `pc/include/login_billing_pc.h` |
+| portable core | `pc/src/lbpc_core.c` | SHA-512 and Ed25519 verify; canonical base64url; the flat JSON reader; `lbp5` check; the state JSON; the trial decision `lbpc_trial_eval` | none (inside the DLL; the test build exports it) |
+| msstore | `pc/src/lbpc_msstore.cpp` | `StoreContext` through C++/WinRT on a worker thread, bound to the caller's HWND (`IInitializeWithWindow`): `GetAppLicenseAsync`, `RequestPurchaseAsync` | `lbpc_internal.h` (inside the DLL) |
+| wrappers | `pc/include/login_billing_pc.hpp`, `pc/python/login_billing_pc.py` | RAII client / ctypes client; nothing else (no logic) | the same calls |
+Entry points: `check` (every channel), `purchase` (msstore only; the other channels answer `unsupported_channel`), `activate` and `clear_license` (direct only). Errors are the fixed codes of 13.5 (`lb_pc_error_code`); no OS message leaves the DLL. Tests: `vectors/pc-standalone/{license,trial}.json` against the core, and `pc/tests/scenario.{py,cpp}` through both wrappers against a mock `steam_api64.dll` and a mock License-DB, with one golden output (`pc/tests/golden.txt`), in the CI job `pc` on a Windows runner. Release asset: `login-billing-pc-win64-<version>.zip`. Contract reading: the activate request names the channel `direct` (the config has no field for dlsite or booth); Steam's demo gives `trial` with no end date (`trial_ends_at` 0, `trial_days_left` 0); `is_offline_cached` is 1 only for answers read from the local state with no network.
 
 ## Owner map
 The machine-readable owner map is docs/architecture/modules/*/module.json (one per part above, plus spec for docs and vectors). Each lists source paths, provided ports and used ports; who-owns.mjs --check (shared assign-owner tool) must report no unmatched use. No code or wire changes.

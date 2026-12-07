@@ -54,3 +54,25 @@ jobs:
         env:
           ANDROID_HOME: ${{ runner.temp }}/android-sdk
           ANDROID_SDK_ROOT: ${{ runner.temp }}/android-sdk
+  pc-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - run: gcc -O2 -Wall -shared -fPIC -o /tmp/libpc_core.so pc/src/lbpc_core.c
+      - run: python3 pc/tests/core_vectors.py /tmp/libpc_core.so
+  pc:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pwsh -File pc/build.ps1
+      - run: pwsh -File pc/tests/run.ps1
+      - run: pwsh -Command "pc/package.ps1 -Version (Get-Content js/package.json | ConvertFrom-Json).version"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: login-billing-pc-win64
+          path: pc/out/login-billing-pc-win64-*.zip
