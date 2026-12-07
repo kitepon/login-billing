@@ -193,3 +193,18 @@ States of one member entry: NONE (no entry), MEMBER (R parent, devices children)
 | UNCLAIMED | `team/claim` refused: `ticket_invalid`, `already_claimed`, `add_invalid`, `token_invalid`, `too_many_attempts` | nothing (a ticket stays usable until it is spent or its 10 minutes end) | UNCLAIMED (exit: a new ticket from the product, or `team/remove`) |
 | MEMBER | `team/role` by the representative | role changed (hand-over: the former representative becomes administrator) | MEMBER |
 Guards and what each protects, each with its exit: `team_entry` (a team entry takes no other parent and no outside key through keys/accept or keys/admit; exit: join through `team/join`); `not_allowed`, `not_member` (rights; exit: ask a representative); `until_signer`, `until_invalid` (only the representative's device writes the date, never shortened; exit: the representative opens the app); `team_not_paid` (no new invitation while unpaid; exit: the representative renews); the 72 h hold measured from recovery-note creation (a stolen password cannot lock the owner out at once; exit: the hold ends, or an older device cancels). The 5-minute q renewal and the 10-minute q lifetime end by themselves.
+
+## 9. Standalone PC (contract 1.72 §13; pc/)
+The entitlement of one app on one PC through the direct channel. States are decided at each `check`; the only thing kept is the DPAPI state file.
+| State | Event | Does | Next |
+|---|---|---|---|
+| (no file) | `check` | writes `trial_started_at = last_seen_at = now` (atomic) | TRIAL |
+| (file unreadable: another user, damaged) | `check` | counts as no file; the old bytes are replaced by the atomic write | TRIAL |
+| TRIAL | `check` while `max(now, last_seen_at) < trial_started_at + trial_days` | answers days left (ceil); moves `last_seen_at` forward | TRIAL |
+| TRIAL | `check` at or after the end | answers `expired` | EXPIRED |
+| any | `check` with a saved `lbp5` that verifies | answers `owned` (no clock, no network) | OWNED |
+| TRIAL, EXPIRED | `activate` with a verifying `lbp5` (raw, or returned by the server for a code) | saves it atomically | OWNED |
+| TRIAL, EXPIRED, OWNED | `activate` that fails (`license_invalid`, `code_invalid`, `code_revoked`, `rate_limited`, `network_error`, `server_unavailable`, `invalid_arg`, `bad_config`) | nothing is written | unchanged |
+| OWNED | `clear_license` | removes the license, keeps the trial dates | TRIAL or EXPIRED by the dates |
+| any | the clock set back | `last_seen_at` is kept; no time is given back | unchanged |
+Guards and what each protects, each with its exit: `storage_error` (the state folder cannot be written when the first state is made; protects against a trial that restarts at every launch; exit: the next call tries again, and nothing was overwritten); a failed `activate` keeps the state (protects an owned or running trial from a server fault; exit: enter the code again, no device count). steam and msstore keep no state of ours: the platform's answer is the state; `store_unavailable` leaves on its own when Steam or the Store answers again.

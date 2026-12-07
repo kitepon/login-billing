@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Kitepon.LoginBilling.Desktop</RootNamespace>
     <PackageId>Kitepon.LoginBilling.Desktop</PackageId>
-    <Version>0.30.7</Version>
+    <Version>0.31.0</Version>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/kitepon/login-billing</RepositoryUrl>
     <Authors>kitepon</Authors>

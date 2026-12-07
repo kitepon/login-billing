@@ -1,0 +1,48 @@
+create bad app_id: bad_config
+create bad channel: unsupported_channel
+create steam without app id: bad_config
+direct check fresh: ok ent=trial days=14 cached=1
+direct check again: ok ent=trial days=14 cached=1
+direct purchase: unsupported_channel
+activate junk lbp5: license_invalid
+activate valid lbp5: ok ent=owned days=0 cached=1
+check owned: ok ent=owned days=0 cached=1
+clear license: ok
+check back to trial: ok ent=trial days=14 cached=1
+activate GOOD-CODE: ok ent=owned days=0 cached=0
+activate NOPE: code_invalid
+activate GONE: code_revoked
+activate SLOW: rate_limited
+activate DOWN: server_unavailable
+activate BAD: invalid_arg
+activate FORGED: license_invalid
+activate NONE: invalid_arg
+activate NOLICENSE: license_invalid
+check still owned: ok ent=owned days=0 cached=1
+activate empty: invalid_arg
+activate unreachable: network_error
+activate http to a remote host: bad_config
+activate with no url: bad_config
+activate with no keys: license_invalid
+steam init fails: store_unavailable
+steam owned: ok ent=owned days=0 cached=0
+steam demo: ok ent=trial days=0 cached=0
+steam neither: ok ent=expired days=0 cached=0
+steam purchase: unsupported_channel
+steam activate: unsupported_channel
+error_code 0: ok
+error_code 1: bad_config
+error_code 2: invalid_arg
+error_code 3: unsupported_channel
+error_code 10: store_unavailable
+error_code 11: purchase_cancelled
+error_code 12: purchase_failed
+error_code 13: purchase_pending
+error_code 20: code_invalid
+error_code 21: code_revoked
+error_code 22: license_invalid
+error_code 23: rate_limited
+error_code 24: network_error
+error_code 25: server_unavailable
+error_code 30: storage_error
+error_code 999: unknown_error

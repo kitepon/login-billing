@@ -1,0 +1,95 @@
+{
+  "note": "TEST-ONLY key (seed = 32 bytes of 0x07). expect is lb_pc_status_t: 0 ok, 22 license_invalid. Signature is over UTF-8('lbp5\\n' + b64u(payload_json)).",
+  "keys": [
+    {
+      "kid": "k1",
+      "pub_hex": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c"
+    }
+  ],
+  "cases": [
+    {
+      "name": "valid",
+      "token": "lbp5.eyJ2IjoxLCJhcHAiOiJkZXYua2l0ZXBvbi50ZXN0YXBwIiwiZWQiOiJzdGFuZGFyZCIsImtpZCI6ImsxIiwiaWQiOiJvcGFxdWUtMDAwMSIsImlhdCI6MTc5MDAwMDAwMH0.d6O6dp0wThZW_7LZIlG4yt8p9H4QzKSVlRi9NaHN2t2QEs8jlKVneQjP9ToLjd0eS86limCGuQ1Kf6jXxVGIBw",
+      "app_id": "dev.kitepon.testapp",
+      "expect": 0
+    },
+    {
+      "name": "tampered signature",
+      "token": "lbp5.eyJ2IjoxLCJhcHAiOiJkZXYua2l0ZXBvbi50ZXN0YXBwIiwiZWQiOiJzdGFuZGFyZCIsImtpZCI6ImsxIiwiaWQiOiJvcGFxdWUtMDAwMSIsImlhdCI6MTc5MDAwMDAwMH0.dqO6dp0wThZW_7LZIlG4yt8p9H4QzKSVlRi9NaHN2t2QEs8jlKVneQjP9ToLjd0eS86limCGuQ1Kf6jXxVGIBw",
+      "app_id": "dev.kitepon.testapp",
+      "expect": 22
+    },
+    {
+      "name": "tampered payload",
+      "token": "lbp5.eyJ2IjoxLCJhcHAiOiJkZXYua2l0ZXBvbi50ZXN0YXBwIiwiZWQiOiJzdGFuZGFyZCIsImtpZCI6ImsxIiwiaWQiOiJvcGFxdWUtMDAwMiIsImlhdCI6MTc5MDAwMDAwMH0.d6O6dp0wThZW_7LZIlG4yt8p9H4QzKSVlRi9NaHN2t2QEs8jlKVneQjP9ToLjd0eS86limCGuQ1Kf6jXxVGIBw",
+      "app_id": "dev.kitepon.testapp",
+      "expect": 22
+    },
+    {
+      "name": "wrong app",
+      "token": "lbp5.eyJ2IjoxLCJhcHAiOiJkZXYua2l0ZXBvbi50ZXN0YXBwIiwiZWQiOiJzdGFuZGFyZCIsImtpZCI6ImsxIiwiaWQiOiJvcGFxdWUtMDAwMSIsImlhdCI6MTc5MDAwMDAwMH0.d6O6dp0wThZW_7LZIlG4yt8p9H4QzKSVlRi9NaHN2t2QEs8jlKVneQjP9ToLjd0eS86limCGuQ1Kf6jXxVGIBw",
+      "app_id": "dev.kitepon.other",
+      "expect": 22
+    },
+    {
+      "name": "unknown kid",
+      "token": "lbp5.eyJ2IjoxLCJhcHAiOiJkZXYua2l0ZXBvbi50ZXN0YXBwIiwiZWQiOiJzdGFuZGFyZCIsImtpZCI6Ims5IiwiaWQiOiJvcGFxdWUtMDAwMSIsImlhdCI6MTc5MDAwMDAwMH0.-MpSedjw7yMQbxUjyPn26AaR-D-hC3Dj_uTwpQSa-YPr1w85AwItPas2sas097RYifC-zOrrwLLxIY180s33Ag",
+      "app_id": "dev.kitepon.testapp",
+      "expect": 22
+    },
+    {
+      "name": "version 2",
+      "token": "lbp5.eyJ2IjoyLCJhcHAiOiJkZXYua2l0ZXBvbi50ZXN0YXBwIiwiZWQiOiJzdGFuZGFyZCIsImtpZCI6ImsxIiwiaWQiOiJvcGFxdWUtMDAwMSIsImlhdCI6MTc5MDAwMDAwMH0.dZEkTWgDq-tdXUqiLzJTUgAvAxH5gwyIgHM6ajxIj5AMzc6fRpSvyDCJL_7XK31RZBLrogahub_idm_eK8izAQ",
+      "app_id": "dev.kitepon.testapp",
+      "expect": 22
+    },
+    {
+      "name": "padded base64url payload",
+      "token": "lbp5.eyJ2IjoxLCJhcHAiOiJkZXYua2l0ZXBvbi50ZXN0YXBwIiwiZWQiOiJzdGFuZGFyZCIsImtpZCI6ImsxIiwiaWQiOiJvcGFxdWUtMDAwMSIsImlhdCI6MTc5MDAwMDAwMH0=.d6O6dp0wThZW_7LZIlG4yt8p9H4QzKSVlRi9NaHN2t2QEs8jlKVneQjP9ToLjd0eS86limCGuQ1Kf6jXxVGIBw",
+      "app_id": "dev.kitepon.testapp",
+      "expect": 22
+    },
+    {
+      "name": "standard base64 alphabet",
+      "token": "lbp5.eyJ2IjoxLCJhcHAiOiJkZXYua2l0ZXBvbi50ZXN0YXBwIiwiZWQiOiJzdGFuZGFyZCIsImtpZCI6ImsxIiwiaWQiOiJvcGFxdWUtMDAwMSIsImlhdCI6MTc5MDAwMDAwMH0.d6O6dp0wThZW_7LZIlG4yt8p9H4QzKSVlRi9NaHN2t2QEs8jlKVneQjP9ToLjd0eS86limCGuQ1Kf6jXxVGIBw",
+      "app_id": "dev.kitepon.testapp",
+      "expect": 0
+    },
+    {
+      "name": "malformed json",
+      "token": "lbp5.e25vdCBqc29u.RvQyTDNUy_xtlM4xyYFg9xJt9NiFf-uFhp16YOTDYH9kmVlmEcv3mI_vi5IyPZF2YjUwpZ7A8INCXcf6Jj26Cg",
+      "app_id": "dev.kitepon.testapp",
+      "expect": 22
+    },
+    {
+      "name": "nested json",
+      "token": "lbp5.eyJ2IjoxLCJhcHAiOiJkZXYua2l0ZXBvbi50ZXN0YXBwIiwia2lkIjoiazEiLCJ4Ijp7ImEiOjF9fQ.TlDTvbWlBvQodb0oOm8NqZkHtzyTppf0xWiXbvyY_BDMEdS3-CkyqbhSPGKhY9KCCEEY7wJwwvuqvRpRIIOgDg",
+      "app_id": "dev.kitepon.testapp",
+      "expect": 22
+    },
+    {
+      "name": "duplicate member",
+      "token": "lbp5.eyJ2IjoxLCJ2IjoxLCJhcHAiOiJkZXYua2l0ZXBvbi50ZXN0YXBwIiwia2lkIjoiazEifQ.Q7GNjr81TJFOUvlFCxWEdtBu9yYuljlQuYu1KrpLe-pTrAvJ5WXgCwjO55OCRIJ2wQxcicJS3K0NTb50A-YRCQ",
+      "app_id": "dev.kitepon.testapp",
+      "expect": 22
+    },
+    {
+      "name": "wrong prefix",
+      "token": "lbp4.eyJ2IjoxLCJhcHAiOiJkZXYua2l0ZXBvbi50ZXN0YXBwIiwiZWQiOiJzdGFuZGFyZCIsImtpZCI6ImsxIiwiaWQiOiJvcGFxdWUtMDAwMSIsImlhdCI6MTc5MDAwMDAwMH0.d6O6dp0wThZW_7LZIlG4yt8p9H4QzKSVlRi9NaHN2t2QEs8jlKVneQjP9ToLjd0eS86limCGuQ1Kf6jXxVGIBw",
+      "app_id": "dev.kitepon.testapp",
+      "expect": 22
+    },
+    {
+      "name": "four parts",
+      "token": "lbp5.eyJ2IjoxLCJhcHAiOiJkZXYua2l0ZXBvbi50ZXN0YXBwIiwiZWQiOiJzdGFuZGFyZCIsImtpZCI6ImsxIiwiaWQiOiJvcGFxdWUtMDAwMSIsImlhdCI6MTc5MDAwMDAwMH0.d6O6dp0wThZW_7LZIlG4yt8p9H4QzKSVlRi9NaHN2t2QEs8jlKVneQjP9ToLjd0eS86limCGuQ1Kf6jXxVGIBw.x",
+      "app_id": "dev.kitepon.testapp",
+      "expect": 22
+    },
+    {
+      "name": "empty",
+      "token": "",
+      "app_id": "dev.kitepon.testapp",
+      "expect": 22
+    }
+  ]
+}

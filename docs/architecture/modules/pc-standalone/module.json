@@ -1,0 +1,19 @@
+{
+  "title": "Standalone PC part (Windows x64, one-time purchase)",
+  "owner": "プリカ",
+  "botId": "bot-35b395eb",
+  "scope": "Contract 1.72 section 13: login_billing_pc.dll with its C header, C++ wrapper and Python wrapper; the direct, steam and msstore channels; the lbp5 license check; the DPAPI trial state. No account, no device id.",
+  "provides": [
+    "C ABI login_billing_pc.h: lb_pc_create, lb_pc_check, lb_pc_purchase, lb_pc_activate, lb_pc_clear_license, lb_pc_error_code",
+    "C++ login_billing_pc.hpp and Python login_billing_pc.py over the same ABI"
+  ],
+  "uses": [
+    {
+      "module": "spec",
+      "port": "vectors: shared test cases (vectors/)"
+    }
+  ],
+  "source": [
+    "pc/"
+  ]
+}
