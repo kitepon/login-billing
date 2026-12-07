@@ -9,13 +9,12 @@ if (-not (Get-Command cl -ErrorAction SilentlyContinue)) {
 }
 New-Item -ItemType Directory -Force "$Out\obj", "$Out\mock" | Out-Null
 $src = "$PSScriptRoot\src"
-function Run($what) { & cl @args; if ($LASTEXITCODE) { throw "cl failed" } }
 
 # the library: static CRT so the DLL needs no redistributable
-cl /nologo /O2 /MT /W3 /EHsc /std:c++17 /permissive- /Zc:__cplusplus /DLB_PC_BUILD /LD "/Fo$Out\obj\" "/Fe$Out\login_billing_pc.dll" "$src\lbpc_win.cpp" "$src\lbpc_msstore.cpp" "$src\lbpc_core.c" winhttp.lib crypt32.lib shell32.lib ole32.lib uuid.lib windowsapp.lib /link /DYNAMICBASE /NXCOMPAT
+cl /nologo /O2 /MT /W3 /EHsc /std:c++20 /permissive- /Zc:__cplusplus /D_CRT_SECURE_NO_WARNINGS /DLB_PC_BUILD /LD "/Fo$Out\obj\" "/Fe$Out\login_billing_pc.dll" "$src\lbpc_win.cpp" "$src\lbpc_msstore.cpp" "$src\lbpc_core.c" winhttp.lib crypt32.lib shell32.lib ole32.lib uuid.lib windowsapp.lib /link /DYNAMICBASE /NXCOMPAT
 if ($LASTEXITCODE) { throw "library build failed" }
 # the portable core alone, exporting its functions, for the vector tests
-cl /nologo /O2 /MT /W3 /DLBPC_CORE_DLL /LD "/Fo$Out\obj\core_" "/Fe$Out\lbpc_core_test.dll" "$src\lbpc_core.c"
+cl /nologo /O2 /MT /W3 /D_CRT_SECURE_NO_WARNINGS /DLBPC_CORE_DLL /LD "/Fo$Out\obj\core_" "/Fe$Out\lbpc_core_test.dll" "$src\lbpc_core.c"
 if ($LASTEXITCODE) { throw "core test build failed" }
 cl /nologo /O2 /MT /W3 /LD "/Fo$Out\obj\mock_" "/Fe$Out\mock\steam_api64.dll" "$PSScriptRoot\tests\mock\mock_steam_api.c"
 if ($LASTEXITCODE) { throw "steam mock build failed" }
