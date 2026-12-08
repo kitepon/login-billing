@@ -32,6 +32,61 @@ class DeviceKeysTest {
         }
     }
 
+    // 1.73 (11.2): a store-capable parent has a key before any sign-in; the first sign-in binds that very key in place.
+    @Test fun anUnboundKeyIsMadeOnceAndReused() {
+        val keys = MemoryDeviceKeys(storeCapable = true)
+        assertNull(keys.current())
+        val first = keys.ensureUnboundKey()
+        assertEquals(first.pub(), keys.ensureUnboundKey().pub())
+        assertEquals(first.pub(), keys.current()!!.pub())
+        assertNull("no account owns it yet", keys.keptFor("google", "sub-1"))
+        val text = "hello"
+        assertTrue(Keyholes.verify(first.pub(), text, first.sign(text)))
+    }
+
+    @Test fun aKeyStoreThatCannotBeAParentMakesNoUnboundKey() {
+        assertEquals("parent_unsupported", try { MemoryDeviceKeys().ensureUnboundKey(); "none" } catch (e: LoginBillingException) { e.code })
+        assertEquals("parent_unsupported", try { FileDeviceKeys(dir).ensureUnboundKey(); "none" } catch (e: LoginBillingException) { e.code })
+    }
+
+    @Test fun theFirstSignInBindsTheUnboundKeyInPlaceWithoutLeaving() {
+        val keys = MemoryDeviceKeys(storeCapable = true)
+        val unbound = keys.ensureUnboundKey().pub()
+        var left = 0
+        val bound = runBlocking { keys.switchTo("google", "sub-1") { left++ } }
+        assertEquals("the same key, not a new one", unbound, bound.pub())
+        assertEquals(0, left)
+        assertEquals(unbound, keys.keptFor("google", "sub-1")!!.pub())
+        // keyFor binds the same way
+        val other = MemoryDeviceKeys(storeCapable = true)
+        val u2 = other.ensureUnboundKey().pub()
+        assertEquals(u2, other.keyFor("apple", "p").pub())
+        assertEquals(u2, other.keptFor("apple", "p")!!.pub())
+    }
+
+    @Test fun aBoundKeyStillLeavesAndRotatesOnAnotherAccount() {
+        val keys = MemoryDeviceKeys(storeCapable = true)
+        val unbound = keys.ensureUnboundKey().pub()
+        runBlocking { keys.switchTo("google", "sub-1") { } } // bound
+        assertEquals("same account: same key", unbound, runBlocking { keys.switchTo("google", "sub-1") { error("no leave") } }.pub())
+        assertEquals("ensure reuses the bound key", unbound, keys.ensureUnboundKey().pub())
+        var leftWith: String? = null
+        val fresh = runBlocking { keys.switchTo("google", "sub-2") { leftWith = it.pub() } }
+        assertEquals(unbound, leftWith)
+        assertNotEquals(unbound, fresh.pub())
+    }
+
+    @Test fun aFileKeyBindsInPlaceToo() {
+        // the file store never makes an unbound key (not a parent), but a file that holds one (written by a store-capable build) binds the same way
+        val keys = FileDeviceKeys(dir)
+        val k = keys.keyFor("google", "sub-1")
+        val file = File(dir, "device-key")
+        file.writeText(file.readLines().let { listOf(UNBOUND_ACCOUNT) + it.drop(1) }.joinToString("\n") + "\n")
+        assertNull(keys.keptFor("google", "sub-1"))
+        assertEquals(k.pub(), keys.keyFor("apple", "p").pub())
+        assertEquals(k.pub(), FileDeviceKeys(dir).keptFor("apple", "p")!!.pub())
+    }
+
     @Test fun theSameAccountGetsTheSameKey() = each { keys ->
         assertNull(keys.current())
         val first = keys.keyFor("google", "sub-1")

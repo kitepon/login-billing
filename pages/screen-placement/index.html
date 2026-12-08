@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>login-billing 画面配置・機種変更ガイドライン（全4パターン・契約 1.70）</title>
+<title>login-billing 画面配置・機種変更ガイドライン（全4パターン・契約 1.73）</title>
 <style>
   :root {
     --bg: #f6f7fb; --card: #ffffff; --ink: #171a21; --muted: #5a6475; --line: #e2e6ef;
@@ -59,6 +59,7 @@
   .btn.apple { background: var(--apple); color: #fff; }
   .btn.google { background: #fff; color: #111827; border-color: var(--google-bd); }
   .btn.child { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+  .btn.parent { background: var(--accent); color: #fff; border-color: var(--accent); }
   .btn.team { background: var(--team); color: #fff; }
   .btn.team-sub { background: var(--team-bg); color: var(--team); border-color: #ddd6fe; }
   .btn.ghost { background: transparent; color: var(--muted); border-color: var(--line); font-weight: 600; font-size: 12.5px; padding: 9px; }
@@ -91,7 +92,7 @@
 <body>
 <header>
   <div class="wrap">
-    <span class="badge">login-billing 契約 1.70（11.12 画面配置・QRには必ずコピーできる文字コード ＋ 11.13 機種変更・必須3要件）</span>
+    <span class="badge">login-billing 契約 1.73（11.12 画面配置・親は直接ストア開始・サインインは設定で後から ＋ 11.13 機種変更・必須3要件）</span>
     <h1>全4パターン画面配置・機種変更ガイド：親は一層、子は二層</h1>
     <p>全製品で迷わない・二度ログインさせない・機種変更と課金時免責を必ず揃えるための共通ルール</p>
     <nav class="top-links" aria-label="関連リンク">
@@ -160,8 +161,8 @@
     <div class="grid-3">
       <div class="cmp warn">
         <span class="pill warn">必須 ① 課金時点の警告・免責・個人情報保護方針・子登録推奨</span>
-        <h3>購入前に全滅免責と非保持方針を強く明示する</h3>
-        <b>「運営サーバーに個人を特定できる情報を、暗号化の有無にかかわらず一切持たない」という個人情報保護の方針のため</b>、<b>親端末も子端末もすべて失うとサーバー上のデータは復旧できない</b>ことを課金時点で免責として強く明示する（ストア契約自体は App Store / Google Play で管理・復元可）。<br>
+        <h3>購入を始める時のモーダルで全滅免責と非保持方針を強く明示する</h3>
+        <b>「運営サーバーに個人を特定できる情報を、暗号化の有無にかかわらず一切持たない」という個人情報保護の方針のため</b>、<b>親端末も子端末もすべて失うとサーバー上のデータは復旧できない</b>ことを、購入ボタンを押した時の小さなモーダル／シートで免責として強く明示する（1層目に文章を並べない。有効な購読の再開では出さない。ストア契約自体は App Store / Google Play で管理・復元可）。<br>
         あわせて<b>「子端末を登録しておけば親へ復旧できる」</b>と伝え、予備の子端末登録を強く推奨する。
       </div>
       <div class="cmp ok">
@@ -185,7 +186,7 @@
       <div class="cmp ng">
         <span class="pill ng">NG ① 結（Android）で起きた問題</span>
         <h3>事前ログインで玄関を塞ぐ／二重ログイン</h3>
-        <span class="api">KeptSignIn()</span> で最初に OS 固定ログインを強制し、「別端末から参加」を2画面目に隠す配置。子参加時に <span class="api">SignInLocal</span> → <span class="api">MakeRequest</span> の二度ログインになる。
+        1層目に Apple / Google のサインインボタンを置く、または <span class="api">signInLocal</span> / <span class="api">KeptSignIn()</span> を購入や子参加ボタンの前に要求する配置（契約 1.73：ブロッキング NG）。子参加時に <span class="api">SignInLocal</span> → <span class="api">MakeRequest</span> の二度ログインになるのも同じ。
       </div>
       <div class="cmp ng">
         <span class="pill ng">NG ② BellTeam Apple版で起きた問題</span>
@@ -201,6 +202,16 @@
         <span class="pill ng">NG ④ カメラのない端末で詰まる（契約 1.70）</span>
         <h3>QR だけを出して文字コードを出さない</h3>
         QRの横に、コピーできるコードを出す。
+      </div>
+      <div class="cmp ng">
+        <span class="pill ng">NG ⑤ 親の最初の画面を壊す（契約 1.73）</span>
+        <h3>文章の壁・設定の機能の置き場違い</h3>
+        1層目に免責や機種変更の長い文章を置いて購入ボタンを埋もれさせる／<span class="api">recoverParent</span>・親のQR読み取り・端末管理を1層目に置く。免責は購入ボタンを押した時のモーダルだけ、端末管理は設定へ。
+      </div>
+      <div class="cmp ng">
+        <span class="pill ng">NG ⑥ 状態が見えない（契約 1.73）</span>
+        <h3>スピナーなし／エラーが画面の外</h3>
+        ストア確認・購入・サインイン・通信中にスピナーがない、エラーを画面の上の方（見えない所）に出す、検証やストアのエラーを黙って捨てる。メッセージは押したボタンのすぐ隣に出す。
       </div>
     </div>
   </section>
@@ -228,7 +239,7 @@
           <td>他OSの子が出した QR を <span class="api">request_invalid</span> で拒否してしまう</td>
         </tr>
         <tr>
-          <td><b>無料期間の案内（1層目）</b></td>
+          <td><b>無料期間の案内（1層目・親ボタンの横に1行）</b></td>
           <td>ストアの初回無料期間（例：最初の1か月無料）がある製品では、メインのログオン画面（1層目）にその旨を明記する</td>
           <td>初めて使う人が「すぐ課金されるのでは」と不安になって離脱しやすい（ストアの実設定と一致させること）</td>
         </tr>
@@ -253,10 +264,10 @@
 const state = { dev: 'ios', step: 'l1', provider: null, handOver: false, ack: false };
 
 const DEV = {
-  ios: { notch: 'パターン 1・2（運営ホスト / ユーザー無償設置）：Apple端末', parentVendor: 'apple', parentLabel: 'Apple でサインイン', store: 'App Store', hasParent: true, hasChild: true, mode: 'std' },
-  android: { notch: 'パターン 1・2（運営ホスト / ユーザー無償設置）：Android', parentVendor: 'google', parentLabel: 'Google でサインイン', store: 'Google Play', hasParent: true, hasChild: true, mode: 'std' },
+  ios: { notch: 'パターン 1・2（運営ホスト / ユーザー無償設置）：Apple端末', parentVendor: 'apple', parentLabel: 'この端末で始める・再開', store: 'App Store', hasParent: true, hasChild: true, mode: 'std' },
+  android: { notch: 'パターン 1・2（運営ホスト / ユーザー無償設置）：Android', parentVendor: 'google', parentLabel: 'この端末で始める・再開', store: 'Google Play', hasParent: true, hasChild: true, mode: 'std' },
   web: { notch: 'パターン 1・2（運営ホスト / ユーザー無償設置）：Web・PC', parentVendor: null, parentLabel: null, store: null, hasParent: false, hasChild: true, mode: 'std' },
-  parentOnly: { notch: 'パターン 3（運営ホスト・親スマホ専用）：MMOAuction', parentVendor: 'apple', parentLabel: 'Apple でサインイン（AndroidはGoogle）', store: '自OSストア', hasParent: true, hasChild: false, mode: 'std' },
+  parentOnly: { notch: 'パターン 3（運営ホスト・親スマホ専用）：MMOAuction', parentVendor: 'apple', parentLabel: 'この端末で始める・再開', store: '自OSストア', hasParent: true, hasChild: false, mode: 'std' },
   team: { notch: 'パターン 4（運営ホスト・チーム単位課金）：MMOBank', parentVendor: null, parentLabel: null, store: '代表スマホのストア', hasParent: false, hasChild: false, mode: 'team' },
   billingWarn: { notch: '必須 ①：課金時点の警告・免責画面', mode: 'billingWarn' },
   recover: { notch: '必須 ③：子端末から親へ昇格（親紛失時）', mode: 'recover' },
@@ -279,8 +290,8 @@ function render() {
       <div class="app-title">アプリ名</div>
       <p class="screen-sub">1層目：メインのログオン画面</p>
       <div class="hint" style="background:var(--ok-bg);border-color:#a7f3d0;color:var(--ok);text-align:center"><b>初回1か月無料（ストア無料期間がある場合ここに案内）</b></div>
-      <button class="btn ${d.parentVendor}" onclick="goParent()">${d.parentLabel}</button>
-      <div class="hint">はじめて使う方はこちら（この端末が親になり、${d.store} で課金できます）</div>
+      <button class="btn parent" onclick="goParent()">${d.parentLabel}</button>
+      <div class="hint">はじめて使う方・続きから使う方はこちら（サインインは不要です。この端末が親になり、${d.store} で直接購入・確認します）</div>
       ${d.hasChild ? `
         <div class="divider">すでに別端末でお使いの方</div>
         <button class="btn child" onclick="goLayer2()">別の端末から参加する（子として使う）</button>
@@ -290,27 +301,80 @@ function render() {
       <span class="pill p1">現在の位置：1層目（メインのログオン画面）</span>
       <h3>ポイント</h3>
       <ul>
-        <li><b>親ボタンは自OSのストア側だけ</b>（Apple端末は Apple、Android は Google）。使えない相手OSのログインボタンは1層目に置きません。</li>
+        <li><b>1層目は2択だけ</b>。Apple / Google のサインインボタンも、事前の <span class="api">signInLocal</span> も置きません。親ボタンはまず ${d.store} の購読を確認し、あれば0円でそのまま再開、なければ購入確認のモーダルから購入へ進みます。</li>
+        <li>押している間は<b>スピナー</b>を出し、状態やエラーは<b>押したボタンのすぐ隣</b>（画面内）に表示します。画面の外や上の方に出しません。</li>
         <li><b>1か月無料などのストア無料期間がある製品</b>は、このメインのログオン画面（1層目）で分かりやすく案内します（ストアの実設定に合わせ、製品独自の試用状態は作りません）。</li>
         <li>${d.hasChild ? '<b>事前ログインなしで「別の端末から参加する」を並べる</b>ので、iPhoneで登録済みの人が Android を開いてもすぐ入口が見つかります。' : '子端末がない親専用アプリは1層目の親ボタンだけで完結します（機種変更用の引き継ぎ設計だけは別途確認）。'}</li>
+      </ul>
+    `;
+  } else if (state.step === 'parentModal') {
+    sc.innerHTML = `
+      <div class="app-title">アプリ名</div>
+      <p class="screen-sub">1層目：購入確認（モーダル）</p>
+      <div class="hint" style="text-align:center"><b>ストアを確認しました</b>：有効な購読はありません。<br><span style="color:var(--muted)">（確認中は ● スピナー ／ 失敗した場合はここのすぐ下にエラーを表示）</span></div>
+      <div class="hint" style="background:var(--warn-bg);border-color:#fcd34d;color:var(--warn)">
+        <b>【購入前の確認】</b>親端末と子端末をすべて失うと、サーバー上のデータは復旧できません（運営サーバーに個人を特定できる情報を、暗号化の有無にかかわらず一切持たない方針のため）。設定から予備の子端末を登録しておくと、親が壊れても子を親にできます。
+      </div>
+      <button class="btn done" onclick="state.step='parentDone';state.resumed=false;render()">${d.store} で購入へ進む</button>
+      <button class="btn ghost" onclick="reset()">キャンセル</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill warn">購入ボタンを押したときだけ出るモーダル（契約 1.73・11.13 ①）</span>
+      <h3>ポイント</h3>
+      <ul>
+        <li>警告・免責・方針の理由・子登録の推奨は<b>このコンパクトなモーダルだけ</b>。1層目に文章の壁として置きません。すでに有効な購読があって再開するときは出しません。</li>
+        <li>購入が済んだら <span class="api">purchaseLocal</span> が返した購入を<b>その場で検証</b>し（捨てない）、未登録なら <span class="api">start()</span> します。</li>
+      </ul>
+    `;
+  } else if (state.step === 'settings') {
+    sc.innerHTML = `
+      <div class="app-title">設定</div>
+      <p class="screen-sub">端末とサブスクの管理（1層目には置きません）</p>
+      <button class="btn child" onclick="state.step='bindSignIn';render()">別の端末を追加する（子のQRを読む）</button>
+      <button class="btn ghost" onclick="void 0">親の引き継ぎ・他の端末のサインアウト・購読の管理</button>
+      <button class="btn ghost" onclick="state.step='parentDone';render()">← 戻る</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill p2">設定画面（親端末）</span>
+      <h3>ここに置くもの</h3>
+      <ul>
+        <li>別の端末を追加（子のQRの読み取り／参加コードの貼り付け）、親の引き継ぎ、他の端末のサインアウト、ストアの購読管理。</li>
+        <li>登録済みの<b>子端末</b>では、親の紛失時の昇格（<span class="api">recoverParent</span>、iPhone / iPad / Mac / Android のみ）と、端末の退出。<b>1層目には置きません。</b></li>
+      </ul>
+    `;
+  } else if (state.step === 'bindSignIn') {
+    sc.innerHTML = `
+      <div class="app-title">別の端末を追加</div>
+      <p class="screen-sub">この親の最初のサインイン（${d.parentVendor === 'apple' ? 'Apple' : 'Google'}）</p>
+      <div class="hint" style="background:var(--ok-bg);border-color:#a7f3d0;color:var(--ok)">サインインしました。いままでの鍵がそのまま ${d.parentVendor === 'apple' ? 'Apple' : 'Google'} のアカウントに結び付きました（鍵・エントリ・データは変わりません）。</div>
+      <div class="qr-box"><div class="qr-inner">読み取り</div></div>
+      <button class="btn ghost" onclick="state.step='parentDone';render()">← 戻る</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill ok">昇格バインド（契約 11.2・1.73）</span>
+      <h3>内部で呼ばれる API</h3>
+      <ul>
+        <li>最初の <span class="api">signInLocal</span>（内部の <span class="api">DeviceKeys.use</span> / <span class="api">switchTo</span>）が、未紐付けの鍵を <span class="api">hex(SHA-256(provider + ":" + subject))</span> へ<b>その場で紐付け</b>ます。鍵は作り直さず、<span class="api">leave</span> も呼びません。</li>
+        <li>そのあと <span class="api">answer()</span> で子のQRに署名して返します。以後、別のアカウントでサインインすると、従来どおり <span class="api">leave</span> → 鍵の削除 → 新しい鍵になります。</li>
       </ul>
     `;
   } else if (state.step === 'parentDone') {
     sc.innerHTML = `
       <div class="app-title">利用開始（親）</div>
-      <p class="screen-sub">1層で完了しました</p>
+      <p class="screen-sub">1層で完了しました（サインインなし）</p>
       <div class="hint" style="background:var(--ok-bg);border-color:#a7f3d0;color:var(--ok)">
-        <b>${d.parentVendor === 'apple' ? 'Apple' : 'Google'}</b> でサインインし、この端末を<b>親</b>として開始しました。<br>
-        課金確認はそのまま <b>${d.store}</b> で完結します。
+        <b>${d.store}</b> の購読を確認し、この端末を<b>親</b>として開始しました。<br>
+        Apple / Google のサインインは、あとで設定から別の端末を追加するときに初めて行います。
       </div>
+      <button class="btn child" onclick="state.step='settings';render()">設定を開く</button>
       <button class="btn ghost" onclick="reset()">最初の画面へ戻る</button>
     `;
     ex.innerHTML = `
-      <span class="pill ok">親は一層で完了（ログイン1回）</span>
+      <span class="pill ok">親は一層で完了（サインイン0回）</span>
       <h3>内部で呼ばれる API</h3>
       <ul>
-        <li><span class="api">signInLocal("${d.parentVendor}")</span> → 鍵がまだエントリ未登録なら <span class="api">start()</span>。</li>
-        <li>すでに登録済みの鍵ならそのまま利用画面へ入ります。</li>
+        <li>ストアの購読確認（StoreKit 2 の <span class="api">currentEntitlements</span> / Play Billing の購入一覧）→ なければ購入確認モーダル → 購入の検証。</li>
+        <li><span class="api">ensureUnboundKey()</span> で<b>未紐付けの鍵</b>を作る（あれば再利用）→ 未登録なら <span class="api">start()</span>。サインインは呼びません。</li>
         <li>もしうっかり別エントリで始めてしまっても、後から子参加で親に QR を読ませれば合流（<span class="api">joined</span>）できます。</li>
       </ul>
     `;
@@ -472,7 +536,7 @@ function renderBillingWarn(sc, ex) {
   if (state.step === 'l1') {
     sc.innerHTML = `
       <div class="app-title">プラン購入の確認</div>
-      <p class="screen-sub">課金前に必ず表示する警告・免責</p>
+      <p class="screen-sub">購入ボタンを押した時のモーダルに必ず入れる警告・免責</p>
       <div class="hint" style="background:var(--ng-bg);border-color:#fecaca;color:var(--ng)">
         <b>【重要・免責】データ復旧と個人情報保護の方針について</b><br>
         本サービスでは、<b>運営サーバーに個人を特定できる情報を、暗号化の有無にかかわらず一切持たない</b>という個人情報保護の方針を採っています。そのため、<b>親端末と登録済みの子端末をすべて失った場合、サーバー上のデータは復旧できません</b>（ストア契約の管理・解約は App Store / Google Play 側で行えます）。
@@ -566,7 +630,7 @@ function renderRecover(sc, ex) {
   }
 }
 
-function goParent() { state.step = 'parentDone'; render(); }
+function goParent() { state.step = 'parentModal'; render(); }
 function goLayer2() { state.step = 'l2'; render(); }
 function goQr(p) { state.provider = p; state.step = 'qr'; render(); }
 function goJoined() { state.step = 'joined'; render(); }

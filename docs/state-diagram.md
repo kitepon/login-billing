@@ -208,3 +208,15 @@ The entitlement of one app on one PC through the direct channel. States are deci
 | OWNED | `clear_license` | removes the license, keeps the trial dates | TRIAL or EXPIRED by the dates |
 | any | the clock set back | `last_seen_at` is kept; no time is given back | unchanged |
 Guards and what each protects, each with its exit: `storage_error` (the state folder cannot be written when the first state is made; protects against a trial that restarts at every launch; exit: the next call tries again, and nothing was overwritten); a failed `activate` keeps the state (protects an owned or running trial from a server fault; exit: enter the code again, no device count). steam and msstore keep no state of ours: the platform's answer is the state; `store_unavailable` leaves on its own when Steam or the Store answers again.
+
+## 10. The device key's account (contract 11.2, 1.73; Swift `DeviceKeys`, Kotlin `SlotDeviceKeys`)
+| State | Event | Does | Next |
+|---|---|---|---|
+| NONE (no key) | `ensureUnboundKey` (store-capable part) | makes one key, account text `unbound` | UNBOUND |
+| NONE | first sign-in (`use` / `switchTo` / `keyFor`) | makes a key for the account | BOUND(account) |
+| UNBOUND | `ensureUnboundKey` | gives the same key | UNBOUND |
+| UNBOUND | first sign-in as any account | the same key's account text becomes the account hash; no `leave`, no new key | BOUND(account) |
+| BOUND(a) | sign-in as `a`, `ensureUnboundKey` | the same key | BOUND(a) |
+| BOUND(a) | sign-in as another account | `leave` (a failure never holds it back), the key is deleted, a new key is made | BOUND(b) |
+| any | `deleteKey` | the key goes (nothing kept is no error) | NONE |
+Guards and what each protects, each with its exit: `parent_unsupported` (a key store that cannot be a parent makes no unbound key; protects a Linux or browser key from becoming a parent; exit: it is never asked, the child path is open); `account_changed` (a bound key is never silently rebound to another account; protects the entry of the first account; exit: `switchTo` leaves first); `key_store_unavailable` (the key file or Keystore cannot be read or written; protects the old keyhole from being orphaned by a new key; exit: `deleteKey`, then start again). A stop between the three writes of the Swift bind is safe: before the pointer is written the key is still read as unbound and the next `use` binds it again; after it, the key is bound and `deleteKey` also removes a leftover old item.

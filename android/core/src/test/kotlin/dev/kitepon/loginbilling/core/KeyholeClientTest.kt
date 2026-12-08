@@ -47,6 +47,24 @@ class KeyholeClientTest : ServerTest() {
         assertEquals(now, signed(req).first)
     }
 
+    // 1.73: start and a signed request with a key that has no account yet; the server sees the same key after the first sign-in binds it.
+    @Test fun anUnboundParentKeyStartsAndSignsAndKeepsItsKeyAfterBinding() = runBlocking {
+        val unboundKeys = MemoryDeviceKeys(storeCapable = true)
+        val unboundPub = unboundKeys.ensureUnboundKey().pub()
+        val c = KeyholeClient(origin, appId, unboundKeys, wire, clock)
+        server.enqueue(reply(200, """{"entry":"ENTRY-9","role":"parent"}"""))
+        assertEquals(KeyholeEntry("ENTRY-9", "parent"), c.start())
+        val startReq = server.takeRequest()
+        assertEquals(unboundPub, Regex("k=(\\S+)").find(startReq.headers[KEYHOLE_HEADER]!!)!!.groupValues[1])
+        server.enqueue(reply(200, """{"entry":"ENTRY-9","role":"parent"}"""))
+        c.me()
+        assertEquals(unboundPub, Regex("k=(\\S+)").find(server.takeRequest().headers[KEYHOLE_HEADER]!!)!!.groupValues[1])
+        unboundKeys.switchTo("google", "sub-1") { error("no leave") }
+        server.enqueue(reply(200, """{"entry":"ENTRY-9","role":"parent"}"""))
+        c.me()
+        assertEquals("the same key after binding", unboundPub, Regex("k=(\\S+)").find(server.takeRequest().headers[KEYHOLE_HEADER]!!)!!.groupValues[1])
+    }
+
     @Test fun sendAddPostsTheAddAsItIs() = runBlocking {
         val parent = MemoryDeviceKeys(storeCapable = true).also { it.keyFor("apple", "p") }.current()!!
         val add = Keyholes.signAdd(appId, parent, pub, "child", now)
