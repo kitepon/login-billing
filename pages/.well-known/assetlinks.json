@@ -14,6 +14,17 @@
     "relation": ["delegate_permission/common.handle_all_urls"],
     "target": {
       "namespace": "android_app",
+      "package_name": "dev.kitepon.auctionbot",
+      "sha256_cert_fingerprints": [
+        "FF:CD:F6:93:D9:74:86:58:0E:1B:02:82:91:F6:B3:5F:21:08:37:AC:69:2D:E3:EC:28:9D:4E:37:2F:1B:18:F0",
+        "6B:57:CF:4D:BF:47:C6:60:B4:C3:75:A8:C7:4A:98:45:1C:F1:B4:26:B8:DC:DE:AA:79:21:3E:E9:A9:37:30:D0"
+      ]
+    }
+  },
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
       "package_name": "dev.kitepon.approvalbox.debug",
       "sha256_cert_fingerprints": [
         "32:38:26:CF:84:B5:17:5A:E3:A0:88:85:BB:29:44:2D:64:BE:2D:E3:A9:C3:2E:5D:DC:EC:7D:96:FA:76:61:B0"
