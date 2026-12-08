@@ -25,6 +25,16 @@ class KeyRegistryTest {
         assertEquals(2, made)
     }
 
+    // 1.73: the unbound key made through one facade is the key the other facade's first sign-in binds in place (one store for the name).
+    @Test fun theUnboundKeyIsBoundInPlaceInTheSharedStore() = runBlocking {
+        val r = KeyRegistry()
+        val a = r.keysFor("shop") { MemoryDeviceKeys(storeCapable = true) }
+        val unbound = a.ensureUnboundKey().pub()
+        val b = r.keysFor("shop") { MemoryDeviceKeys(storeCapable = true) }
+        assertEquals(unbound, b.switchTo("google", "sub-1", r.leaveFor("shop")).pub())
+        assertEquals(unbound, a.keptFor("google", "sub-1")!!.pub())
+    }
+
     @Test fun parallelAskersGetTheSameStore() {
         val r = KeyRegistry()
         val pool = Executors.newFixedThreadPool(8)

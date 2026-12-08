@@ -48,6 +48,23 @@ class AndroidDeviceKeysTest {
         assertTrue(Keyholes.verify(fresh.pub(), "t", fresh.sign("t")))
     }
 
+    // 1.73: an unbound key is a Keystore key whose account record says "unbound"; the first sign-in rewrites the record and keeps the key.
+    @Test fun anUnboundKeyIsBoundInPlaceByTheFirstSignIn() = runBlocking {
+        val unbound = keys().ensureUnboundKey().pub()
+        assertEquals(unbound, keys().ensureUnboundKey().pub()) // reused across instances
+        assertEquals("unbound", File(base, "login_billing/keyhole_account").readText())
+        assertNull(keys().keptFor("google", "sub-1"))
+        var left = 0
+        assertEquals(unbound, keys().switchTo("google", "sub-1") { left++ }.pub())
+        assertEquals(0, left)
+        assertEquals(unbound, soft.key!!.pub())
+        assertEquals(unbound, keys().keptFor("google", "sub-1")!!.pub())
+        assertNotEquals("unbound", File(base, "login_billing/keyhole_account").readText())
+        // bound now: another account leaves and rotates
+        assertNotEquals(unbound, keys().switchTo("google", "sub-2") { left++ }.pub())
+        assertEquals(1, left)
+    }
+
     @Test fun aKeyWithNoAccountRecordBelongsToNoKnownAccount() = runBlocking {
         soft.create()
         var left = 0

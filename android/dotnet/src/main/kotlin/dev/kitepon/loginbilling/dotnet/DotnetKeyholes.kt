@@ -65,6 +65,12 @@ class DotnetKeyholes(context: Context, baseUrl: String, appId: String, storageNa
     /** The public key for this account. Another account's key is left first (keys/leave), deleted, and a new one made. */
     fun switchTo(provider: String, subject: String, cb: Callback) = bridge.run(cb) { keys.switchTo(provider, subject) { client.leave() }.pub() }
 
+    /**
+     * 1.73 (11.2): the key of a parent that has not signed in yet, made with no sign-in (the kept key when there is one); its public key (b64u point).
+     * [start] and the signed calls use it at once; the first sign-in binds this same key to its account in place (no new key, no leave).
+     */
+    fun ensureUnboundKey(): String = keys.ensureUnboundKey().pub()
+
     /** The product's account deletion: after [leave]. */
     fun deleteKey() = keys.deleteKey()
 

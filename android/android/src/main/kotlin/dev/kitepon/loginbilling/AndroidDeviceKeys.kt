@@ -76,6 +76,8 @@ class AndroidDeviceKeys internal constructor(private val files: LibraryFiles, pr
         throw LoginBillingException("key_store_unavailable")
     }
 
+    override fun bind(account: String) { files.write(ACCOUNT, account.toByteArray(Charsets.UTF_8)) } // 1.73: the Keystore key stays
+
     override fun clear() {
         try { keys.delete() } catch (_: GeneralSecurityException) { throw LoginBillingException("key_store_unavailable") }
         files.delete(ACCOUNT)

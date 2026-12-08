@@ -36,11 +36,21 @@ interface DeviceKeys {
     fun deleteKey()
 
     /**
+     * 1.73 (11.2): the key of a store-capable parent that has not signed in yet. The kept key whatever its account, else a new one under the [UNBOUND_ACCOUNT] slot, made with
+     * no Apple or Google sign-in. [KeyholeClient.start] and signed requests use it at once. The first [keyFor] / [switchTo] of an account binds this very key to it in place.
+     * A key store that cannot be a parent (a plain JVM, Linux) refuses with parent_unsupported.
+     */
+    fun ensureUnboundKey(): DeviceKey = throw LoginBillingException("parent_unsupported")
+
+    /**
      * True only for a store-capable device (the Android part): only then may this key become a parent (start, handOver, recoverParent, answerReplacementCode).
      * A Linux or other plain JVM key is never a parent: those calls refuse with parent_unsupported. Only the Android part says true.
      */
     val storeCapable: Boolean get() = false
 }
+
+/** The account text of a key that belongs to no sign-in yet (1.73). Never equal to an account hash ([Keyholes.account] is hex). */
+const val UNBOUND_ACCOUNT = "unbound"
 
 internal fun DeviceKeys.requireStoreCapable() { if (!storeCapable) throw LoginBillingException("parent_unsupported") }
 
@@ -51,6 +61,8 @@ abstract class SlotDeviceKeys : DeviceKeys {
     protected abstract fun read(): Slot?
     protected abstract fun make(account: String): DeviceKey
     protected abstract fun clear()
+    /** 1.73: the kept key stays, its account text becomes [account] (the key, and so the keyhole on the server, is not changed). */
+    protected abstract fun bind(account: String)
 
     private val switching = Mutex()
 
@@ -62,14 +74,20 @@ abstract class SlotDeviceKeys : DeviceKeys {
     @Synchronized override fun keyFor(provider: String, subject: String): DeviceKey {
         val account = Keyholes.account(provider, subject)
         val slot = read() ?: return make(account)
+        if (slot.account == UNBOUND_ACCOUNT) { bind(account); return slot.key } // 1.73: the first sign-in binds the unbound key in place
         if (slot.account != account) throw LoginBillingException("account_changed")
         return slot.key
+    }
+
+    @Synchronized override fun ensureUnboundKey(): DeviceKey {
+        requireStoreCapable()
+        return read()?.key ?: make(UNBOUND_ACCOUNT)
     }
 
     override suspend fun switchTo(provider: String, subject: String, leave: suspend (DeviceKey) -> Unit): DeviceKey = switching.withLock {
         val account = Keyholes.account(provider, subject)
         val old = synchronized(this) { read() }
-        if (old != null && old.account != account) {
+        if (old != null && old.account != account && old.account != UNBOUND_ACCOUNT) {
             try { leave(old.key) } finally { deleteKey() }
         }
         keyFor(provider, subject)
@@ -87,6 +105,7 @@ class MemoryDeviceKeys(override val storeCapable: Boolean = false) : SlotDeviceK
         return JcaDeviceKey(priv, pub).also { slot = Slot(account, it) }
     }
     override fun clear() { slot = null }
+    override fun bind(account: String) { slot = slot?.let { Slot(account, it.key) } }
 }
 
 /**
@@ -114,7 +133,17 @@ class FileDeviceKeys(private val dir: File) : SlotDeviceKeys() {
 
     override fun make(account: String): DeviceKey {
         val (priv, pub) = Keyholes.newSoftwareKey()
-        val text = "$account\n$pub\n${Base64.getEncoder().encodeToString(priv.encoded)}\n"
+        write("$account\n$pub\n${Base64.getEncoder().encodeToString(priv.encoded)}\n")
+        return JcaDeviceKey(priv, pub)
+    }
+
+    override fun bind(account: String) {
+        val lines = try { File(dir, NAME).readLines() } catch (_: IOException) { throw LoginBillingException("key_store_unavailable") }
+        if (lines.size < 3) throw LoginBillingException("key_store_unavailable")
+        write("$account\n${lines[1]}\n${lines[2]}\n")
+    }
+
+    private fun write(text: String) {
         try {
             if (!dir.exists()) {
                 try { Files.createDirectories(dir.toPath(), PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))) }
@@ -132,7 +161,6 @@ class FileDeviceKeys(private val dir: File) : SlotDeviceKeys() {
         } catch (_: IOException) {
             throw LoginBillingException("key_store_unavailable")
         }
-        return JcaDeviceKey(priv, pub)
     }
 
     override fun clear() {

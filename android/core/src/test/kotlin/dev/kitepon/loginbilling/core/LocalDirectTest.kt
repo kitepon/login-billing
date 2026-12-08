@@ -1199,6 +1199,20 @@ class LocalDirectTest {
         }
     }
 
+    // 1.73: a parent that started on its unbound key answers a child after its first sign-in binds that key; the add is signed by the same key.
+    @Test fun aPhoneAnswersWithItsUnboundKeyAfterTheFirstSignInBindsIt() = blocking {
+        val parentKeys = MemoryDeviceKeys(storeCapable = true)
+        val unbound = parentKeys.ensureUnboundKey().pub()
+        parentKeys.switchTo("google", "subject-A") { error("no leave") } // what signInLocal does
+        assertEquals(unbound, parentKeys.keptFor("google", "subject-A")!!.pub())
+        val req = form(keyholes = LocalKeyholes(appId, MemoryDeviceKeys(storeCapable = true).also { it.keyFor("google", "subject-A") })).makeRequest("google")
+        val qr = readQr(req)
+        val paid = async { runCatching { req.awaitPaid() } }
+        phone(keyholes = LocalKeyholes(appId, parentKeys)).answer(qr, own("subject-A"), { true }) { n, _ -> PhoneReply("none", pt = google("subject-A", n)) }
+        assertEquals("not_paid", (paid.await().exceptionOrNull() as LoginBillingException).code)
+        assertEquals(unbound, req.add!!.signer)
+    }
+
     // K1, the phone: with an add its pt takes the add's nonce and a pt is asked for even on none; with no add it keeps the plain nonce and no pt on none.
     @Test fun aPhonesPtNonceAndPtOnNoneFollowTheAdd() = blocking {
         val parentKeys = MemoryDeviceKeys(storeCapable = true).also { it.keyFor("google", "subject-A") }

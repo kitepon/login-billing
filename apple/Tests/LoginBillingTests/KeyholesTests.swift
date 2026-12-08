@@ -224,6 +224,38 @@ struct KeyholeVectors {
         #expect(try store.read("keyhole:" + DeviceKeys.accountHash(provider: "google", subject: "b")) != nil)
     }
 
+    // 1.73 (11.2): a parent has a key before any sign-in; the first sign-in binds that very key in place.
+    @Test func anUnboundKeyIsMadeOnceReusedAndBoundInPlaceByTheFirstSignIn() async throws {
+        let store = InMemoryPassStore(), keys = DeviceKeys(store: store)
+        #expect(try keys.publicKey() == nil)
+        let unbound = try keys.ensureUnboundKey()
+        #expect(try DeviceKeys(store: store).ensureUnboundKey() == unbound && keys.publicKey() == unbound)
+        #expect(try keys.privateKey(provider: "apple", subject: "a") == nil)   // no account owns it yet
+        let left = Locked(0)
+        let bound = try await keys.use(provider: "apple", subject: "a", leave: { left.value += 1 })
+        #expect(bound == unbound && left.value == 0)
+        let hash = DeviceKeys.accountHash(provider: "apple", subject: "a")
+        #expect(try store.read("keyhole") == Data(hash.utf8) && store.read("keyhole:" + hash) != nil && store.read("keyhole:unbound") == nil)
+        #expect(try keys.privateKey(provider: "apple", subject: "a") != nil)
+        // bound now: the same account keeps it, ensure reuses it, another account leaves and rotates
+        #expect(try await keys.use(provider: "apple", subject: "a", leave: { left.value += 1 }) == unbound && left.value == 0)
+        #expect(try keys.ensureUnboundKey() == unbound)
+        let other = try await keys.use(provider: "google", subject: "b", leave: { left.value += 1 })
+        #expect(left.value == 1 && other != unbound)
+    }
+
+    @Test func anUnboundKeyStartsAndSignsAndIsTheSameKeyAfterBinding() async throws {
+        let stub = Stub { _ in .init(body: #"{"entry":"ENTRY","role":"parent"}"#) }
+        let keys = DeviceKeys(store: InMemoryPassStore())
+        let unbound = try keys.ensureUnboundKey()
+        let (client, _, _) = try await KeyholeClientTests.make(stub, keys: keys, signedIn: false)
+        _ = try await client.start()
+        _ = try await keys.use(provider: "apple", subject: "a", leave: {})
+        _ = try await client.start()
+        let keysSeen = try stub.seen.map { try KeyholeClientTests.parse(try #require($0.keyHeader)).k }
+        #expect(keysSeen == [unbound, unbound])
+    }
+
     @Test func aFailedLeaveDoesNotKeepTheOldKey() async throws {
         let keys = DeviceKeys(store: InMemoryPassStore())
         let old = try await keys.use(provider: "apple", subject: "a", leave: {})

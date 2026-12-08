@@ -6,6 +6,8 @@ import Foundation
 /// Items: "keyhole" = hash of the account the key belongs to, "keyhole:<hash>" = the key. Signing out keeps the key; nothing here logs.
 public final class DeviceKeys: @unchecked Sendable {
     private static let current = "keyhole"
+    /// 1.73: the account text of a key that belongs to no sign-in yet (an account hash is hex, so it never equals this).
+    static let unbound = "unbound"
     private let store: PassStore
     private let lock = NSLock()
 
@@ -27,6 +29,7 @@ public final class DeviceKeys: @unchecked Sendable {
 
     private func drop() throws {
         if let h = try store.read(Self.current), let hash = String(data: h, encoding: .utf8) { try store.delete(item(hash)) }
+        try store.delete(item(Self.unbound)) // a bind that stopped after writing the pointer leaves no second copy of the key
         try store.delete(Self.current)
     }
 
@@ -37,17 +40,36 @@ public final class DeviceKeys: @unchecked Sendable {
         return key
     }
 
-    /// The key for this account, public key as base64url. The same account goes on with the same key. Another account: `leave` runs first
+    /// 1.73 (11.2): the key of a parent that has not signed in yet, made with no Apple or Google sign-in: the kept key whatever its account, else a new one kept
+    /// under the unbound slot. `KeyholeClient.start()` and the signed calls use it at once; the first `use` of an account binds this very key to it in place.
+    public func ensureUnboundKey() throws -> String {
+        try lock.withLock {
+            if let kept = try load() { return Keyholes.publicKey(of: kept.key) }
+            return Keyholes.publicKey(of: try make(Self.unbound))
+        }
+    }
+
+    /// The kept unbound key becomes the key of `hash`: same key, so the keyhole on the server, its entry and its data are unchanged. The new item is written first, then the pointer, then the old item goes.
+    private func bind(_ key: P256.Signing.PrivateKey, to hash: String) throws {
+        try store.write(item(hash), key.rawRepresentation)
+        try store.write(Self.current, Data(hash.utf8))
+        try store.delete(item(Self.unbound))
+    }
+
+    /// The key for this account, public key as base64url. The same account goes on with the same key. An unbound key (1.73) is bound to this account in place, with no leave. Another account: `leave` runs first
     /// (with the old key still in place; its error is ignored, the key goes anyway), then the old key is deleted and a new one made.
     public func use(provider: String, subject: String, leave: () async throws -> Void) async throws -> String {
         let hash = Self.accountHash(provider: provider, subject: subject)
         if let kept = try lock.withLock({ try load() }) {
             if kept.hash == hash { return Keyholes.publicKey(of: kept.key) }
-            try? await leave()
+            if kept.hash != Self.unbound { try? await leave() }
         }
         return try lock.withLock {
             // another call may have made this account's key while leave ran
-            if let kept = try load(), kept.hash == hash { return Keyholes.publicKey(of: kept.key) }
+            if let kept = try load() {
+                if kept.hash == hash { return Keyholes.publicKey(of: kept.key) }
+                if kept.hash == Self.unbound { try bind(kept.key, to: hash); return Keyholes.publicKey(of: kept.key) }
+            }
             try drop()
             return Keyholes.publicKey(of: try make(hash))
         }

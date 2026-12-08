@@ -89,6 +89,9 @@ public sealed class Keyholes
     /// <summary>The public key for this account (provider and subject). When another account's key is kept it leaves first (keys/leave), the key is deleted and a new one made.</summary>
     public async Task<string> SwitchToAsync(string provider, string subject) => (await Calls.Call(cb => kh.SwitchTo(provider, subject, cb)))!;
 
+    /// <summary>1.73 (11.2): the key of a parent that has not signed in yet, made with no Apple or Google sign-in (the kept key when there is one); its public point. <c>StartAsync</c> and the signed calls use it at once; the first sign-in (<see cref="SwitchToAsync"/>, or the local form's sign-in under the same storage name) binds this same key to its account in place: no new key, no leave.</summary>
+    public string EnsureUnboundKey() => kh.EnsureUnboundKey();
+
     /// <summary>The product's account deletion calls this after <see cref="LeaveAsync"/>.</summary>
     public void DeleteKey() => kh.DeleteKey();
 }

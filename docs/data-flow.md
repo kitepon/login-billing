@@ -88,3 +88,9 @@ The product's C# calls `LocalForm` and `Keyholes` (Task) -> `DotnetLocalForm` / 
 3. **steam:** the DLL uses `steam_api64.dll` already in the process or loads it, takes `SteamAPI_SteamApps_v008` (older versions as fallback) and asks `BIsSubscribedApp` for the full app (owned) and the demo app (trial). Nothing is stored.
 4. **msstore:** on a worker thread the DLL asks the Store (`GetAppLicenseAsync`, `RequestPurchaseAsync`) with the caller's HWND. Nothing is stored by the library.
 5. **What crosses a boundary:** only the activate POST (code, app id, the word direct) and the OS/Store/Steam calls above. No name, e-mail, device id or IP is read or sent; the license carries `v, app, ed, kid, id, iat` only; errors carry fixed codes.
+
+## A parent that starts before any sign-in (1.73, 0.31.1; docs/keyholes.md "The unbound key")
+1. The person taps "start or resume on this device" on Layer 1. The product reads the store (StoreKit 2 entitlements / Play purchases) and, for a new purchase, shows the one confirmation modal first. No Apple or Google sign-in happens.
+2. `ensureUnboundKey()` gives the device key (a new P-256 key kept with the account text `unbound`, or the key already kept). `KeyholeClient.start()` and every signed request sign with it. The server keeps the public key, the entry and the role exactly as before; it never sees the account text.
+3. Later, in Settings, "add another device" runs the parent's first sign-in. The local form's `DeviceKeys.use` / `switchTo` binds the same key to `hex(SHA-256(provider + ":" + subject))` by rewriting only the account text (Swift: the key item is rewritten under the new item name, then the pointer, then the old item is deleted; Kotlin: the account record). No `leave`, no new key, no server call. Then `answer()` signs the add with that key.
+4. A later sign-in as the same account keeps the key; another account runs `leave`, deletes the key and makes a new one.
