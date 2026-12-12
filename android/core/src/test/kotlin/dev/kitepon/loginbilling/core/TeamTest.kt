@@ -556,6 +556,16 @@ class TeamTest : ServerTest() {
 
     // ---- the links and the form
 
+    // section 12.2: the Mac's invite QR is the product's page URL with the fixed fragment; every scanner hands it on, the local form never answers it.
+    @Test fun theInviteUrlOfTheMacsQrIsTakenByTheScanners() = runBlocking {
+        val invite = "https://bank.kitepon.dev/app#lbi1:$team.$q"
+        assertTrue(isLibraryQR(invite)); assertTrue(isInviteQR(invite)); assertTrue(isLibraryQR("lbi1:$team.$q"))
+        assertEquals(team, parseInvite(invite).team)
+        assertFalse(isLibraryQR("https://bank.kitepon.dev/app#lbi1:$team")); assertFalse(isLibraryQR("https://bank.kitepon.dev/app"))
+        val form = LocalForm(LocalConfig(listOf("aud")), null, null, MemoryPassStore())
+        assertEquals("qr_invalid", failure { form.answer(invite, { true }) { _, _ -> error("not asked") } }.code)
+    }
+
     @Test fun theLocalFormNeverTakesATeamLinkAsAnAnswer() = runBlocking {
         val form = LocalForm(LocalConfig(listOf("aud")), null, null, MemoryPassStore())
         assertTrue(isLibraryQR(link))

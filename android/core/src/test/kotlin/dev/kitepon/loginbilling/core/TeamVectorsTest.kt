@@ -141,7 +141,7 @@ class TeamVectorsTest {
             } else assertEquals(text, "qr_invalid", codeOf { parseTeamLink(text) })
             // the scanners: the join link only (no bare form), and never a refused text
             assertEquals(text, ok && text.startsWith(JOIN_PREFIX), isTeamQR(text))
-            assertEquals(text, ok && text.startsWith(JOIN_PREFIX), isLibraryQR(text))
+            assertEquals(text, ok && text.startsWith(JOIN_PREFIX) || isInviteQR(text), isLibraryQR(text)) // a refused team link may still be a valid invite (section 12.2)
         }
         for (case in c["links"]!!.jsonObject["lbi1"]!!.jsonArray.map { it.jsonObject }) {
             val text = case.s("text")
@@ -149,7 +149,7 @@ class TeamVectorsTest {
                 val l = parseInvite(text)
                 assertEquals(text, case.s("team") to case.s("secret"), l.team to l.secret)
             } else assertEquals(text, "invite_invalid", codeOf { parseInvite(text) })
-            assertFalse(text, isLibraryQR(text))
+            assertEquals(text, case.s("ok") == "true", isLibraryQR(text)) // section 12.2: the scanners take exactly what parseInvite takes
         }
     }
 
