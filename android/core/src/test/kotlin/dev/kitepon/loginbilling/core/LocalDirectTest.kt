@@ -174,6 +174,35 @@ class LocalDirectTest {
         try { assertEquals("other_account", failure { phone().answer(qr, own("subject-A"), { true }) { n, _ -> playReply(n) } }.code) } finally { req.close() }
     }
 
+    // Apple wanting device whose token is for [servicesId] (the Services ID for a web child, a bundle id for a native one); the phone knows all three audiences.
+    private fun appleChild(servicesId: String, appleSub: String = "apple-subject"): LocalForm {
+        val c = LocalConfig(listOf(aud, "dev.example.app", "dev.example.ios"), appleWeb = AppleWeb(servicesId, "https://login-billing.example/apple-return"))
+        return LocalForm(c, GoogleTokenSource { n -> google("subject-A", n) }, AppleTokenSource { n -> jwt("https://appleid.apple.com", appleSub, n, now0, servicesId) }, MemoryPassStore(), jwks, loopback, TestClock(now0), pollMs = 20)
+    }
+    private fun anyPhone() = LocalPhone(listOf(aud, "dev.example.app", "dev.example.ios"), jwks, TestClock(now0), LocalConnector(connectTimeoutMs = 2_000, readTimeoutMs = 5_000))
+    private suspend fun appleAnswer(servicesId: String, childSub: String = "apple-subject", own: () -> Pair<String, String>?): String? {
+        val req = appleChild(servicesId, childSub).makeRequest("apple")
+        try {
+            val qr = readQr(req)
+            return runCatching { anyPhone().answer(qr, own, { true }) { n, _ -> PhoneReply("none", pt = jwt("https://appleid.apple.com", "apple-subject", n, now0, servicesId)) } }.exceptionOrNull()?.let { (it as LoginBillingException).code }
+        } finally { req.close() }
+    }
+
+    // Defect 0.31.2 (contract 1.75, no spec change): a phone signed in with Apple answers an Apple child of the same account, web (Services ID) or native (bundle id).
+    @Test fun anApplePhoneAnswersTheSameAppleAccountWebOrNative() = blocking {
+        assertNull(appleAnswer("dev.example.app") { "apple" to "apple-subject" })
+        assertNull(appleAnswer("dev.example.ios") { "apple" to "apple-subject" })
+    }
+
+    @Test fun anApplePhoneRefusesAnotherAppleSubjectAndAGooglePhoneRefusesAnAppleChild() = blocking {
+        assertEquals("other_account", appleAnswer("dev.example.ios") { "apple" to "apple-other" })
+        assertEquals("other_account", appleAnswer("dev.example.app") { "google" to "apple-subject" })
+    }
+
+    @Test fun aPhoneWithNoSignInAnsweringAnAppleChildIsSigninRequired() = blocking {
+        assertEquals("signin_required", appleAnswer("dev.example.ios") { null })
+    }
+
     // 1.46: without an Apple token source the Apple choices are provider_unsupported, as before.
     @Test fun appleWithoutATokenSourceIsProviderUnsupported() = blocking {
         val f = LocalForm(config(), GoogleTokenSource { n -> google("subject-A", n) }, null, MemoryPassStore(), jwks, loopback, TestClock(now0), pollMs = 20)

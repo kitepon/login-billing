@@ -668,7 +668,7 @@ sealed class LocalAnswered {
  * The phone's whole answer to a QR (docs/local-form.md steps 3 to 5): connect, check the hello against the QR's hash (1.48 K2: over t, and k and r when the hello carries them;
  * a hello with only one of k and r is request_invalid) and the hello's token against the phone's own sign-in, [confirm], then the reply from [reply] (given the nonce for its
  * token and whether a pt is needed even with no purchase), sent and taken (1.38: also a "none" reply, answered [LocalAnswered.NoPurchase] once taken).
- * [own] reads the phone's own kept sign-in (provider and subject; null when none): it is read before the confirm (null or not Google: signin_required; another subject: other_account)
+ * [own] reads the phone's own kept sign-in (provider and subject; null when none): it is read before the confirm (null: signin_required; another provider or subject than the token's: other_account)
  * and again after it (1.48: none: signin_required; another account than the one checked: other_account).
  * 1.47: a phone whose [keyholes] role is parent and whose kept key belongs to that kept sign-in's account (1.48: it never makes a key here) signs, after the confirm, the add of the key
  * and role the hello carried (k, r) and puts it in the reply (a "none" reply too); a k that is not a point, or an r that is neither parent nor child, is request_invalid before the
@@ -715,16 +715,16 @@ class LocalPhone(
 
     /**
      * The steps both ways in share (docs/local-form.md steps 4 to 5), from the hello's token [t] and its [k] and [role] (null when it carried none; already checked together): the token against
-     * the phone's own sign-in, [confirm] (null when declined: nothing is sent), the sign-in again, then the reply. [own] is read before the confirm (null or not Google: signin_required; another subject: other_account)
+     * the phone's own sign-in, [confirm] (null when declined: nothing is sent), the sign-in again, then the reply. [own] is read before the confirm (null: signin_required; another provider or subject than the token's: other_account)
      * and again after it (1.48: none: signin_required; another account than the one checked: other_account).
      */
     private suspend fun prepare(id: String, t: String, k: String?, role: String?, own: () -> Pair<String, String>?, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply, tokenNonce: String = localNonce("lbl2", id)): Prepared? {
+        val provider = identityProvider(t) ?: throw LoginBillingException("request_invalid") // the token's own provider, as Swift prepareReply
         val claims = withContext(Dispatchers.IO) {
-            try { verifyIdentityToken(t, "google", jwks.keys("google"), audiences, tokenNonce, clock.instant()) }
-            catch (e: LoginBillingException) { if (e.code == "request_invalid" && identityProvider(t) == "apple") throw LoginBillingException("other_account") else throw e }
+            verifyIdentityToken(t, provider, jwks.keys(provider), audiences, tokenNonce, clock.instant())
         }
-        val checked = own()?.takeIf { it.first == "google" } ?: throw LoginBillingException("signin_required")
-        if (claims.sub != checked.second) throw LoginBillingException("other_account")
+        val checked = own() ?: throw LoginBillingException("signin_required")
+        if (checked.first != provider || claims.sub != checked.second) throw LoginBillingException("other_account")
         val parent = keyholes // 1.49: any phone of this account signs; the server takes the add only from the entry's parent
         if (parent != null && parent.keys.keptFor(checked.first, checked.second) != null && k != null) {
             if (!Keyholes.isPoint(k) || (role != "parent" && role != "child")) throw LoginBillingException("request_invalid")
