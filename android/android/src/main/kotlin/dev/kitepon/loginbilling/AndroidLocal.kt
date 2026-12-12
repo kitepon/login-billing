@@ -89,8 +89,8 @@ internal fun forRequest(own: List<OwnPurchase>, products: List<String>?): OwnPur
  * in [LocalForm]), the phone's role (answer) and the device's own Play Billing, with no account (no obfuscated account id) and no server.
  * [config]'s audiences must include [serverClientId], the Google web client id the tokens are made for. What the device keeps (provider, subject,
  * the accepted reply) is sealed with an Android Keystore key under [storageName]. Apple (1.46): with [LocalConfig.appleWeb] given, signInLocal("apple") and
- * makeRequest("apple") sign in with Apple's web sign-in in a Custom Tab; without it they are refused (provider_unsupported). A phone stays Google-only: a
- * request with an Apple token ends other_account. Not unit-testable (needs Play services and
+ * makeRequest("apple") sign in with Apple's web sign-in in a Custom Tab; without it they are refused (provider_unsupported). A phone signed in with either provider answers a
+ * request of its own provider and subject; any other ends other_account. Not unit-testable (needs Play services and
  * Credential Manager); the acknowledge rule is tested through [ownOf], the purchase choice through [forRequest], the rest in :core.
  */
 class AndroidLocal(
