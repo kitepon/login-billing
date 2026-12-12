@@ -16,6 +16,14 @@ import Testing
         #expect(!scannerAccepts(local("8.8.8.8"))) // a public address is not the local form's
     }
 
+    /// section 12.2: the Mac's team invite QR is the product's page URL with #lbi1:; the scanner hands it on (to TeamClient.join), also bare.
+    @Test func passesTheTeamInviteUrl() {
+        let id = Binding.b64u(Data(repeating: 3, count: 16)), secret = Binding.b64u(Data(repeating: 4, count: 16))
+        let url = "https://bank.kitepon.dev/app#lbi1:\(id).\(secret)"
+        #expect(scannerAccepts(url) && isLibraryQR(url) && scannerAccepts("lbi1:\(id).\(secret)"))
+        #expect(!scannerAccepts("https://bank.kitepon.dev/app#lbi1:\(id)") && !scannerAccepts("https://bank.kitepon.dev/app"))
+    }
+
     @Test func refusesTheOlderHandoffQrs() {
         let text = Binding.b64u(Data(repeating: 2, count: 16))
         #expect(!scannerAccepts("lbq1:" + text) && !scannerAccepts("lbq2:" + text))

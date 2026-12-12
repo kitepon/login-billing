@@ -26,7 +26,14 @@ class QrScannerTest {
         assertTrue(QrScanner.accepts("https://login-billing.kitepon.dev/join/app.example#lbt1:$teamId.$teamId"))
         assertFalse(QrScanner.accepts("lbt1:$teamId.$teamId"))
         assertFalse(QrScanner.accepts("https://login-billing.kitepon.dev/join/app.example#lbt1:$teamId"))
-        assertFalse(QrScanner.accepts("https://login-billing.kitepon.dev/join/app.example#lbi1:$teamId.$teamId"))
+    }
+
+    // section 12.2: the Mac's team invite QR (the product's page URL + #lbi1:) is passed on, as is the bare lbi1: text; a cut one is not
+    @Test fun passesTheTeamInviteUrl() {
+        assertTrue(QrScanner.accepts("https://bank.kitepon.dev/app#lbi1:$teamId.$teamId"))
+        assertTrue(QrScanner.accepts("lbi1:$teamId.$teamId"))
+        assertFalse(QrScanner.accepts("https://bank.kitepon.dev/app#lbi1:$teamId"))
+        assertFalse(QrScanner.accepts("https://bank.kitepon.dev/app"))
     }
 
     @Test fun passesABrowsersJoinLink() = assertTrue(QrScanner.accepts(browser()))

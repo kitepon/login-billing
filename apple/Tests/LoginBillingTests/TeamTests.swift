@@ -150,13 +150,14 @@ func add(of s: Stub.Seen) throws -> Add { try JSONDecoder().decode(Add.self, fro
                 #expect(isLibraryQR(text) && scannerAccepts(text), "\(text)")
             } else {
                 #expect(throws: LoginBillingError(code: "qr_invalid")) { _ = try TeamClient.parseTeamLink(text) }
-                #expect(!isLibraryQR(text), "\(text)")
+                #expect(isLibraryQR(text) == ((try? TeamInviteLink.parse(text)) != nil), "\(text)") // a refused team link may still be a valid invite (section 12.2)
             }
         }
         for c in links["lbi1"] as! [[String: Any]] {
             let text = c["text"] as! String
             if c["ok"] as! Bool { #expect(try TeamClient.parseInvite(text) == TeamInviteLink(team: c["team"] as! String, secret: c["secret"] as! String)) }
             else { #expect(throws: LoginBillingError(code: "invite_invalid")) { _ = try TeamClient.parseInvite(text) } }
+            #expect(isLibraryQR(text) == (c["ok"] as! Bool) && scannerAccepts(text) == (c["ok"] as! Bool), "\(text)") // section 12.2
         }
     }
 

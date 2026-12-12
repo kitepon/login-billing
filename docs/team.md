@@ -28,7 +28,7 @@ Signed text (type `until`, in the docs/keyholes.md form): `"lbk1\nuntil\n" + app
 `"lbd1"` (4 ASCII bytes) ‖ n (u32 big-endian) ‖ nonce(12) ‖ ciphertext ‖ tag(16), AES-256-GCM under DK_n, aad `utf8("lbt1/data|" + appId + "|" + team + "|" + n + "|" + context)`. As text the record is b64u. DK_n is 32 random bytes made by the server and held only wrapped (window aad `"lbt1/dk|" + appId + "|" + team + "|" + n`).
 
 ## Links
-- **Invite URL (12.2):** the product's page URL + `#lbi1:<team>.<secret>`. `parseInvite(text)` takes the text after the last `#lbi1:` (or the fragment alone) and accepts exactly two canonical 22-char b64u parts separated by one dot.
+- **Invite URL (12.2):** the product's page URL + `#lbi1:<team>.<secret>`. `parseInvite(text)` takes the text after the last `#lbi1:` (or the fragment alone) and accepts exactly two canonical 22-char b64u parts separated by one dot. The scanners and `isLibraryQR` (Swift, Kotlin core, android, .NET Android) take exactly the texts it takes (0.31.3), so an in-app reader hands the Mac's invite QR on to `TeamClient.join`; `join` uses only the product's configured origin, never the URL's host.
 - **Team QR (12.2):** `https://login-billing.kitepon.dev/join/<appId>#lbt1:<team>.<q>` (the parser takes the text after the last `#lbt1:` or after a leading `lbt1:`, and exactly two canonical 22-char b64u parts separated by one dot); the scanners and `isLibraryQR` accept it (`vectors/team/cases.json` `links`); the product hands it to the TeamClient, not to `answer`.
 
 ## Store records (the product's TeamStore; JSON values)

@@ -145,6 +145,9 @@ fun parseTeamLink(text: String): TeamLink =
 fun parseInvite(text: String): InviteLink =
     twoIds(afterTag(text, "#lbi1:") ?: throw LoginBillingException("invite_invalid"), "invite_invalid").let { InviteLink(it.first, it.second) }
 
+/** section 12.2: true for any text [parseInvite] takes (the https URL with a #lbi1: fragment, or bare lbi1:); the product hands it to [TeamClient.join], which uses only its configured origin, never the URL's host. */
+fun isInviteQR(text: String): Boolean = runCatching { parseInvite(text) }.isSuccess
+
 /** True for the team QR the scanners pass: the join link whose fragment is lbt1:team.q (no bare form, as 1.60); the product hands it to [TeamClient], not to answer. */
 fun isTeamQR(text: String): Boolean =
     text.startsWith(JOIN_PREFIX) && JOIN_APP_ID.matches(text.removePrefix(JOIN_PREFIX).substringBefore('#')) && runCatching { parseTeamLink(text) }.isSuccess
