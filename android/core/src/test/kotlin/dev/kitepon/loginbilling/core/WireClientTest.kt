@@ -54,10 +54,14 @@ class WireClientTest : ServerTest() {
     }
 
     @Test fun baseUrlMustBeHttpsExceptForLocalHosts() {
-        for (bad in listOf("http://app.example/auth/v1", "ftp://app.example", "app.example/auth", "https:///x", "http://localhost.evil.example/a", "ftp://localhost/a", "file://localhost/a", "")) {
+        for (bad in listOf("http://app.example/auth/v1", "ftp://app.example", "app.example/auth", "https:///x", "http://localhost.evil.example/a", "ftp://localhost/a", "file://localhost/a", "",
+            "http://example.com", "http://8.8.8.8:18891", "http://172.15.0.1", "http://172.32.0.1", "http://192.169.1.1", "http://169.255.1.1", "http://11.0.0.1", "http://010.0.0.5", "http://300.1.1.1",
+            "http://[2001:db8::1]", "http://[fec0::1]", "http://[::ffff:8.8.8.8]", "http://local", "http://x.local.evil.example", "http://mybox.locale")) {
             assertEquals(bad, "bad_request", try { WireClient(bad); "accepted" } catch (e: LoginBillingException) { e.code })
         }
-        for (ok in listOf("https://app.example/auth/v1", "http://localhost:8080/a", "http://127.0.0.1/a", "http://[::1]:3000/a", "HTTPS://App.Example")) WireClient(ok)
+        for (ok in listOf("https://app.example/auth/v1", "http://localhost:8080/a", "http://127.0.0.1/a", "http://[::1]:3000/a", "HTTPS://App.Example",
+            "http://192.168.1.10:18891", "http://10.0.0.5:8080", "http://172.16.0.1", "http://172.31.255.254", "http://169.254.7.7", "http://mybox.local:18891", "http://MyBox.LOCAL",
+            "http://[fd12:3456::1]:18891", "http://[fe80::1]", "http://[::ffff:192.168.1.10]")) WireClient(ok)
     }
 
     @Test fun delegatedTransportReceivesTheOriginalRequestOnlyOnItsHttpsOrigin() = runBlocking {

@@ -23,7 +23,7 @@ public sealed class KeyholeClient
     private readonly string origin;
     private long offsetMs;
 
-    /// <param name="origin">The product's base address (https, or http for localhost): the origin is signed, the path before keys/... is the product's prefix.</param>
+    /// <param name="origin">The product's base address (https, or http on loopback and private-LAN hosts, 1.76): the origin is signed, the path before keys/... is the product's prefix.</param>
     public KeyholeClient(Uri origin, string appId, DeviceKeys keys, HttpMessageHandler? transport = null)
     {
         if (appId.Length is 0 or > 128 || appId.Contains('\n')) throw new LoginBillingException("bad_request");

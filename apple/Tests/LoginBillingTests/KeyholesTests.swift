@@ -428,6 +428,17 @@ struct KeyholeVectors {
         #expect(throws: LoginBillingError(code: "bad_request")) { _ = try KeyholeClient(origin: URL(string: "ftp://a.example")!, appId: "app", keys: keys) }
     }
 
+    /// 1.76 (11.8): plain http for loopback and private-LAN hosts, never for a public one.
+    @Test func plainHttpIsForLoopbackAndPrivateLanOnly() {
+        let keys = DeviceKeys(store: InMemoryPassStore())
+        for bad in ["http://example.com", "http://8.8.8.8", "http://8.8.8.8:18891", "http://172.15.0.1", "http://172.32.0.1", "http://192.169.1.1", "http://169.255.1.1", "http://[2001:db8::1]", "http://[fec0::1]", "http://[::ffff:8.8.8.8]", "http://x.local.evil.example", "http://mybox.locale"] {
+            #expect(throws: LoginBillingError(code: "bad_request"), Comment(rawValue: bad)) { _ = try KeyholeClient(origin: URL(string: bad)!, appId: "app", keys: keys) }
+        }
+        for ok in ["https://example.com", "http://192.168.1.10:18891", "http://10.0.0.5:8080", "http://172.16.0.1", "http://172.31.255.254", "http://169.254.7.7", "http://mybox.local:18891", "http://MyBox.LOCAL", "http://[fd12:3456::1]:18891", "http://[fe80::1]", "http://[::ffff:192.168.1.10]", "http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080"] {
+            #expect(throws: Never.self, Comment(rawValue: ok)) { _ = try KeyholeClient(origin: URL(string: ok)!, appId: "app", keys: keys) }
+        }
+    }
+
     @Test func theAudienceIsSchemeHostAndNonDefaultPort() {
         #expect(homeAudience(of: URL(string: "https://Home.Example:8443/home/v1")!) == "https://home.example:8443")
         #expect(homeAudience(of: URL(string: "https://home.example:443/x")!) == "https://home.example")

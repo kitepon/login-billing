@@ -10,6 +10,21 @@ public func homeAudience(of url: URL) -> String? {
     return scheme + "://" + shown + port
 }
 
+/// Contract 1.76 (11.8): plain http is for loopback and private-LAN hosts only (RFC1918, 169.254/16, fc00::/7, fe80::/10, *.local). Reads the host text, never resolves a name.
+func isLocalNetworkHost(_ rawHost: String) -> Bool {
+    let h = rawHost.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    if h == "localhost" || h == "127.0.0.1" || h == "::1" { return true }
+    func privateV4(_ a: UInt8, _ b: UInt8) -> Bool { a == 10 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168) || (a == 169 && b == 254) }
+    var v4 = in_addr(), v6 = in6_addr()
+    if inet_pton(AF_INET, h, &v4) == 1 { let b = withUnsafeBytes(of: &v4) { Array($0) }; return privateV4(b[0], b[1]) }
+    if inet_pton(AF_INET6, h, &v6) == 1 {
+        let b = withUnsafeBytes(of: &v6) { Array($0) }
+        if b[0..<10].allSatisfy({ $0 == 0 }) && b[10] == 0xFF && b[11] == 0xFF { return privateV4(b[12], b[13]) }
+        return (b[0] & 0xFE) == 0xFC || (b[0] == 0xFE && (b[1] & 0xC0) == 0x80)
+    }
+    return h.count > ".local".count && h.hasSuffix(".local")
+}
+
 /// What the server answers to keys/start, keys/accept: the entry (b64u) and the caller's role.
 public struct KeyholeEntry: Decodable, Equatable, Sendable {
     public let entry: String
@@ -61,7 +76,7 @@ public final class KeyholeClient: @unchecked Sendable {
 
     init(origin: URL, appId: String, keys: DeviceKeys, session: URLSession?, clock: @escaping @Sendable () -> Int64) throws {
         try Keyholes.validate(appId: appId)
-        guard let audience = homeAudience(of: origin) else { throw LoginBillingError(code: "bad_request") }
+        guard let audience = homeAudience(of: origin), origin.scheme?.lowercased() == "https" || isLocalNetworkHost(origin.host ?? "") else { throw LoginBillingError(code: "bad_request") }
         self.base = origin; self.audience = audience; self.appId = appId; self.keys = keys; self.clock = clock
         self.session = session ?? URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
     }
