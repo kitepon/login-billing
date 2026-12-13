@@ -24,7 +24,25 @@ class LoginBillingException(val code: String, val status: Int = 0, val reason: I
 internal val wireJson = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
 internal const val MAX_BODY_BYTES = 64 * 1024
-private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "[::1]")
+private val DOTTED_QUAD = Regex("^(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d{0,2})\\.(0|[1-9]\\d{0,2})$")
+
+private fun privateV4(a: Int, b: Int) = a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 169 && b == 254)
+
+/** Contract 1.76 (11.8): plain http is for loopback and private-LAN hosts only. Reads the host text, never resolves a name. */
+internal fun isLocalNetworkHost(rawHost: String): Boolean {
+    val h = rawHost.lowercase().removePrefix("[").removeSuffix("]")
+    if (h == "localhost" || h == "127.0.0.1" || h == "::1") return true
+    if (':' in h) { // a literal: with a colon getByName never asks DNS
+        val b = runCatching { java.net.InetAddress.getByName(h).address }.getOrNull() ?: return false
+        val x = b.map { it.toInt() and 0xFF }
+        return if (x.size == 4) privateV4(x[0], x[1]) else (x[0] and 0xFE) == 0xFC || (x[0] == 0xFE && (x[1] and 0xC0) == 0x80)
+    }
+    DOTTED_QUAD.matchEntire(h)?.let { m ->
+        val x = m.groupValues.drop(1).map { it.toInt() }
+        return x.all { it <= 255 } && privateV4(x[0], x[1])
+    }
+    return h.length > ".local".length && h.endsWith(".local")
+}
 
 /** scheme://host:port with the default port filled in, or null when [url] has no usable host. */
 internal fun originOf(url: String): String? {
@@ -54,7 +72,7 @@ private fun InputStream.readCapped(): String {
 }
 
 /**
- * The HTTP transport of the keyholes calls (contract 1.47). [baseUrl] must be https (http only for localhost, 127.0.0.1 and [::1]), else bad_request.
+ * The HTTP transport of the keyholes calls (contract 1.47). [baseUrl] must be https, or http on a loopback or private-LAN host ([isLocalNetworkHost], contract 1.76), else bad_request.
  * It never follows a redirect.
  */
 class WireClient private constructor(baseUrl: String, private val timeoutMs: Int, private val transport: WireTransport?) {
@@ -64,7 +82,7 @@ class WireClient private constructor(baseUrl: String, private val timeoutMs: Int
     private val base = baseUrl.trimEnd('/')
     private val baseOrigin = originOf(base)?.takeIf {
         val u = URI(base)
-        u.scheme.lowercase() == "https" || (u.scheme.lowercase() == "http" && u.host.lowercase() in LOCAL_HOSTS)
+        u.scheme.lowercase() == "https" || (u.scheme.lowercase() == "http" && isLocalNetworkHost(u.host.orEmpty()))
     } ?: throw LoginBillingException("bad_request")
 
     init {

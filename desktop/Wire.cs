@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 namespace Kitepon.LoginBilling.Desktop;
 
 /// <summary>
-/// The transport of the keyholes client: one HTTP request to the product's own server. https only (http for localhost, 127.0.0.1, [::1]);
+/// The transport of the keyholes client: one HTTP request to the product's own server. https, or plain http on loopback and private-LAN hosts only (1.76, 11.8);
 /// redirects are never followed (an answer whose final address is not the base origin is refused, also on a product's transport); answers are read up to 64 KB. Errors carry the code and status only.
 /// </summary>
 internal sealed class Wire
@@ -17,10 +17,25 @@ internal sealed class Wire
     public Wire(string baseUrl, HttpMessageHandler? transport)
     {
         if (!Uri.TryCreate(baseUrl.TrimEnd('/'), UriKind.Absolute, out var u)) throw new LoginBillingException("bad_request");
-        var local = u.Host is "localhost" or "127.0.0.1" or "[::1]" or "::1";
-        if (!(u.Scheme == "https" || (u.Scheme == "http" && local))) throw new LoginBillingException("bad_request");
+        if (!(u.Scheme == "https" || (u.Scheme == "http" && IsLocalNetworkHost(u)))) throw new LoginBillingException("bad_request");
         baseUri = u;
         http = new HttpClient(transport ?? new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(15) };
+    }
+
+    /// <summary>Loopback or private-LAN host (1.76, 11.8): RFC1918, 169.254/16, fc00::/7, fe80::/10, *.local. Reads the host only, no lookup.</summary>
+    internal static bool IsLocalNetworkHost(Uri u)
+    {
+        var h = u.Host.ToLowerInvariant();
+        if (h is "localhost" or "127.0.0.1" or "[::1]" or "::1") return true;
+        if (u.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6 && IPAddress.TryParse(h.Trim('[', ']'), out var ip))
+        {
+            if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+            var b = ip.GetAddressBytes();
+            return b.Length == 4
+                ? b[0] == 10 || (b[0] == 172 && (b[1] & 0xF0) == 16) || (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254)
+                : (b[0] & 0xFE) == 0xFC || (b[0] == 0xFE && (b[1] & 0xC0) == 0x80);
+        }
+        return u.HostNameType == UriHostNameType.Dns && h.Length > ".local".Length && h.EndsWith(".local", StringComparison.Ordinal);
     }
 
     public bool IsBase(Uri? url) => SameOrigin(baseUri, url);

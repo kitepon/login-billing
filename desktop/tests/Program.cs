@@ -1663,6 +1663,11 @@ if (!OperatingSystem.IsWindows())
     var redirecting = new KeyholeClient(baseUri, appId, keys, new FakeHttp((r, b) => new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = new Uri("https://evil.example/") } }));
     Check((await Fails(() => redirecting.MeAsync())).Code == "bad_response", "keyholes client: a redirect is not followed");
     Check((await Fails(async () => _ = new KeyholeClient(new Uri("http://api.example.com/auth/v1"), appId, keys))).Code == "bad_request", "keyholes client: plain http is refused for a remote host");
+    // 1.76 (11.8): plain http for loopback and private-LAN hosts, never for a public one.
+    foreach (var bad in new[] { "http://example.com", "http://8.8.8.8", "http://8.8.8.8:18891", "http://172.15.0.1", "http://172.32.0.1", "http://192.169.1.1", "http://169.255.1.1", "http://[2001:db8::1]", "http://[fec0::1]", "http://[::ffff:8.8.8.8]", "http://x.local.evil.example", "http://mybox.locale", "ftp://192.168.1.10" })
+        Check((await Fails(async () => _ = new KeyholeClient(new Uri(bad), appId, keys))).Code == "bad_request", "keyholes client: http is refused for " + bad);
+    foreach (var ok in new[] { "http://192.168.1.10:18891", "http://10.0.0.5:8080", "http://172.16.0.1", "http://172.31.255.254", "http://169.254.7.7", "http://mybox.local:18891", "http://MyBox.LOCAL", "http://[fd12:3456::1]:18891", "http://[fe80::1]", "http://[::ffff:192.168.1.10]", "http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080" })
+        Check(new KeyholeClient(new Uri(ok), appId, keys) is not null, "keyholes client: http is taken for " + ok);
 
     // leave: the server removes it, and the key is gone either way.
     calls = 0;
