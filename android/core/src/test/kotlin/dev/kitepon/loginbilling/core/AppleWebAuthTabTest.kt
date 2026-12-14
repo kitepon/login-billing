@@ -82,4 +82,16 @@ class AppleWebAuthTabTest {
         assertEquals("via.loopback", t)
     }
 
+
+    @Test fun aFailedAuthTabEndsAtOnceWithoutASecondTabAndLogsOnlyTheCode() {
+        val lines = ArrayList<String>(); var opened = false
+        val started = System.nanoTime()
+        val e = assertThrows(LoginBillingException::class.java) { runBlocking {
+            appleWebTokens(web, { opened = true }, timeout = Duration.ofSeconds(30), log = { lines += it }, authTab = { _, _, _ -> AuthTabResult.Failed(2) }).token("N")
+        } }
+        assertEquals("return_not_received", e.code)
+        assertTrue("no second tab", !opened)
+        assertTrue("at once, not after the timeout", System.nanoTime() - started < 10_000_000_000L)
+        assertEquals(listOf("login-billing apple auth tab failed code=2"), lines)
+    }
 }
