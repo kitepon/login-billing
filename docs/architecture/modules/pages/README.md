@@ -2,4 +2,4 @@
 
 Canonical files: `module.json` (scope, provides, uses, source). Diagrams: [function](../../../function-diagram.md), [data flow](../../../data-flow.md), [state](../../../state-diagram.md); wires: [local form](../../../local-form.md), [keyholes](../../../keyholes.md), [team](../../../team.md).
 
-Owner: Mint's site, files placed by Purika. `pages/`: `apple-return.html`, `join/`, `.well-known/assetlinks.json` (relations `handle_all_urls` for join links and, 1.76, `get_login_creds` for Chrome's Auth Tab redirect check), `apple-app-site-association`. Test: `js/src/pages/apple-return.test.ts`.
+Owner: Mint's site, files placed by Purika. `pages/`: `apple-return.html`, `join/`, `.well-known/assetlinks.json` (every product carries both relations: `handle_all_urls` for join links and, 1.76, `get_login_creds` for Chrome's Auth Tab redirect check), `apple-app-site-association`. Test: `js/src/pages/apple-return.test.ts`.
