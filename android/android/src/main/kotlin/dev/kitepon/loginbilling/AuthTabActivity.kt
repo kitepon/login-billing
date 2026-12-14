@@ -12,11 +12,11 @@ import dev.kitepon.loginbilling.core.AuthTabResult
 import kotlinx.coroutines.CompletableDeferred
 import java.lang.ref.WeakReference
 
-/** 1.76: what an Auth Tab's result means: OK is the return (its fragment, unread here), CANCELED the person closing the tab, anything else (verification failed or timed out) no Auth Tab. */
+/** 1.76: what an Auth Tab's result means: OK is the return (its fragment, unread here), CANCELED the person closing the tab, anything else (verification failed or timed out, 0.31.6) a failure of the opened tab: the sign-in ends, no second tab. */
 internal fun authTabResult(resultCode: Int, fragment: String?): AuthTabResult = when (resultCode) {
     Activity.RESULT_OK -> AuthTabResult.Returned(fragment)
     Activity.RESULT_CANCELED -> AuthTabResult.Cancelled
-    else -> AuthTabResult.Unavailable
+    else -> AuthTabResult.Failed(resultCode)
 }
 
 /** The one Apple sign-in waiting for its Auth Tab in this process; a result with none waiting (the process died while the person was away) is dropped, so the person signs in again. */
@@ -42,15 +42,16 @@ internal suspend fun openAuthTab(context: Context, url: String, host: String, pa
     context.startActivity(Intent(context, AuthTabActivity::class.java).putExtra(URL, url).putExtra(HOST, host).putExtra(PATH, path))
     try { return wait.await() } finally {
         if (AuthTabWait.pending === wait) AuthTabWait.pending = null
-        AuthTabWait.screen?.get()?.finish()
+        AuthTabWait.screen?.get()?.let { if (!it.isFinishing) it.finish() }
     }
 }
 
 /** Transparent and library-owned: registers the Auth Tab launcher in onCreate, opens the tab once, hands the result to [openAuthTab] and ends. Shows nothing of its own. */
 class AuthTabActivity : ComponentActivity() {
     private val launcher = AuthTabIntent.registerActivityResultLauncher(this) { r ->
-        AuthTabWait.pending?.complete(authTabResult(r.resultCode, r.resultUri?.encodedFragment))
-        finish()
+        // Whoever waits ends this screen once, in openAuthTab's finally; with nobody waiting (the process started again) it ends itself.
+        val wait = AuthTabWait.pending
+        if (wait == null) { if (!isFinishing) finish() } else wait.complete(authTabResult(r.resultCode, r.resultUri?.encodedFragment))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

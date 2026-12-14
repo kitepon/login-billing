@@ -12,7 +12,7 @@ Part names: JVM = JVM core (`android/core`, also used by android and .NET Androi
 
 | State | Meaning |
 |---|---|
-| MAKING | `makeRequest`: addresses found and bound, and the provider's sign-in open (token nonce `lbl2|id`): Google's, or Apple's (natively on Apple's devices, else the browser, Apple's web sign-in, the library's return page and 127.0.0.1; 1.46; on Android 1.76: Chrome's Auth Tab first (its fragment is the return; closed by the person: `signin_cancelled`; a wrong or missing state: `return_not_received`), the Custom Tab and 127.0.0.1 where the Auth Tab is unavailable or its verification fails). Not registered yet. |
+| MAKING | `makeRequest`: addresses found and bound, and the provider's sign-in open (token nonce `lbl2|id`): Google's, or Apple's (natively on Apple's devices, else the browser, Apple's web sign-in, the library's return page and 127.0.0.1; 1.46; on Android 1.76: Chrome's Auth Tab first (its fragment is the return; closed by the person: `signin_cancelled`; a wrong or missing state: `return_not_received`), the Custom Tab and 127.0.0.1 only where there is no Auth Tab before it opens; once opened, a failed or timed-out verification is `return_not_received` at once, 0.31.6). Not registered yet. |
 | LISTENING | Registered; the QR (`lbq4:`) is shown; at most 8 connections; the 10-minute clock runs. |
 | CHECKING | One reply of this request claimed; accept runs. |
 | TAKEN | Accepted: the record written, `taken` sent, the listener closed. `awaitPaid` answers the period; `awaitOutcome` (1.63) answers `{ joined, add, paid, refused: null }`. With an add that counts the request's own sign-in is kept in the same step (1.71). |
