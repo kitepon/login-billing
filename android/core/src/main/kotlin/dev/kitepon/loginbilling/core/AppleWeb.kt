@@ -2,6 +2,9 @@ package dev.kitepon.loginbilling.core
 
 import java.net.URI
 import java.net.URLEncoder
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 import java.time.Duration
 
 /**
@@ -18,20 +21,48 @@ class AppleWeb(val servicesId: String, val returnUrl: String) {
 /** Makes an Apple identity token for [nonce] (the browser and a loopback address on desktops and Android). */
 fun interface AppleTokenSource { suspend fun token(nonce: String): String }
 
+/** 1.76: how a Chrome Auth Tab ended. [Returned.fragment] is the result URL's fragment (Apple's fields), unread; [Unavailable]: no Auth Tab, or its verification failed or timed out. */
+sealed interface AuthTabResult {
+    class Returned(val fragment: String?) : AuthTabResult
+    object Cancelled : AuthTabResult
+    object Unavailable : AuthTabResult
+}
+
+/** 1.76: opens [url] in an Auth Tab that ends at https [host][path] and answers when it ends. */
+fun interface AuthTabOpener { suspend fun open(url: String, host: String, path: String): AuthTabResult }
+
 private val APPLE_ERROR = Regex("[a-z_]{1,64}")
 
 /**
  * The browser flow of Apple's documented web sign-in: response_type "code id_token", response_mode "fragment", no scope, [nonce] as given. The return page POSTs
  * id_token, state and error to this device's [LoopbackReturn]; state = its path token + "." + its port. The person's cancel is signin_cancelled, any other
  * error signin_failed (its code as the detail when it is a plain code), no id_token signin_failed, nothing in [timeout] return_not_received. Nothing of the return is logged or kept.
+ * 1.76: with [authTab] the authorize URL opens in an Auth Tab and its result URL's fragment is the return (the same state check as the POST; another state is return_not_received,
+ * the person closing the tab is signin_cancelled); the loopback return keeps listening beside it, and where the Auth Tab is [AuthTabResult.Unavailable] the URL opens through [openBrowser] as before.
  */
-fun appleWebTokens(web: AppleWeb, openBrowser: (String) -> Unit, timeout: Duration = Duration.ofMillis(WEB_LOGIN_MS), log: (String) -> Unit = {}, clock: java.time.Clock = java.time.Clock.systemUTC()): AppleTokenSource = AppleTokenSource { nonce ->
+fun appleWebTokens(web: AppleWeb, openBrowser: (String) -> Unit, timeout: Duration = Duration.ofMillis(WEB_LOGIN_MS), log: (String) -> Unit = {}, clock: java.time.Clock = java.time.Clock.systemUTC(), authTab: AuthTabOpener? = null): AppleTokenSource = AppleTokenSource { nonce ->
     LoopbackReturn().use { ret ->
         val u = URI(ret.address)
         fun enc(s: String) = URLEncoder.encode(s, Charsets.UTF_8).replace("+", "%20")
         val state = u.path.substringAfterLast('/') + "." + u.port
-        openBrowser("https://appleid.apple.com/auth/authorize?client_id=${enc(web.servicesId)}&redirect_uri=${enc(web.returnUrl)}&response_type=code%20id_token&response_mode=fragment&state=${enc(state)}&nonce=${enc(nonce)}")
-        val back = ret.await(timeout.toMillis(), state) ?: throw LoginBillingException("return_not_received")
+        val url = "https://appleid.apple.com/auth/authorize?client_id=${enc(web.servicesId)}&redirect_uri=${enc(web.returnUrl)}&response_type=code%20id_token&response_mode=fragment&state=${enc(state)}&nonce=${enc(nonce)}"
+        val back = coroutineScope {
+            val loop = async { ret.await(timeout.toMillis(), state) }
+            if (authTab == null) { openBrowser(url); return@coroutineScope loop.await() }
+            // The Auth Tab and the loopback return race; the loopback ends the wait at its timeout, and the one that loses is cancelled.
+            val tab = async<Map<String, String>?> {
+                val r = URI(web.returnUrl)
+                when (val ended = authTab.open(url, r.host, r.path.ifEmpty { "/" })) {
+                    is AuthTabResult.Returned -> ended.fragment?.let { LoopbackReturn.parseQuery(it) }?.takeIf { it["state"] == state } ?: throw LoginBillingException("return_not_received")
+                    AuthTabResult.Cancelled -> throw LoginBillingException("signin_cancelled")
+                    AuthTabResult.Unavailable -> { openBrowser(url); null }
+                }
+            }
+            select<Map<String, String>?> {
+                loop.onAwait { it }
+                tab.onAwait { it ?: loop.await() }
+            }.also { loop.cancel(); tab.cancel() }
+        } ?: throw LoginBillingException("return_not_received")
         log(appleReturnLine(clock.instant(), back))
         back["error"]?.takeIf { it.isNotEmpty() }?.let { e ->
             if (e == "user_cancelled_authorize") throw LoginBillingException("signin_cancelled")

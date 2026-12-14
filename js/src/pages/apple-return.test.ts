@@ -65,7 +65,8 @@ test("1.49 site files: the association files name each product's app and its /jo
   }
   const links = JSON.parse(site(".well-known/assetlinks.json"));
   for (const l of links) {
-    assert.deepEqual(l.relation, ["delegate_permission/common.handle_all_urls"]);
+    // 1.76: get_login_creds is the relation Chrome's Auth Tab verifies a redirect host with; handle_all_urls opens the join links.
+    assert.ok(l.relation.length === 1 && ["delegate_permission/common.handle_all_urls", "delegate_permission/common.get_login_creds"].includes(l.relation[0]), JSON.stringify(l.relation));
     for (const f of l.target.sha256_cert_fingerprints) assert.match(f, /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/);
   }
   assert.match(site("_headers"), /^\/\.well-known\/apple-app-site-association\n  Content-Type: application\/json\n$/);

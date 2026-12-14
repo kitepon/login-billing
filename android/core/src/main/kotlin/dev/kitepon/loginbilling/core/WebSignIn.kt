@@ -79,7 +79,7 @@ class LoopbackReturn : WebReturn {
 
     override fun close() = socket.close()
 
-    private companion object {
+    internal companion object {
         class Request(val method: String, val target: String, val form: String?)
 
         /**
