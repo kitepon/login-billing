@@ -82,6 +82,19 @@ const val DEFAULT_LOCAL_STORAGE = "login_billing_local"
 private const val ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK" // API 37; not in compileSdk 36
 
 /** The purchase to send a wanting device: the first that is of a product its rules name, else none (it would refuse any other as product_unknown). */
+/**
+ * 0.31.7: the phone's reply by the provider it is signed in with. Google: the Play proof (or none) with a fresh Google token as before. Apple: no Play query and no Google token (a Play proof answers only a
+ * Google request, 1.48): `none`, with an Apple web token when the reply will carry an add (1.48 K1; a failure of that sign-in ends the answer with its code, the add is not dropped).
+ */
+internal suspend fun phoneReply(provider: String, ptNeeded: Boolean, own: suspend () -> OwnPurchase?, googlePt: suspend () -> String, applePt: suspend () -> String): PhoneReply {
+    if (provider == "apple") return PhoneReply("none", pt = if (ptNeeded) applePt() else null)
+    val purchase = own()
+    // 1.48 K1: a reply that will carry an add carries a fresh token (made with the add's nonce) also when it says none.
+    // A none reply whose token cannot be made goes as a plain none (no add), as on apple.
+    return if (purchase == null) PhoneReply("none", pt = if (ptNeeded) try { googlePt() } catch (_: LoginBillingException) { null } else null)
+    else PhoneReply("google", data = purchase.originalJson, sig = purchase.signature, pt = googlePt())
+}
+
 internal fun forRequest(own: List<OwnPurchase>, products: List<String>?): OwnPurchase? =
     own.firstOrNull { p -> products == null || p.products.any { it in products } }
 
@@ -179,11 +192,12 @@ class AndroidLocal(
         if (isBrowserQR(qr)) return answerBrowser(qr) { confirm(it) }
         this.activity = WeakReference(activity)
         val reply: suspend (String, Boolean) -> PhoneReply = { nonce, ptNeeded ->
-            val own = forRequest(ownPurchases(), config.play?.products)
-            // 1.48 K1: a reply that will carry an add carries a fresh token (made with the add's nonce) also when it says none.
-            // A none reply whose token cannot be made goes as a plain none (no add), as on apple.
-            if (own == null) PhoneReply("none", pt = if (ptNeeded) try { replyToken { GoogleSignIn.idToken(activity, serverClientId, nonce, it) } } catch (_: LoginBillingException) { null } else null)
-            else PhoneReply("google", data = own.originalJson, sig = own.signature, pt = replyToken { GoogleSignIn.idToken(activity, serverClientId, nonce, it) })
+            phoneReply(
+                provider = keptSignIn()?.provider ?: throw LoginBillingException("signin_required"), ptNeeded = ptNeeded,
+                own = { forRequest(ownPurchases(), config.play?.products) },
+                googlePt = { replyToken { GoogleSignIn.idToken(activity, serverClientId, nonce, it) } },
+                applePt = { (appleTokens ?: throw LoginBillingException("provider_unsupported")).token(nonce) },
+            )
         }
         if (isCodeQR(qr)) {
             // 1.60: a join code: the LAN is only tried, so a refused local-network permission is no error here: the answer ends with the return link
