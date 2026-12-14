@@ -693,21 +693,24 @@ class LocalPhone(
      * null when the hello carried no key and role. The product's confirm screen can then tell a hand-over from an ordinary add. Nothing else differs.
      */
     suspend fun answerWithRole(qr: LocalQr, own: () -> Pair<String, String>?, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered {
-        val session = withContext(Dispatchers.IO) { try { connector.connect(qr) } catch (e: LoginBillingException) { logCause(e.code, e.detail); throw e } }
-        session.use {
-            val hello = try { localJsonOf(session.hello) } catch (_: Exception) { throw LoginBillingException("request_invalid") }
-            val t = hello.str("t")
-            // 1.46: every request carries its wanting device's own token: a hello without t, or a QR without its hash, is no request.
-            if (t == null || qr.hash == null) throw LoginBillingException("request_invalid")
-            // 1.48 K2: k and r come together or not at all, and h covers them; checked whether or not this phone will sign.
-            val k = hello.str("k")
-            val role = hello.str("r")
-            if ((hello["k"] == null) != (hello["r"] == null) || (hello["k"] != null && (k == null || role == null))) throw LoginBillingException("request_invalid")
-            if (Keyholes.helloHash(t, k, role) != qr.hash) throw LoginBillingException("request_invalid")
-            val prepared = prepare(qr.id, t, k, role, own, confirm, reply) ?: return LocalAnswered.Declined
-            withContext(Dispatchers.IO) { session.send(prepared.json); session.readTaken() } // 1.38: taken for "none" too
-            return if (prepared.none) LocalAnswered.NoPurchase else LocalAnswered.Taken
+        suspend fun connect(): LocalSession = withContext(Dispatchers.IO) { try { connector.connect(qr) } catch (e: LoginBillingException) { logCause(e.code, e.detail); throw e } }
+        // 0.31.8: the connection that gives the hello is closed before the confirm and any sign-in sheet (Android drops an idle socket while the app is away); the reply goes on a new one.
+        val helloText = connect().use { it.hello }
+        val hello = try { localJsonOf(helloText) } catch (_: Exception) { throw LoginBillingException("request_invalid") }
+        val t = hello.str("t")
+        // 1.46: every request carries its wanting device's own token: a hello without t, or a QR without its hash, is no request.
+        if (t == null || qr.hash == null) throw LoginBillingException("request_invalid")
+        // 1.48 K2: k and r come together or not at all, and h covers them; checked whether or not this phone will sign.
+        val k = hello.str("k")
+        val role = hello.str("r")
+        if ((hello["k"] == null) != (hello["r"] == null) || (hello["k"] != null && (k == null || role == null))) throw LoginBillingException("request_invalid")
+        if (Keyholes.helloHash(t, k, role) != qr.hash) throw LoginBillingException("request_invalid")
+        val prepared = prepare(qr.id, t, k, role, own, confirm, reply) ?: return LocalAnswered.Declined
+        connect().use { again ->
+            if (again.hello != helloText) throw LoginBillingException("request_invalid") // the request this reply was made for
+            withContext(Dispatchers.IO) { again.send(prepared.json); again.readTaken() } // 1.38: taken for "none" too
         }
+        return if (prepared.none) LocalAnswered.NoPurchase else LocalAnswered.Taken
     }
 
     /** What the phone has made for one request: the reply's JSON, and whether it says "none". */

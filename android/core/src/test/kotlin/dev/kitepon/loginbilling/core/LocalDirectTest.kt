@@ -673,15 +673,23 @@ class LocalDirectTest {
         val id = Binding.b64u(randomBytes(16)); val key = randomBytes(16)
         val t = token ?: google("subject-A", localNonce("lbl2", id))
         val extra = (k?.let { ",\"k\":\"$it\"" } ?: "") + (r?.let { ",\"r\":\"$it\"" } ?: "")
+        // 0.31.8: the phone reads the hello and closes, then connects again to send its reply: like the real listener, this one takes the next connection when one ends with no reply.
         Thread {
-            runCatching { server.use { sv -> sv.accept().use { s ->
-                s.soTimeout = 5_000
-                LocalFrames.read(s.getInputStream(), key, id, "open")
-                val hello = if (helloToken) "{\"v\":1,\"t\":\"$t\"$extra}" else "{\"v\":1}"
-                s.getOutputStream().apply { write(LocalFrames.seal(key, id, "hello", hello)); flush() }
-                received.set(LocalFrames.read(s.getInputStream(), key, id, "reply"))
-                if (sendTaken) s.getOutputStream().apply { write(LocalFrames.seal(key, id, "taken", "{\"v\":1,\"taken\":true}")); flush() }
-            } } }
+            runCatching { server.use { sv ->
+                while (true) {
+                    val answered = sv.accept().use { s ->
+                        s.soTimeout = 5_000
+                        LocalFrames.read(s.getInputStream(), key, id, "open")
+                        val hello = if (helloToken) "{\"v\":1,\"t\":\"$t\"$extra}" else "{\"v\":1}"
+                        s.getOutputStream().apply { write(LocalFrames.seal(key, id, "hello", hello)); flush() }
+                        val got = try { LocalFrames.read(s.getInputStream(), key, id, "reply") } catch (_: LoginBillingException) { return@use false }
+                        received.set(got)
+                        if (sendTaken) s.getOutputStream().apply { write(LocalFrames.seal(key, id, "taken", "{\"v\":1,\"taken\":true}")); flush() }
+                        true
+                    }
+                    if (answered) break
+                }
+            } }
         }.apply { isDaemon = true; start() }
         val hash = if (qrHash) Keyholes.helloHash(t, hashK, hashR) else null
         return parseQr(makeQr(id, key, listOf("127.0.0.1"), server.localPort, hash)) { true }
@@ -691,6 +699,44 @@ class LocalDirectTest {
     @Test fun thePhoneWaitsForTakenAfterANoneReplyToo() = blocking {
         assertEquals(LocalAnswered.NoPurchase, phone().answer(fakeWanting(sendTaken = true), own("subject-A"), { true }) { _, _ -> PhoneReply("none") })
         assertEquals("device_refused", failure { phone().answer(fakeWanting(sendTaken = false), own("subject-A"), { true }) { _, _ -> PhoneReply("none") } }.code)
+    }
+
+    // 0.31.8 (KITE BINGO F4): the phone's connection that gave the hello is closed before the confirm and the sign-in sheet (Android drops an idle socket while the app is away); the reply goes on a new one.
+    @Test fun thePhoneClosesTheHelloConnectionBeforeThePrepareAndRepliesOnANewOne() = blocking {
+        val server = ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))
+        val id = Binding.b64u(randomBytes(16)); val key = randomBytes(16)
+        val tok = google("subject-A", localNonce("lbl2", id))
+        val firstClosedBeforeReply = AtomicBoolean(); val connections = java.util.concurrent.atomic.AtomicInteger()
+        val replied = AtomicReference<String?>()
+        Thread { runCatching { server.use { sv ->
+            fun serve(s: Socket) {
+                s.soTimeout = 5_000
+                LocalFrames.read(s.getInputStream(), key, id, "open")
+                s.getOutputStream().apply { write(LocalFrames.seal(key, id, "hello", "{\"v\":1,\"t\":\"$tok\"}")); flush() }
+            }
+            sv.accept().use { first ->
+                connections.incrementAndGet(); serve(first)
+                // the phone's person is confirming: this connection must already be closed by the phone
+                first.soTimeout = 5_000
+                firstClosedBeforeReply.set(first.getInputStream().read() < 0)
+            }
+            sv.accept().use { second ->
+                connections.incrementAndGet(); serve(second)
+                replied.set(LocalFrames.read(second.getInputStream(), key, id, "reply"))
+                second.getOutputStream().apply { write(LocalFrames.seal(key, id, "taken", "{\"v\":1,\"taken\":true}")); flush() }
+            }
+        } } }.apply { isDaemon = true; start() }
+        val qr = parseQr(makeQr(id, key, listOf("127.0.0.1"), server.localPort, Keyholes.helloHash(tok, null, null))) { true }
+        var sawClosed = false
+        val answered = phone().answer(qr, own("subject-A"), { true }) { _, _ ->
+            repeat(100) { if (firstClosedBeforeReply.get()) return@repeat; Thread.sleep(20) }
+            sawClosed = firstClosedBeforeReply.get()
+            PhoneReply("none")
+        }
+        assertEquals(LocalAnswered.NoPurchase, answered)
+        assertTrue("the first connection was closed while the reply was being made", sawClosed)
+        assertEquals(2, connections.get())
+        assertNotNull(replied.get())
     }
 
     // Note: a Play period of fewer than one day is a configuration mistake, seen when the config is made.
