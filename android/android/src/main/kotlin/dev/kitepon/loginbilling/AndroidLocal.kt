@@ -22,6 +22,7 @@ import com.android.billingclient.api.QueryPurchasesParams
 import com.android.billingclient.api.acknowledgePurchase
 import com.android.billingclient.api.queryProductDetails
 import com.android.billingclient.api.queryPurchasesAsync
+import dev.kitepon.loginbilling.core.AuthTabOpener
 import dev.kitepon.loginbilling.core.GoogleTokenSource
 import dev.kitepon.loginbilling.core.HttpJwksFetcher
 import dev.kitepon.loginbilling.core.JwksFetcher
@@ -89,7 +90,7 @@ internal fun forRequest(own: List<OwnPurchase>, products: List<String>?): OwnPur
  * in [LocalForm]), the phone's role (answer) and the device's own Play Billing, with no account (no obfuscated account id) and no server.
  * [config]'s audiences must include [serverClientId], the Google web client id the tokens are made for. What the device keeps (provider, subject,
  * the accepted reply) is sealed with an Android Keystore key under [storageName]. Apple (1.46): with [LocalConfig.appleWeb] given, signInLocal("apple") and
- * makeRequest("apple") sign in with Apple's web sign-in in a Custom Tab; without it they are refused (provider_unsupported). A phone signed in with either provider answers a
+ * makeRequest("apple") sign in with Apple's web sign-in in Chrome's Auth Tab (1.76; a Custom Tab where there is none); without it they are refused (provider_unsupported). A phone signed in with either provider answers a
  * request of its own provider and subject; any other ends other_account. Not unit-testable (needs Play services and
  * Credential Manager); the acknowledge rule is tested through [ownOf], the purchase choice through [forRequest], the rest in :core.
  */
@@ -113,7 +114,8 @@ class AndroidLocal(
         GoogleSignIn.idToken(activity.get() ?: throw LoginBillingException("signin_failed"), serverClientId, nonce)
     }
     private val appleTokens = config.appleWeb?.let { web ->
-        appleWebTokens(web, openBrowser = { url -> CustomTabsIntent.Builder().build().launchUrl(activity.get() ?: throw LoginBillingException("signin_failed"), Uri.parse(url)) }, log = log)
+        appleWebTokens(web, openBrowser = { url -> CustomTabsIntent.Builder().build().launchUrl(activity.get() ?: throw LoginBillingException("signin_failed"), Uri.parse(url)) }, log = log,
+            authTab = AuthTabOpener { url, host, path -> openAuthTab(activity.get() ?: throw LoginBillingException("signin_failed"), url, host, path) })
     }
     private val form = LocalForm(config, tokens, appleTokens, store ?: KeystorePassStore(context, storageName = storageName), jwks, keyholes = keyholes, log = log)
     private val permission = LocalNetworkPermission()
