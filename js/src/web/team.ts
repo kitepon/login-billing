@@ -538,6 +538,14 @@ export class TeamDevice {
   /** team/delete (the representative): the whole team; this device then drops its key and the team's data keys. */
   deleteTeam(team: string): Promise<boolean> { return this.gone(team, "delete"); }
 
+  /** Drops this device's key of [team] (and the pending one if it is that team's) and the team's data keys, with no call to the server: the membership stays, leave is the call that leaves. A no-op when this device holds none. */
+  async forget(team: string): Promise<void> {
+    const m = await this.store.find(team);
+    if (m) await this.store.delete(await deviceLabel(this.appId, team, m.entry));
+    if ((await this.store.get(PENDING))?.team === team) await this.store.delete(PENDING);
+    this.wipe(team);
+  }
+
   private async gone(team: string, route: "leave" | "delete"): Promise<boolean> {
     const m = await this.member(team);
     const a = await this.post(this.options.teamUrl + route, m.pair, {});

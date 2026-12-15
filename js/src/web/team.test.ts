@@ -407,6 +407,23 @@ test("deleteTeam posts team/delete {} signed by the representative's key and wip
   assert.equal(m.store.kept.size, 1, "a refused delete keeps the key");
 });
 
+test("forget drops this device's key and data keys of one team with no network call, keeps the other teams, and is a no-op without a key", async () => {
+  const srv = server();
+  const a = device(srv), b = device(srv);
+  const ta = await a.dev.create("alice", PW), tb = await a.dev.create("alice2", PW);
+  await a.dev.dataKeys(ta.team);
+  await a.store.put("pending", { team: ta.team, entry: "" } as never);
+  const calls = srv.log.length;
+  await a.dev.forget(ta.team);
+  assert.equal(srv.log.length, calls, "no request");
+  assert.equal(await a.store.find(ta.team), undefined);
+  assert.equal(await a.store.get("pending"), undefined);
+  assert.ok(await a.store.find(tb.team), "the other team's key stays");
+  assert.equal(await err(a.dev.seal(ta.team, "c", new Uint8Array(1))), "no_data_key");
+  await a.dev.forget(ta.team);
+  await b.dev.forget("none");
+});
+
 test("dataKeys, seal, open, reseal and wipe: lbd1 under the current version, kept in memory only and zeroed", async () => {
   const k1 = b64u(new Uint8Array(32).fill(1)), k2 = b64u(new Uint8Array(32).fill(2));
   const a = device(server({ dk: [{ n: 1, key: k1 }] }));
