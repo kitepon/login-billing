@@ -35,6 +35,13 @@ internal static class Calls
             done.TrySetException(new LoginBillingException(code, status, reason < 0 ? null : reason, detail.Length == 0 ? null : detail));
     }
 
+    /// <summary>Runs a facade constructor: the core's exception becomes this library's LoginBillingException with the same code (nothing Kotlin-specific crosses).</summary>
+    internal static T Make<T>(Func<T> create)
+    {
+        try { return create(); }
+        catch (Java.Lang.Throwable e) { throw new LoginBillingException(DotnetErrors.Code(e), DotnetErrors.Status(e)); }
+    }
+
     internal static Task<string?> Call(Action<ICallback> start)
     {
         var pending = new Pending();

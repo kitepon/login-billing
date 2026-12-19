@@ -37,6 +37,29 @@ class KeyholeClientTest : ServerTest() {
         return t.toLong() to n
     }
 
+    // 0.31.11: Keyholes(..., http://<LAN>/api/device-roles, ..., cookies) is a KeyholeClient over WireClient(base, transport). It constructs and a signed keys/me reaches a loopback http server through the transport, the way the .NET session sender does.
+    @Test fun aSignedCallGoesThroughTheTransportOnPrivateHttp() = runBlocking {
+        val base = server.url("/api/device-roles").toString().trimEnd('/')
+        val sender = WireTransport { url, method, body, headers ->
+            val c = java.net.URI.create(url).toURL().openConnection() as java.net.HttpURLConnection
+            try {
+                c.requestMethod = method
+                c.instanceFollowRedirects = false
+                c.setRequestProperty(KEYHOLE_HEADER, headers[KEYHOLE_HEADER])
+                c.doOutput = body != null
+                body?.let { c.outputStream.use { o -> o.write(it) } }
+                WireClient.HttpResult(c.responseCode, c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) })
+            } finally { c.disconnect() }
+        }
+        val viaTransport = KeyholeClient(Keyholes.origin(base)!!, appId, keys, WireClient(base, sender), clock)
+        server.enqueue(reply(200, """{"entry":"ENTRY-2","role":"child"}"""))
+        assertEquals(KeyholeEntry("ENTRY-2", "child"), viaTransport.me())
+        val req = server.takeRequest()
+        assertEquals("/api/device-roles/keys/me", req.url.encodedPath)
+        assertEquals(now, signed(req).first)
+        assertEquals("bad_request", failure { WireClient("http://example.com/api/device-roles", sender) }.code)
+    }
+
     @Test fun startPostsTheRoleSignedAndReadsTheEntry() = runBlocking {
         server.enqueue(reply(200, """{"entry":"ENTRY-1","role":"parent"}"""))
         assertEquals(KeyholeEntry("ENTRY-1", "parent"), client.start())

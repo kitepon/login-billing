@@ -30,7 +30,7 @@ public sealed class Keyholes
     /// <param name="appId">The product's app id, as the server is configured with it (at most 128 characters, no new line).</param>
     public Keyholes(Context context, string baseUrl, string appId, string? storageName = null)
     {
-        kh = new(context.ApplicationContext ?? context, baseUrl, appId, storageName);
+        kh = Calls.Make(() => new DotnetKeyholes(context.ApplicationContext ?? context, baseUrl, appId, storageName));
     }
 
     /// <summary>Uses the product's existing cookie jar on the configured HTTPS origin. The optional authorization callback supplies that origin's current credential.</summary>
@@ -38,7 +38,7 @@ public sealed class Keyholes
         Func<Uri, AuthenticationHeaderValue?>? authorization = null)
     {
         var session = new SessionBridge(new KeyholeSessionTransport(baseUrl, sessionCookies, authorization));
-        kh = new(context.ApplicationContext ?? context, baseUrl, appId, storageName, session);
+        kh = Calls.Make(() => new DotnetKeyholes(context.ApplicationContext ?? context, baseUrl, appId, storageName, session));
     }
 
     private sealed class SessionBridge(KeyholeSessionTransport transport) : Java.Lang.Object, IHttpsTransport

@@ -115,8 +115,8 @@ public sealed class LocalRequest : IDisposable
 /// <param name="keyholes">Contract 1.47: a wanting device puts its key and role in the hello and gets the parent's add on <see cref="LocalRequest.Add"/>; a parent phone signs one into its reply. The key is the Android Keystore key of <see cref="Keyholes"/> under the same <paramref name="storageName"/>, one store for both (1.48). The library binds it to each sign-in this form makes (SignInLocalAsync, MakeRequestAsync): another account's key leaves through the <see cref="Keyholes"/> of that name when there is one (else it is deleted with no server call) and a new one is made, so the product need not call <see cref="Keyholes.SwitchToAsync"/> first. Null for none.</param>
 public sealed class LocalForm(Context context, string serverClientId, LocalConfig config, string? storageName = null, Action<string>? log = null, LocalKeyholes? keyholes = null)
 {
-    private readonly DotnetLocalForm lf = new(context.ApplicationContext ?? context, serverClientId, JsonSerializer.Serialize(config, Wire.Default.LocalConfig), storageName,
-        log is null ? null : new LogBridge(log), keyholes?.AppId);
+    private readonly DotnetLocalForm lf = Calls.Make(() => new DotnetLocalForm(context.ApplicationContext ?? context, serverClientId, JsonSerializer.Serialize(config, Wire.Default.LocalConfig), storageName,
+        log is null ? null : new LogBridge(log), keyholes?.AppId));
 
     /// <summary>1.53 (11.12): true for exactly what the library's own scanner accepts (the join link and the bare lbq4 text, and a browser's join link, lbw1, 1.57; the older lbq1 and lbq2 texts are refused). An in-app reader hands every scanned text here first and, when true, to <see cref="AnswerAsync(Activity, string, Func{Task{bool}})"/>; it never matches the library's forms itself.</summary>
     public static bool IsLibraryQR(string text) => DotnetQr.IsLibraryQR(text);

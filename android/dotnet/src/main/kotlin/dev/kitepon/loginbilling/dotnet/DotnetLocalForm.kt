@@ -207,6 +207,12 @@ interface LocalRoleConfirm {
     fun confirm(role: String?, answer: ConfirmAnswer)
 }
 
+/** A constructor of the facade can throw the core's LoginBillingException; the C# constructors read it here and throw their own (nothing Kotlin-specific crosses). */
+object DotnetErrors {
+    @JvmStatic fun code(t: Throwable): String = (t as? dev.kitepon.loginbilling.core.LoginBillingException)?.code ?: "internal"
+    @JvmStatic fun status(t: Throwable): Int = (t as? dev.kitepon.loginbilling.core.LoginBillingException)?.status ?: 0
+}
+
 /** 1.53, 1.57: the library's own reading of a scanned text (core isLibraryQR), for a .NET Android in-app reader. */
 object DotnetQr {
     @JvmStatic fun isLibraryQR(text: String): Boolean = dev.kitepon.loginbilling.core.isLibraryQR(text)
