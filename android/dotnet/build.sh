@@ -14,6 +14,7 @@ props=(-c Release "-p:AndroidSdkDirectory=$ANDROID_HOME" "-p:JavaSdkDirectory=$J
 rm -rf "$here/out" "$here/csharp/bin" "$here/csharp/obj" "$here/sample/bin" "$here/sample/obj"
 # 1.34 (N13): our package ids come from our own feed only (offline, two stand-in feeds).
 bash "$here/source-mapping-test.sh"
+dotnet run --project "$here/transport-test" -- http://127.0.0.1:1/ --check-origin # 1.76 11.8: private-LAN http on the cookie transport
 dotnet pack "$here/csharp" "${props[@]}" -o "$here/out" -warnaserror
 # The same version may be packed again: drop the cached copy so the sample restores this one.
 rm -rf "${NUGET_PACKAGES:-$HOME/.nuget/packages}/kitepon.loginbilling.android/$version"
