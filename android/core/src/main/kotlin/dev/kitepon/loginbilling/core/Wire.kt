@@ -72,7 +72,7 @@ private fun InputStream.readCapped(): String {
 }
 
 /**
- * The HTTP transport of the keyholes calls (contract 1.47). [baseUrl] must be https, or http on a loopback or private-LAN host ([isLocalNetworkHost], contract 1.76), else bad_request.
+ * The HTTP transport of the keyholes calls (contract 1.47). [baseUrl] must be https, or http on a loopback or private-LAN host ([isLocalNetworkHost], contract 1.76), else bad_request; the same holds with a [WireTransport], whose every url must also have the base's scheme, host and port.
  * It never follows a redirect.
  */
 class WireClient private constructor(baseUrl: String, private val timeoutMs: Int, private val transport: WireTransport?) {
@@ -86,11 +86,12 @@ class WireClient private constructor(baseUrl: String, private val timeoutMs: Int
     } ?: throw LoginBillingException("bad_request")
 
     init {
-        if (transport != null && (!validHttps(base) || URI(base).rawQuery != null)) throw LoginBillingException("bad_request")
+        if (transport != null && (!validOrigin(base) || URI(base).rawQuery != null)) throw LoginBillingException("bad_request")
     }
 
-    private fun validHttps(url: String): Boolean {
-        if (originOf(url) != baseOrigin || !baseOrigin.startsWith("https://")) return false
+    // The scheme, host and port must be the base's, which is https or private-LAN http (1.76 11.8); the same rule as the direct path.
+    private fun validOrigin(url: String): Boolean {
+        if (originOf(url) != baseOrigin) return false
         val uri = URI(url)
         return uri.rawUserInfo == null && uri.rawFragment == null
     }
@@ -107,7 +108,7 @@ class WireClient private constructor(baseUrl: String, private val timeoutMs: Int
     suspend fun request(url: String, method: String = "GET", body: String? = null, headers: Map<String, String> = emptyMap()): HttpResult {
         return withContext(Dispatchers.IO) {
             if (transport != null) {
-                if (!validHttps(url)) throw LoginBillingException("bad_request")
+                if (!validOrigin(url)) throw LoginBillingException("bad_request")
                 val r = transport.request(url, method, body?.toByteArray(Charsets.UTF_8), headers)
                 if (r.status in 300..399) throw LoginBillingException("bad_response", r.status)
                 if (r.body.toByteArray(Charsets.UTF_8).size > MAX_BODY_BYTES) throw LoginBillingException("response_too_large", r.status)
@@ -146,7 +147,7 @@ class WireClient private constructor(baseUrl: String, private val timeoutMs: Int
     }
 }
 
-/** Sends one validated HTTPS request without changing its signed fields. Use platform TLS verification and do not follow redirects. */
+/** Sends one validated request (https, or http on a loopback or private-LAN host) without changing its signed fields. Use platform TLS verification and do not follow redirects. */
 fun interface WireTransport {
     suspend fun request(url: String, method: String, body: ByteArray?, headers: Map<String, String>): WireClient.HttpResult
 }

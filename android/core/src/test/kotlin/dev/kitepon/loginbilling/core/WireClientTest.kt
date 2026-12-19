@@ -93,6 +93,25 @@ class WireClientTest : ServerTest() {
         assertEquals("response_too_large", failure { custom.request(url, "POST", body, headers) }.code)
     }
 
+    // 0.31.11: the transport path follows the direct path's rule (https, or http on a loopback or private-LAN host), and each url keeps the base's scheme, host and port.
+    @Test fun delegatedTransportAcceptsPrivateLanHttpAndRefusesPublicHttp() = runBlocking {
+        var calls = 0
+        val send = WireTransport { _, _, _, _ -> calls++; WireClient.HttpResult(200, "{}") }
+        for (ok in listOf("http://192.168.1.10:18891/x", "http://127.0.0.1:18891/api/device-roles", "http://10.0.0.5", "http://mybox.local:18891/p", "http://[fd12::1]:8080/p")) {
+            val c = WireClient(ok, send)
+            assertEquals(ok, 200, c.request("${ok.trimEnd('/')}/keys/me", "POST", "{}", mapOf(KEYHOLE_HEADER to "k")).status)
+        }
+        assertEquals(5, calls)
+        for (bad in listOf("http://app.example/p", "http://8.8.8.8:18891/p", "http://172.32.0.1/p", "http://localhost.evil.example/p", "http://192.168.1.10:18891/p?q=1", "http://u@192.168.1.10/p", "ftp://192.168.1.10/p")) {
+            assertEquals(bad, "bad_request", failure { WireClient(bad, send) }.code)
+        }
+        val lan = WireClient("http://192.168.1.10:18891/x", send)
+        for (other in listOf("http://192.168.1.11:18891/x/a", "http://192.168.1.10:18892/x/a", "https://192.168.1.10:18891/x/a", "http://app.example/x/a", "http://192.168.1.10:18891/x/a#f", "http://u@192.168.1.10:18891/x/a")) {
+            assertEquals(other, "bad_request", failure { lan.request(other, "POST", "{}", mapOf(KEYHOLE_HEADER to "k")) }.code)
+        }
+        assertEquals(5, calls)
+    }
+
     @Test fun noAuthorizationHeaderIsEverSentAndExtraHeadersGo() = runBlocking {
         server.enqueue(reply(200, "{}"))
         wire.request(server.url("/a").toString(), "POST", "{}", headers = mapOf("X-Test" to "1"))
