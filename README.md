@@ -18,14 +18,14 @@
 > **What is not held cannot leak.**
 >
 > - **Zero PII on your server.** No customer data, no Stripe, no authentication database to breach: a server that never holds it cannot leak it.
-> - **Phone as the parent, PC or Web as the child.** A QR over the same network joins them directly, and the App Store and Google Play are the only billing.
+> - **Phone as the parent, PC or Web as the child.** A QR over the same network joins them directly, and the App Store and Google Play are the only billing for Patterns 1 to 4 (Pattern 5, a standalone one-time-purchase PC app, uses Steam, the Microsoft Store or a direct `lbp5` license).
 > - **One contract across Swift, Kotlin, TypeScript and .NET**, with an interactive [Screen Placement & Device Replacement Guide](https://login-billing.kitepon.dev/screen-placement/).
 >
 > Built and maintained by [Quo](https://x.com/QLyun35332) at [kitepon.dev](https://kitepon.dev/en).
 
 A shared login and billing library for apps: no server keeps, passes or records anything about a customer. Every device signs in by itself with Apple or Google, the paid check happens between the person's own devices, and a product's server keeps nothing but public keys and roles.
 
-Billing goes only through the **App Store** and **Google Play** (no Stripe, no card data, no accounts of ours). The library is embedded in your app: there is no central authentication server to run, trust or breach.
+Billing goes only through the **App Store** and **Google Play** (Patterns 1 to 4; a standalone one-time-purchase PC app, Pattern 5, is sold through Steam, the Microsoft Store or direct, and keeps no account; no Stripe, no card data, no accounts of ours). The library is embedded in your app: there is no central authentication server to run, trust or breach.
 
 ## Why
 The usual way to sell an app is a login system plus Stripe. That forces a `login <-> subscription` table onto **your** server: an e-mail, a name, a payment customer id, a password verifier, and the webhooks that keep them in sync. From that day you own a permanent breach liability, a pile of legal and privacy paperwork, and an authentication service that attackers know how to find.
@@ -67,7 +67,7 @@ Structure and data flow are drawn in [function-diagram.md](docs/function-diagram
 | Cross-OS login and purchase sharing | **Direct LAN QR + keyholes** across iOS, macOS, Android, Windows, Linux and Web | An account in a central database; purchase state synced by your backend | An account in your database; purchase state synced by your backend |
 | Screen placement and device replacement | **Built-in interactive guide**, Option A and 3 mandatory rules | You design it | You design it |
 
-## 4 Product Patterns at a Glance
+## 5 Product Patterns at a Glance
 The [live guide](https://login-billing.kitepon.dev/screen-placement/) shows every pattern on a simulated screen.
 
 | Pattern | Server | Who pays | Shape |
@@ -76,6 +76,7 @@ The [live guide](https://login-billing.kitepon.dev/screen-placement/) shows ever
 | **2. Self-hosted + app billing** | The user hosts it for free | The user pays in the app, through the store | The same layout; the user's server never sees billing |
 | **3. Hosted + phone-only billing** | The operator hosts it | The parent phone alone | Layer 1 parent button only, no child join; device replacement still mandatory |
 | **4. Hosted + team billing** | The operator hosts it | One representative phone pays for the team | [Team model](docs/team.md): invite page and QR, not the personal parent/child QR |
+| **5. Standalone PC, one-time purchase** | None: no server, no account | The user pays once, through Steam, the Microsoft Store or direct (`lbp5` license) | `pc/` (`login_billing_pc`, contract 1.72 to 1.76 section 13); no parent/child QR and no store of ours: Patterns 1 to 4 bill only through the App Store and Google Play |
 
 ## Quick start
 Server (TypeScript; Node >= 22 or workerd). The server knows a device only by its own key:
