@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>login-billing 画面配置・機種変更ガイドライン（全4パターン・契約 1.75）</title>
+<title>login-billing 画面配置・機種変更ガイドライン（全5パターン・契約 1.76）</title>
+<link rel="icon" href="data:,">
 <style>
   :root {
     --bg: #f6f7fb; --card: #ffffff; --ink: #171a21; --muted: #5a6475; --line: #e2e6ef;
@@ -13,6 +14,7 @@
     --team: #6d28d9; --team-bg: #f5f3ff;
   }
   * { box-sizing: border-box; }
+  html { overflow-wrap: anywhere; }
   body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif; background: var(--bg); color: var(--ink); line-height: 1.58; }
   header { background: linear-gradient(135deg, #0f172a, #1d4ed8); color: #fff; padding: 28px 20px; }
   .wrap { max-width: 1020px; margin: 0 auto; padding: 20px; }
@@ -21,15 +23,16 @@
   h1 { margin: 10px 0 6px; font-size: 25px; }
   header p { margin: 0; color: #dbeafe; font-size: 14px; }
   .top-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
-  .top-links a { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; background: rgba(255,255,255,.14); color: #fff; text-decoration: none; font-size: 12.5px; font-weight: 600; border: 1px solid rgba(255,255,255,.22); }
+  .top-links a { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 6px 12px; border-radius: 999px; background: rgba(255,255,255,.14); color: #fff; text-decoration: none; font-size: 12.5px; font-weight: 600; border: 1px solid rgba(255,255,255,.22); }
   .top-links a:hover { background: rgba(255,255,255,.24); }
-  footer a { color: var(--accent); text-decoration: none; }
+  footer a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); text-decoration: none; }
   footer a:hover { text-decoration: underline; }
   section { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; margin-bottom: 18px; box-shadow: 0 2px 10px rgba(15,23,42,.04); }
   h2 { margin: 0 0 12px; font-size: 18px; }
   .lead { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
-  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
-  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 14px; }
+  .grid-4 > *, .grid-3 > *, .sim-area > * { min-width: 0; max-width: 100%; }
   .card-sm { border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: #fbfcff; }
   .card-sm h3 { margin: 4px 0 6px; font-size: 15px; }
   .card-sm p { margin: 0; font-size: 13px; color: var(--muted); }
@@ -39,22 +42,26 @@
   .pill.p2 { background: #e0f2fe; color: #0369a1; }
   .pill.p3 { background: var(--warn-bg); color: var(--warn); }
   .pill.p4 { background: var(--team-bg); color: var(--team); }
+  .pill.p5 { background: #dcfce7; color: #166534; }
   .pill.ok { background: var(--ok-bg); color: var(--ok); }
   .pill.ng { background: var(--ng-bg); color: var(--ng); }
   .pill.warn { background: var(--warn-bg); color: var(--warn); }
 
   /* Interactive simulator */
   .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-  .tab { border: 1px solid var(--line); background: #fff; color: var(--ink); padding: 8px 13px; border-radius: 999px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .tab { border: 1px solid var(--line); background: #fff; color: var(--ink); min-height: 44px; padding: 8px 13px; border-radius: 999px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .lead label { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; margin-right: 12px; }
+  .lead input[type=radio] { width: 20px; height: 20px; margin: 0; }
+  .table-wrap { overflow-x: auto; max-width: 100%; }
   .tab.active { background: var(--ink); color: #fff; border-color: var(--ink); }
-  .sim-area { display: grid; grid-template-columns: minmax(275px, 330px) 1fr; gap: 20px; align-items: start; }
+  .sim-area { display: grid; grid-template-columns: minmax(min(100%, 275px), 330px) 1fr; gap: 20px; align-items: start; }
   @media (max-width: 740px) { .sim-area { grid-template-columns: 1fr; } }
   .phone { border: 6px solid #1f2937; border-radius: 30px; background: #fff; overflow: hidden; box-shadow: 0 10px 26px rgba(15,23,42,.12); }
   .notch { background: #1f2937; color: #e5e7eb; font-size: 11px; text-align: center; padding: 6px 10px; font-weight: 600; }
   .screen { padding: 20px 16px; min-height: 380px; display: flex; flex-direction: column; gap: 11px; }
   .app-title { font-size: 19px; font-weight: 800; text-align: center; margin: 2px 0 0; }
   .screen-sub { font-size: 12px; color: var(--muted); text-align: center; margin: 0; }
-  .btn { width: 100%; border-radius: 12px; padding: 12px 14px; font-size: 13.5px; font-weight: 700; cursor: pointer; border: 1px solid transparent; transition: transform .06s; }
+  .btn { width: 100%; min-height: 44px; border-radius: 12px; padding: 12px 14px; font-size: 13.5px; font-weight: 700; cursor: pointer; border: 1px solid transparent; transition: transform .06s; }
   .btn:active { transform: scale(.98); }
   .btn.apple { background: var(--apple); color: #fff; }
   .btn.google { background: #fff; color: #111827; border-color: var(--google-bd); }
@@ -92,8 +99,8 @@
 <body>
 <header>
   <div class="wrap">
-    <span class="badge">login-billing 契約 1.75（11.12 画面配置・1層目は2択と脚注・2層目は子の参加だけ・引き継ぎと昇格は設定だけ ＋ 11.13 機種変更・必須3要件）</span>
-    <h1>全4パターン画面配置・機種変更ガイド：親は一層、子は二層</h1>
+    <span class="badge">login-billing 契約 1.76（11.12 画面配置・1層目は2択と脚注・2層目は子の参加だけ・引き継ぎと昇格は設定だけ ＋ 11.13 機種変更・必須3要件）</span>
+    <h1>全5パターン画面配置・機種変更ガイド：親は一層、子は二層</h1>
     <p>全製品で迷わない・二度ログインさせない・機種変更と課金時免責を必ず揃えるための共通ルール</p>
     <nav class="top-links" aria-label="関連リンク">
       <a href="https://github.com/kitepon/login-billing" rel="noopener">GitHub: kitepon/login-billing</a>
@@ -105,7 +112,7 @@
 
 <main class="wrap">
   <section>
-    <h2>1. 全8製品の4パターン一覧</h2>
+    <h2>1. 製品の5パターン一覧</h2>
     <div class="grid-4">
       <div class="card-sm">
         <span class="pill p1">パターン 1：運営ホスト・サーバー利用課金</span>
@@ -130,6 +137,12 @@
         <h3>運営がサーバーをホストし、チーム単位で課金する</h3>
         <p>個人の親子QRとは別。招待URL＋5分回転QRから「ユーザー名＋Apple/Google or パスワード」で参加し、代表スマホ1台がチームのストア課金を担う。</p>
         <p class="products">MMOBank</p>
+      </div>
+      <div class="card-sm">
+        <span class="pill p5">パターン 5：単体PC・買い切り</span>
+        <h3>サーバーもアカウントもない、Windows PC の買い切りアプリ</h3>
+        <p>契約 1.72〜1.76 の §13（<span class="api">pc/</span> の <span class="api">login_billing_pc</span>）。Steam・Microsoft Store・直販（<span class="api">lbp5</span> ライセンス）のどれかで買い切り、中央サーバーに利用者の情報を持たない。親子のQRや1層目・2層目の画面配置は使わず、体験期間の表示とライセンスの入力欄は製品が置く。</p>
+        <p class="products">単体PC・買い切りの製品</p>
       </div>
     </div>
   </section>
@@ -223,7 +236,7 @@
 
   <section>
     <h2>5. 製品ごとの必須設定チェックリスト</h2>
-    <table>
+    <div class="table-wrap"><table>
       <thead>
         <tr><th>対象</th><th>設定項目</th><th>ないとどうなるか</th></tr>
       </thead>
@@ -259,7 +272,7 @@
           <td>カメラがない端末では QR を読めない</td>
         </tr>
       </tbody>
-    </table>
+    </table></div>
   </section>
 </main>
 
