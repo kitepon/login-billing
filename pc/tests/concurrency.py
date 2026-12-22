@@ -22,7 +22,7 @@ class H(BaseHTTPRequestHandler):
 
 srv = HTTPServer(("127.0.0.1", 0), H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
-lb = LoginBillingPc(a.dll, app_id="dev.kitepon.concurrency", channel=Channel.DIRECT, public_keys={"k1": bytes.fromhex(a.pub)},
+lb = LoginBillingPc(a.dll, app_id="dev.kitepon.testapp", channel=Channel.DIRECT, public_keys={"k1": bytes.fromhex(a.pub)},
                     activate_url="http://127.0.0.1:%d/v1/activate" % srv.server_port)
 lb.check()
 got = []
