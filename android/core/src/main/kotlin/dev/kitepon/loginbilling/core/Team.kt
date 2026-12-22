@@ -1,6 +1,7 @@
 package dev.kitepon.loginbilling.core
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -286,7 +287,7 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
 
     /**
      * 0.27.2 (12.3): for a product's own route that it checks with teams.verify: the [KEYHOLE_HEADER] value of this membership's device key for a request of [method] to [url] with [body] (null for none), signed now
-     * with the clock offset this client keeps (learned from a time_off). Null for another origin than the configured one, and while the device holds no key of [team]. The header is single-use: sign each request again.
+     * with the clock offset this client keeps (learned from a time_off). Blocking (the key store reads and signs): on Android call it off the UI thread. Null for another origin than the configured one, and while the device holds no key of [team]. The header is single-use: sign each request again.
      */
     fun header(team: String, method: String, url: String, body: ByteArray? = null): String? {
         if (Keyholes.origin(url) != ownOrigin) return null
@@ -326,10 +327,16 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
 
     /** A pending key for [block]; it stays only when [block] ends well (the block adopts it). */
     private suspend fun <T> withPending(block: suspend (DeviceKey) -> T): T = pending.withLock {
-        val d = keys.makePending()
         var done = false
-        try { block(d).also { done = true } } finally { if (!done) keys.dropPending() }
+        try { block(withContext(Dispatchers.IO) { keys.makePending() }).also { done = true } }
+        finally { if (!done) withContext(NonCancellable + Dispatchers.IO) { keys.dropPending() } }
     }
+
+    /** The server has taken the key by now, so a cancellation must not leave it in the pending slot. */
+    private suspend fun adopt(team: String, entry: String, hash: String) =
+        withContext(NonCancellable + Dispatchers.IO) { keys.adopt(team, entry, TeamCodec.label(appId, team, entry), hash) }
+
+    private suspend fun keyOf(team: String): DeviceKey = withContext(Dispatchers.IO) { keys.keyOf(team) } ?: throw LoginBillingException("not_member")
 
     private fun addJson(add: Add) = wireJson.encodeToJsonElement(Add.serializer(), add)
 
@@ -383,7 +390,7 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
                 }
                 if (answer.str("team") != team) throw LoginBillingException("bad_response")
                 val entry = entryOf(answer)
-                keys.adopt(team, entry, TeamCodec.label(appId, team, entry), hash)
+                adopt(team, entry, hash)
                 TeamMembership(team, entry, answer.str("role"))
             } finally { proved.kenc.fill(0) }
         }
@@ -443,7 +450,7 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
                 val r = TeamCodec.rKey(scalar, rpub)
                 val accepted = caller.post("keys/accept", { buildJsonObject { put("add", addJson(Keyholes.signAdd(appId, r, d.pub(), "child", caller.nowMs()))) } }, d)
                 if (entryOf(accepted) != entry) throw LoginBillingException("bad_response")
-                keys.adopt(team, entry, TeamCodec.label(appId, team, entry), hash)
+                adopt(team, entry, hash)
                 if (removeOthers) caller.post("keys/others", { JsonObject(emptyMap()) }, r) // R signs it before it is wiped; the device is in already, so a refusal is thrown after the recovery stands
                 TeamMembership(team, entry, null)
             } finally { scalar?.fill(0); proved.kenc.fill(0) }
@@ -458,8 +465,8 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
 
     private suspend fun replaceSecret(op: String, route: String, team: String, proof: TeamProof): String {
         checkProof(proof)
-        val d = keys.keyOf(team) ?: throw LoginBillingException("not_member")
-        val hash = keys.nameHashOf(team) ?: throw LoginBillingException("not_member")
+        val d = keyOf(team)
+        val hash = withContext(Dispatchers.IO) { keys.nameHashOf(team) } ?: throw LoginBillingException("not_member")
         val n = caller.newNonce() // chosen before the provider is asked: the token is bound to it
         val v = Keyholes.b64u(bytes(32))
         val proved = prove(op, team, hash, v, n, d.pub(), proof)
@@ -473,7 +480,7 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
     }
 
     private suspend fun call(team: String, route: String, body: () -> JsonObject = { JsonObject(emptyMap()) }): JsonObject =
-        caller.post("team/$route", body, keys.keyOf(team) ?: throw LoginBillingException("not_member"))
+        caller.post("team/$route", body, keyOf(team))
 
     private fun <T> decode(a: JsonObject, s: kotlinx.serialization.KSerializer<T>): T =
         try { wireJson.decodeFromJsonElement(s, a) } catch (_: IllegalArgumentException) { throw LoginBillingException("bad_response") }
@@ -501,8 +508,8 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
     /** team/delete (the representative's device): the server deletes the whole team; this device's key of the membership and its data keys are deleted too. True when the server answered deleted. */
     suspend fun deleteTeam(team: String): Boolean = forget(team, call(team, "delete"))
 
-    private fun forget(team: String, answer: JsonObject): Boolean {
-        keys.delete(team)
+    private suspend fun forget(team: String, answer: JsonObject): Boolean {
+        withContext(NonCancellable + Dispatchers.IO) { keys.delete(team) }
         wipe(team)
         return (answer["deleted"] as? JsonPrimitive)?.contentOrNull == "true"
     }
@@ -584,13 +591,15 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
         if (storeUntilMs == null) return false
         val me = me(team)
         if (me.role != "representative" || (me.writableUntil != null && storeUntilMs <= me.writableUntil + HOUR_MS)) return false
-        val d = keys.keyOf(team) ?: throw LoginBillingException("not_member")
-        call(team, "until") {
-            val issued = caller.nowMs()
-            val until = minOf(storeUntilMs, issued + MAX_UNTIL_MS)
-            buildJsonObject {
-                put("until", until); put("issued", issued); put("signer", d.pub())
-                put("s", d.sign(TeamCodec.untilText(appId, team, until, issued, d.pub())))
+        val d = keyOf(team)
+        withContext(Dispatchers.IO) { // the body below signs with the device key
+            call(team, "until") {
+                val issued = caller.nowMs()
+                val until = minOf(storeUntilMs, issued + MAX_UNTIL_MS)
+                buildJsonObject {
+                    put("until", until); put("issued", issued); put("signer", d.pub())
+                    put("s", d.sign(TeamCodec.untilText(appId, team, until, issued, d.pub())))
+                }
             }
         }
         return true
