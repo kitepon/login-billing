@@ -135,6 +135,13 @@ export class BrowserDevice {
     try { return await this.doFetch(url, { redirect: "error", method: "POST", headers: { "content-type": "application/json", [KEY_HEADER]: keyHeader }, body }); } catch { throw new BrowserError("request_failed"); }
   }
 
+  /** One try, at most 10 s; `keepalive` lets it end after the tab has gone. A failure leaves the keyhole until a parent signs the device out. */
+  private sendLeave(url: string, keyHeader: string): void {
+    try {
+      void Promise.resolve(this.doFetch(url, { redirect: "error", method: "POST", headers: { "content-type": "application/json", [KEY_HEADER]: keyHeader }, body: "{}", keepalive: true, signal: AbortSignal.timeout(10_000) })).catch(() => undefined);
+    } catch { /* as a rejection */ }
+  }
+
   private host(): RedirectHost { return this.options.redirect ?? browserHost(); }
   private pendingKey(): string { return "login-billing:web:" + this.appId; }
 
@@ -205,9 +212,12 @@ export class BrowserDevice {
       if (rec.usesKept) {
         if (!kept || await this.rawPub(kept.pair.publicKey) !== rec.key) throw new BrowserError("account_changed");
         if (kept.account !== account) {
-          await this.leave().catch(() => undefined);
+          // 0.31.13 F10: signed while the old key is in hand, started before this tab navigates, never waited for
+          const url = this.options.keysUrl + "leave";
+          const keyHeader = await this.sign(kept, "POST", url, utf8("{}")).catch(() => undefined);
           await this.store.delete();
           await this.store.deletePending();
+          if (keyHeader !== undefined) this.sendLeave(url, keyHeader);
           await this.startRequest({ provider: rec.provider, clientId: rec.clientId, redirectUri: rec.redirectUri });
           return undefined;
         }

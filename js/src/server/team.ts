@@ -662,8 +662,16 @@ export function createTeams(config: TeamsConfig): Teams {
     let rewrapped = 0, remaining = 0;
     for (const [k, m] of await list<MemberRec>("member:")) {
       if (m.secret?.keyName !== from) continue;
+      // the window is asked outside the queue; the record is read again where it is written, so a remove, role, rekey or delete meanwhile stands
       const plain = await win.unwrap(from, fromB64u(m.secret.blob), memberAad(m.team, m.entry));
-      try { await store.write({ set: [], delete: [], put: [[k, { ...m, secret: { keyName: to, blob: b64u(await win.wrap(to, plain, memberAad(m.team, m.entry))) } }]] }); rewrapped++; } finally { zero(plain); }
+      let blob: string;
+      try { blob = b64u(await win.wrap(to, plain, memberAad(m.team, m.entry))); } finally { zero(plain); }
+      await membership(async () => {
+        const cur = await get<MemberRec>(k);
+        if (cur?.secret?.keyName !== from || cur.secret.blob !== m.secret!.blob) return;
+        await store.write({ set: [], delete: [], put: [[k, { ...cur, secret: { keyName: to, blob } }]] });
+        rewrapped++;
+      });
     }
     for (const [, t] of await list<TeamRec>("team:")) rewrapped += await dkc.rewrap(t.team, from, to);
     for (const [, m] of await list<MemberRec>("member:")) if (m.secret?.keyName === from) remaining++;

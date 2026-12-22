@@ -73,21 +73,45 @@ public sealed class KeyholeClient
     /// <summary>
     /// keys/leave, then the key is deleted whatever the answer (also when the server cannot be reached or the call is cancelled). Delivered: the
     /// server removed the keyhole or no longer had it (not_signed_in); NotDelivered otherwise. Only a key that cannot be deleted throws.
+    /// Inside an account switch (<see cref="DeviceKeys.ForAccountAsync"/>) the request is signed, the key deleted and the request sent once in the
+    /// background (10 s at most, no time_off retry): Delivered is then answered before the server has.
     /// </summary>
     public async Task<SignOutResult> LeaveAsync(CancellationToken ct = default)
     {
         var result = SignOutResult.NotDelivered;
+        var url = new Uri(baseUrl + "/keys/leave");
+        string? later = null;
         try
         {
-            if (keys.Pub is not null)
+            if (keys.Pub is not null && DeviceKeys.InSwitch.Value)
+            {
+                try
+                {
+                    later = Header("POST", url, "{}"u8); // signed now, while the old key is there
+                    if (later is not null) result = SignOutResult.Delivered;
+                }
+                catch (LoginBillingException) { }
+            }
+            else if (keys.Pub is not null)
             {
                 try { await Call("leave", [], ct).ConfigureAwait(false); result = SignOutResult.Delivered; }
                 catch (LoginBillingException e) { if (e.Code == "not_signed_in") result = SignOutResult.Delivered; }
             }
         }
         finally { keys.DeleteKey(); }
+        if (later is not null) SendLater(url, later);
         return result;
     }
+
+    private void SendLater(Uri url, string header) => _ = Task.Run(async () =>
+    {
+        try
+        {
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await wire.Send(url.AbsoluteUri, HttpMethod.Post, "{}", "application/json", limit.Token, header).ConfigureAwait(false);
+        }
+        catch (Exception) { } // the keyhole stays until a parent signs this device out
+    });
 
     private static KeyholeEntry Entry(JsonNode answer) =>
         answer["entry"]?.GetValue<string>() is { } e && answer["role"]?.GetValue<string>() is { } r ? new KeyholeEntry(e, r) : throw new LoginBillingException("bad_response");

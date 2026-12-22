@@ -1531,6 +1531,26 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
     Check(keys.Pub is null, "device keys: DeleteKey with no key is nothing");
 }
 
+// 0.31.13 F10: another account's sign-in does not wait for the old key's leave; it is signed with the old key and sent once in the background.
+{
+    var keys = new DeviceKeys(new MemoryDeviceKeyStore());
+    var old = await keys.ForAccountAsync("google", "sub-1");
+    var server = new SlowHttp();
+    var client = new KeyholeClient(new Uri("https://api.example.com/auth/v1"), "dev.example.app", keys, server);
+    var clock = System.Diagnostics.Stopwatch.StartNew();
+    var next = await keys.ForAccountAsync("google", "sub-2", () => client.LeaveAsync());
+    Check(clock.ElapsedMilliseconds < 1000 && next != old && keys.Pub == next, "F10 desktop: a stalled server does not hold the account switch (" + clock.ElapsedMilliseconds + " ms)");
+    var request = await server.Arrived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    Check(request.Path == "/auth/v1/keys/leave" && request.Body == "{}" && request.Header.Contains("k=" + old + " "), "F10 desktop: the background leave is signed with the old key");
+    server.Release.SetResult();
+    await server.Answered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    Check(server.Calls == 1 && keys.Pub == next, "F10 desktop: it is sent once and the new key stays");
+    var direct = new KeyholeClient(new Uri("https://api.example.com/auth/v1"), "dev.example.app", keys, new SlowHttp());
+    var waiting = direct.LeaveAsync();
+    await Task.Delay(200);
+    Check(!waiting.IsCompleted, "F10 desktop: a leave of the product's own still waits for the server");
+}
+
 // 1.47 the file store: 0600 in a 0700 folder, kept across instances, replaced by another account, gone on delete.
 if (!OperatingSystem.IsWindows())
 {
@@ -1740,10 +1760,10 @@ if (OperatingSystem.IsWindows())
     // Another account through the client's leave: the old key signs the leave, then a new key is made.
     var sw = new DeviceKeys(new MemoryDeviceKeyStore());
     var oldPub = await sw.ForAccountAsync("google", "sub-1");
-    string? leaveSigner = null;
-    var swClient = new KeyholeClient(baseUri, appId, sw, new FakeHttp((r, b) => { leaveSigner = Regex.Match(r.Headers.GetValues(Keyholes.HeaderName).Single(), "k=(\\S+)").Groups[1].Value; return Json(200, "{}"); }));
+    var leaveSigner = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously); // sent in the background (0.31.13 F10)
+    var swClient = new KeyholeClient(baseUri, appId, sw, new FakeHttp((r, b) => { leaveSigner.TrySetResult(Regex.Match(r.Headers.GetValues(Keyholes.HeaderName).Single(), "k=(\\S+)").Groups[1].Value); return Json(200, "{}"); }));
     var newPub = await sw.ForAccountAsync("apple", "sub-9", () => swClient.LeaveAsync());
-    Check(leaveSigner == oldPub && newPub != oldPub && sw.Pub == newPub, "device keys: another account's sign-in leaves with the old key through the client, then has a new key");
+    Check(await leaveSigner.Task.WaitAsync(TimeSpan.FromSeconds(5)) == oldPub && newPub != oldPub && sw.Pub == newPub, "device keys: another account's sign-in leaves with the old key through the client, then has a new key");
 }
 
 Console.WriteLine("desktop checks: all passed");
@@ -1785,6 +1805,23 @@ sealed class FakeHttp(Func<HttpRequestMessage, string, HttpResponseMessage> answ
         var r = answer(request, request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken));
         r.RequestMessage = request;
         return r;
+    }
+}
+
+// A server that answers 200 only when released.
+sealed class SlowHttp : HttpMessageHandler
+{
+    public readonly TaskCompletionSource<(string Path, string Body, string Header)> Arrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously), Answered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public int Calls;
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref Calls);
+        Arrived.TrySetResult((request.RequestUri!.AbsolutePath, await request.Content!.ReadAsStringAsync(cancellationToken), request.Headers.GetValues(Keyholes.HeaderName).Single()));
+        await Release.Task.WaitAsync(cancellationToken);
+        Answered.TrySetResult();
+        return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("{}"), RequestMessage = request };
     }
 }
 
