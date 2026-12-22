@@ -43,8 +43,8 @@ enum BW {
     }
 
     /// A phone signed in to `provider` as acct-1 whose admit goes through a KeyholeClient to `stub`. The phone's own public key comes back too.
-    static func phone(_ provider: String = "google", stub: Stub, admit: Bool = true, audiences: [String]? = nil) async throws -> (form: LocalForm, keys: DeviceKeys, pub: String) {
-        let keys = DeviceKeys(store: InMemoryPassStore())
+    static func phone(_ provider: String = "google", stub: Stub, admit: Bool = true, audiences: [String]? = nil, store: PassStore = InMemoryPassStore()) async throws -> (form: LocalForm, keys: DeviceKeys, pub: String) {
+        let keys = DeviceKeys(store: store)
         let session = URLSession(configuration: stub.configuration, delegate: NoRedirect(), delegateQueue: nil)
         let client = try KeyholeClient(origin: stub.baseURL, appId: LF.appId, keys: keys, session: session, clock: { clock })
         var admitter: (@Sendable (Add, AdmitConsent) async throws -> Void)?

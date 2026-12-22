@@ -317,10 +317,12 @@ public final class TeamClient: @unchecked Sendable {
     }
 
     /// 0.27.2 (12.3): for a product's own route that it checks with teams.verify: the Login-Billing-Key value of this membership's device key for a request of `method` to `url` with `body`, signed now
-    /// with the clock offset this client keeps (learned from a time_off). nil for another origin than the configured one, and while the device holds no key of `team`. The header is single-use: sign each request again.
-    public func header(_ team: String, method: String, url: URL, body: Data = Data()) -> String? {
-        guard homeAudience(of: url) == audience, let key = try? keys.key(team).key,
-              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+    /// with the clock offset this client keeps (learned from a time_off). nil for another origin than the configured one, and while the device holds no key of `team`; a key store that cannot be read throws. The header is single-use: sign each request again.
+    public func header(_ team: String, method: String, url: URL, body: Data = Data()) throws -> String? {
+        guard homeAudience(of: url) == audience else { return nil }
+        let key: P256.Signing.PrivateKey
+        do { key = try keys.key(team).key } catch let e as LoginBillingError where e.code == "not_member" { return nil }
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         let path = (parts.percentEncodedPath.isEmpty ? "/" : parts.percentEncodedPath) + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")
         let pub = Keyholes.publicKey(of: key), t = now(), nonce = Keyholes.newNonce()
         guard let s = try? Keyholes.sign(Keyholes.requestText(appId: appId, key: pub, method: method, path: path, body: body, origin: audience, t: t, nonce: nonce), with: key) else { return nil }
@@ -509,7 +511,7 @@ public final class TeamClient: @unchecked Sendable {
         let issued = now(), until = min(Int64(storeUntil.timeIntervalSince1970 * 1000), issued + 400 * 86_400_000)
         guard until > (me.writableUntil ?? 0) + 3_600_000 else { return false }
         let d = try keys.key(team).key, pub = Keyholes.publicKey(of: d)
-        guard let s = try? Keyholes.sign(TeamTexts.until(appId: appId, team: team, until: until, issued: issued, signer: pub), with: d) else { throw LoginBillingError(code: "key_missing") }
+        guard let s = try? Keyholes.sign(TeamTexts.until(appId: appId, team: team, until: until, issued: issued, signer: pub), with: d) else { throw LoginBillingError(code: "not_signed_in") }
         struct Written: Decodable { let until: Int64 }
         _ = try await post("team/until", UntilStatement(until: until, issued: issued, signer: pub, s: s), key: d) as Written
         return true

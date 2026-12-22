@@ -192,7 +192,7 @@ class LocalForm(
 
     /** This device's own token of [provider] for [nonce]: Google's, or (1.46) Apple's by web sign-in where [appleTokens] is given (Apple is native on Apple's devices). */
     private suspend fun ownToken(provider: String, nonce: String): String = when (provider) {
-        "google" -> (tokens ?: throw LoginBillingException("signin_failed")).token(nonce)
+        "google" -> (tokens ?: throw LoginBillingException("provider_unsupported")).token(nonce)
         "apple" -> (appleTokens?.takeIf { config.appleWeb != null } ?: throw LoginBillingException("provider_unsupported")).token(nonce) // 1.46/1.48: Apple's web sign-in needs the Services ID
         else -> throw LoginBillingException("provider_unsupported")
     }
@@ -308,7 +308,7 @@ class LocalForm(
      */
     suspend fun makeRequest(provider: String, handOver: Boolean = false, parentAppId: String? = null, wantingAppId: String? = null): LocalRequest {
         if (handOver) keyholes?.keys?.requireStoreCapable() // a plain JVM (Linux) key is never a parent: parent_unsupported, before any sheet
-        if (provider != "google" && provider != "apple") throw LoginBillingException("bad_request")
+        if (provider != "google" && provider != "apple") throw LoginBillingException("provider_unsupported")
         if (wantingAppId != null && !JOIN_APP_ID.matches(wantingAppId)) throw LoginBillingException("bad_request")
         if (provider == "apple" && (appleTokens == null || config.appleWeb == null)) throw LoginBillingException("provider_unsupported")
         val id = Binding.b64u(randomBytes(16))

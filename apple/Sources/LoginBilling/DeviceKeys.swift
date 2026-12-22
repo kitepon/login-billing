@@ -78,9 +78,12 @@ public final class DeviceKeys: @unchecked Sendable {
     /// The kept key's public point (65 bytes, base64url); nil when the device has no key.
     public func publicKey() throws -> String? { try lock.withLock { try load().map { Keyholes.publicKey(of: $0.key) } } }
 
+    /// The kept key of the current account, nil when there is none; a store that cannot be read throws.
+    func keptKey() throws -> P256.Signing.PrivateKey? { try lock.withLock { try load()?.key } }
+
     func privateKey() throws -> P256.Signing.PrivateKey {
-        guard let kept = try lock.withLock({ try load() }) else { throw LoginBillingError(code: "key_missing") }
-        return kept.key
+        guard let key = try keptKey() else { throw LoginBillingError(code: "not_signed_in") }
+        return key
     }
 
     /// 1.48: the kept key only when it belongs to this account (hash of provider:subject), else nil. Never makes a key: a phone answering signs only with this.

@@ -221,17 +221,17 @@ struct TeamServerE2ETests {
         let (alice, team, inv) = try await w.paidTeam()
         let bob = try w.device(); _ = try await bob.client.join(try await w.link(team, inv), name: "Bob", proof: .password(E2E.pw2))
         let url = URL(string: w.base + "/p/own")!
-        let (s, v) = try await ownRoute(w, alice.client.header(team, method: "POST", url: url, body: Data("{}".utf8)))
+        let (s, v) = try await ownRoute(w, try alice.client.header(team, method: "POST", url: url, body: Data("{}".utf8)))
         #expect(s == 200); #expect(v["team"] as? String == team); #expect(v["role"] as? String == "representative")
-        #expect(try await ownRoute(w, bob.client.header(team, method: "POST", url: url, body: Data("{}".utf8))).1["role"] as? String == "member")
-        #expect(alice.client.header(team, method: "POST", url: URL(string: "https://elsewhere.example/p/own")!) == nil, "another origin")
-        #expect(alice.client.header("ZZZZZZZZZZZZZZZZZZZZZZ", method: "POST", url: url) == nil, "no key of that team")
+        #expect(try await ownRoute(w, try bob.client.header(team, method: "POST", url: url, body: Data("{}".utf8))).1["role"] as? String == "member")
+        #expect(try alice.client.header(team, method: "POST", url: URL(string: "https://elsewhere.example/p/own")!) == nil, "another origin")
+        #expect(try alice.client.header("ZZZZZZZZZZZZZZZZZZZZZZ", method: "POST", url: url) == nil, "no key of that team")
         // the server's clock moves an hour: the header is time_off with the server's now; after useServerTime the next header is taken
         try await w.post("/test/clock", ["advanceMs": 3_600_000])
-        let (s2, e) = try await ownRoute(w, alice.client.header(team, method: "POST", url: url, body: Data("{}".utf8)))
+        let (s2, e) = try await ownRoute(w, try alice.client.header(team, method: "POST", url: url, body: Data("{}".utf8)))
         #expect(s2 == 401); #expect(e["error"] as? String == "time_off")
         alice.client.useServerTime((e["now"] as! NSNumber).int64Value)
-        let (s3, again) = try await ownRoute(w, alice.client.header(team, method: "POST", url: url, body: Data("{}".utf8)))
+        let (s3, again) = try await ownRoute(w, try alice.client.header(team, method: "POST", url: url, body: Data("{}".utf8)))
         #expect(s3 == 200); #expect(again["team"] as? String == team)
     }
 

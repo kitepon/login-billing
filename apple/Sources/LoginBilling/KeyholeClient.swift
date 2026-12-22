@@ -87,9 +87,9 @@ public final class KeyholeClient: @unchecked Sendable {
         self.session = session ?? URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
     }
 
-    /// The Login-Billing-Key value for a product's own HTTP stack: only for the configured origin, and nil when the device has no key.
-    public func header(method: String, url: URL, body: Data) -> String? {
-        guard let key = try? keys.privateKey() else { return nil }
+    /// The Login-Billing-Key value for a product's own HTTP stack: only for the configured origin, and nil when the device has no key. A key store that cannot be read throws, so it is never taken for no key.
+    public func header(method: String, url: URL, body: Data) throws -> String? {
+        guard let key = try keys.keptKey() else { return nil }
         return header(method: method, url: url, body: body, key: key)
     }
 

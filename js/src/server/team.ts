@@ -626,7 +626,7 @@ export function createTeams(config: TeamsConfig): Teams {
   async function keyRoute(req: KeyholeRequest) {
     // the answer holds raw data keys: an https server gives them only over TLS
     const proto = headerValue(req.headers, "x-forwarded-proto")?.split(",")[0]!.trim().toLowerCase();
-    if (origin.startsWith("https:") && proto !== "https" && (proto !== undefined || (req.url !== undefined && req.tls !== true && new URL(req.url).protocol !== "https:"))) refuse("bad_request");
+    if (origin.startsWith("https:") && proto !== "https" && (proto !== undefined || (req.url !== undefined && req.tls !== true && !/^https:\/\//i.test(req.url)))) refuse("bad_request");
     return membership(async (events) => {
       const c = await ctxOf(req, events);
       const team = c.team.team;

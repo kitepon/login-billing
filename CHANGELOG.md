@@ -11,8 +11,8 @@ Fixes:
 - Desktop and Kotlin loopback sign-in: the return page says the person is signed in for a Google or Apple success.
 
 Behaviour and API changes:
-- Swift `keptSignIn()` now throws.
-- Error codes: a network failure of a keyholes, team or browser-device call is `request_failed` (the provider sign-in and key fetches of the desktop, JVM and Swift parts keep their codes); a signed call with no device key is `not_signed_in`; an answer that does not read is `bad_response`; a missing data key is `no_data_key`; a provider that is not configured or known is `provider_unsupported`; a browser store failure carries `store_failed`.
+- Swift `keptSignIn()`, `KeyholeClient.header` and `TeamClient.header` now throw: a key store that cannot be read is reported, never answered as no key (a parent phone no longer answers without the add either).
+- Error codes: a network failure of a keyholes, team or browser-device call is `request_failed` (the provider sign-in and key fetches of the desktop, JVM and Swift parts keep their codes); a signed call with no device key is `not_signed_in` (Swift `signAdd` too); an answer that does not read is `bad_response`; a missing data key is `no_data_key`; a provider that is not configured or known is `provider_unsupported`; a browser store failure carries `store_failed`.
 - Desktop: `StoredPass` loses `K`, `FilePassStore.ForApp` is removed, and provider errors are `LoginBillingException`.
 - Android and JVM: the `WebReturn` interface is removed, `LoopbackReturn.await` requires a state, and `teamAppAccountToken` is removed.
 - QR routing: `isLocalFormQR` (Kotlin) and `isTeamQR` (Swift) are added; `isTeamQR` takes the team link (also bare) and the invite; .NET `IsLibraryQR` takes the local form's texts only.
