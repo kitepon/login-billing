@@ -1373,6 +1373,34 @@ test("F1: with the provider's keys unfetchable, the SEC-151 checks still answer 
   assert.equal(await recover(q), "token_unavailable");
 });
 
+test("F1: recover never fetches inside the queue, whatever issuer the token names; unfetchable keys are no failed strike", async () => {
+  let hang: Promise<void> | undefined;
+  const s = setup({}, (async (url: string) => { if (!hang) return fakeFetch(url); await hang; return new Response("", { status: 500 }); }) as unknown as typeof fetch);
+  const rep = await create(s);
+  await pay(s, rep);
+  const inv = await makeInvite(s, rep);
+  const q0 = (await qrOf(s, inv)).body.q, d0 = fresh();
+  assert.equal((await s.call(d0, "team/join", { team: inv.team, q: q0, add: addOf(fresh(), d0.pub, s.clock.t), nameHash: sha("gina"), kind: "google", v: rid(32), rblob: rid(60), token: token({ nonce: sha(`lbt1|join|${q0}|${d0.pub}`) }, s.clock.t) })).status, 200);
+  s.clock.t += 2 * 3_600_000; // the cached keys are out
+  await pay(s, rep);
+  const other = await create(s, "bob");
+  const q = (await qrOf(s, inv)).body.q;
+  const recover = async (iss?: string) => {
+    let release = () => {};
+    hang = new Promise<void>((r) => { release = r; });
+    const pending = s.call(fresh(), "team/recover", { team: inv.team, q, nameHash: sha("gina"), token: token({ nonce: "n", ...(iss ? { iss } : {}) }, s.clock.t) });
+    await new Promise((r) => setTimeout(r, 20));
+    const verified = await within(s.teams.verify(signedReq(other.d, "/p/x", {}, s.clock.t)), 500);
+    release();
+    const answer = (await pending).body.error;
+    assert.notEqual(verified, "hung", "the queue waited for the provider: " + iss);
+    return answer;
+  };
+  for (let i = 0; i < 6; i++) assert.equal(await recover(), "token_unavailable"); // no strike: five would lock
+  assert.equal(await recover("https://appleid.apple.com"), "recover_failed");
+  assert.equal(await recover("https://issuer.example"), "recover_failed");
+});
+
 test("F1: a key fetch that never answers ends in token_unavailable at the time limit", async () => {
   const hang = ((_: string, init?: RequestInit) => new Promise((_r, reject) => { init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)); })) as unknown as typeof fetch;
   const check = tokenChecker({ audiences: { google: ["g-aud"], apple: ["a-aud"] }, fetch: hang, now: () => T0, fetchTimeoutMs: 30 } as TokenRules, refuseCode);

@@ -4,7 +4,8 @@ Release dates are the GitHub release dates (UTC). The public contract number is 
 
 ## 0.31.13 (release candidate, not yet tagged or published; contract 1.76)
 Fixes (performance and concurrency):
-- Server: Apple and Google key fetches have a 10 s limit (503 `token_unavailable`), are shared by concurrent calls, refetch an unknown `kid` at most every 30 s, and run before the team queue.
+- Server: Apple and Google key fetches have a 10 s limit (503 `token_unavailable`), are shared by concurrent calls, refetch an unknown `kid` at most every 30 s, and run before the team queue; `team/recover` never fetches inside the queue.
+- Android and JVM: `TeamClient` runs its key store calls and device-key signatures on the IO dispatcher; the synchronous `header()` is to be called off the UI thread.
 - Server: a team request reads the team record once; `team/me`, leave and delete find members through the team's name records; a due data key rotation runs once; a key in use is never zeroed by the cache.
 - Android and JVM: the loopback socket closes as soon as the Auth Tab ends; the Google token exchange and the key store reads and signatures of suspend calls run on the IO dispatcher.
 - Account switch (Swift, Kotlin, .NET Android): `KeyholeClient` leave no longer waits for the server; it is signed with the old key and sent in the background (10 s at most, no `time_off` retry), and `leave` returns before the server answers.

@@ -150,7 +150,7 @@ export function createTeams(config: TeamsConfig): Teams {
   }
   const wrapSecret = (team: string, entry: string, s: Secret) => wrapped(utf8(JSON.stringify({ v: s.v, kind: s.kind, check: s.check, rblob: s.rblob })), memberAad(team, entry));
 
-  // ---- the provider's keys are fetched before the queue (a slow fetch must not stall it); inside it, a request warmed for a provider never fetches that provider's keys
+  // ---- the provider's keys are fetched before the queue (a slow fetch must not stall it); nothing inside it fetches any
   const warmed = new WeakMap<object, Provider>();
   async function warmFor(route: string, body: Record<string, unknown>): Promise<void> {
     if (typeof body.token !== "string") return;
@@ -264,7 +264,7 @@ export function createTeams(config: TeamsConfig): Teams {
       return { v, kind, check: b64u(await sha256(fromB64u(body.kauth))), rblob };
     }
     if (typeof body.token !== "string") return refuse("bad_request");
-    const { sub } = await checkToken(kind as Provider, body.token, await sha(`lbt1|${op}|${q}|${key}`), { allowFetch: warmed.get(body) !== kind });
+    const { sub } = await checkToken(kind as Provider, body.token, await sha(`lbt1|${op}|${q}|${key}`), { allowFetch: false }); // warmFor fetched this provider's keys before the queue
     return { v, kind, check: await sha(`lbt1/id|${appId}|${v}|${kind}:${sub}`), rblob };
   }
 
@@ -399,8 +399,9 @@ export function createTeams(config: TeamsConfig): Teams {
       s = await secretOf(m);
       try {
         if (s.kind === "password") good = isB64(body.kauth, 43) && same(b64u(await sha256(fromB64u(body.kauth))), s.check);
-        else if (typeof body.token === "string") {
-          const { sub } = await checkToken(s.kind, body.token, await sha(`lbt1|recover|${access.nonce}|${key}`), { allowFetch: warmed.get(body) !== s.kind });
+        // a token whose issuer is not this member's provider can never pass, so it is refused without a look at any keys
+        else if (typeof body.token === "string" && warmed.get(body) === s.kind) {
+          const { sub } = await checkToken(s.kind, body.token, await sha(`lbt1|recover|${access.nonce}|${key}`), { allowFetch: false });
           good = same(await sha(`lbt1/id|${appId}|${s.v}|${s.kind}:${sub}`), s.check);
         }
       } catch (e) { if (e instanceof TeamError && e.code !== "token_invalid") throw e; good = false; }
