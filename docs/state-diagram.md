@@ -213,7 +213,7 @@ The entitlement of one app on one PC through the direct channel. States are deci
 | TRIAL | `check` while `max(now, last_seen_at) < trial_started_at + trial_days` | answers days left (ceil); moves `last_seen_at` forward | TRIAL |
 | TRIAL | `check` at or after the end | answers `expired` | EXPIRED |
 | any | `check` with a saved `lbp5` that verifies | answers `owned` (no clock, no network) | OWNED |
-| TRIAL, EXPIRED | `activate` with a verifying `lbp5` (raw, or returned by the server for a code) | saves it atomically | OWNED |
+| TRIAL, EXPIRED | `activate` with a verifying `lbp5` (raw, or returned by the server for a code) | saves it atomically; 0.31.13: an activation that a later `clear_license` or activation overtook while it waited for the server saves nothing (it still answers OWNED; the next `check` shows what the later call left) | OWNED, or unchanged when overtaken |
 | TRIAL, EXPIRED, OWNED | `activate` that fails (`license_invalid`, `code_invalid`, `code_revoked`, `rate_limited`, `network_error`, `server_unavailable`, `invalid_arg`, `bad_config`) | nothing is written | unchanged |
 | OWNED | `clear_license` | removes the license, keeps the trial dates | TRIAL or EXPIRED by the dates |
 | any | the clock set back | `last_seen_at` is kept; no time is given back | unchanged |

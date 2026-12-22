@@ -1252,6 +1252,74 @@ test("SEC-151: a recovery call with no live q does not spend the member's hourly
   assert.equal(ok.begin.status, 200); assert.equal(ok.rec.status, 200, JSON.stringify(ok.rec.body));
 });
 
+// ---- t5i S1, S2: what changes while a window call is out is not undone
+
+/** teams over the same store whose window stops at the first call of `op` on an aad with `prefix`, until released. */
+function gated(s: S, op: "wrap" | "unwrap", prefix: string, current = "k1", keyCacheSeconds = 0) {
+  const win = keyWindow({ keys: s.keys, current });
+  let release = () => {}, reach = () => {}, held = false;
+  const reached = new Promise<void>((r) => { reach = r; }), gate = new Promise<void>((r) => { release = r; });
+  const stop = async (name: string, aad: string) => { if (name === op && !held && aad.startsWith(prefix)) { held = true; reach(); await gate; } };
+  const window = { ...win, wrap: async (n: string, d: Uint8Array, a: string) => { await stop("wrap", a); return win.wrap(n, d, a); }, unwrap: async (n: string, b: Uint8Array, a: string) => { await stop("unwrap", a); return win.unwrap(n, b, a); } };
+  const teams = createTeams({ appId: APP, origin: ORIGIN, store: s.store, keyholes: s.kh, window, audiences: { google: [], apple: [] }, rules: { inactiveDays: 400, keyCacheSeconds }, now: () => s.clock.t });
+  const call = async (d: Dev, route: string, body: unknown = {}) => { const a = await teams.handle(signedReq(d, "/p/" + route, body, s.clock.t)); return (await a.json()) as Record<string, any>; };
+  return { teams, call, reached, release };
+}
+
+test("rewrapAll never undoes a remove, role, rekey or delete that ran while the window was out", async () => {
+  const during = async (act: (s: S, t: Awaited<ReturnType<typeof team3>>) => Promise<{ status: number }>, prefix = "lbt1/member|") => {
+    const s = setup();
+    const t = await team3(s);
+    const g = gated(s, "wrap", prefix + APP + "|" + t.rep.team + "|" + (prefix === "lbt1/member|" ? t.bob.entry : ""), "k2");
+    const running = g.teams.rewrapAll("k1", "k2");
+    await g.reached;
+    assert.equal((await act(s, t)).status, 200);
+    g.release();
+    await running;
+    return { s, ...t };
+  };
+  const removed = await during((s, t) => s.call(t.rep.d, "team/remove", { member: t.bob.entry }));
+  assert.equal(removed.s.store.record("member:" + removed.bob.entry), undefined, "the removed member came back");
+  const promoted = await during((s, t) => s.call(t.rep.d, "team/role", { member: t.bob.entry, role: "administrator" }));
+  assert.equal((promoted.s.store.record("member:" + promoted.bob.entry) as any).role, "administrator", "the role change was undone");
+  const next = secretFields();
+  const rekeyed = await during((s, t) => s.call(t.bob.d, "team/rekey", { add: addOf(fresh(), t.bob.d.pub, s.clock.t), ...next }));
+  assert.equal((await recoverPlan(rekeyed.s, rekeyed.inv, rekeyed.bob)).rec.body.error, "recover_failed", "the old password came back");
+  assert.equal((await recoverPlan(rekeyed.s, rekeyed.inv, rekeyed.bob, next.kauth)).rec.status, 200);
+  const deleted = await during((s, t) => s.call(t.rep.d, "team/delete"));
+  assert.deepEqual(deleted.s.store.records("member:"), [], "a deleted team's members came back");
+  assert.deepEqual(deleted.s.store.records("team:"), []);
+  // a team deleted after the pass listed it, while another team's key is being moved, is skipped
+  const s = setup();
+  const one = await create(s), two = await create(s, "zed");
+  const g = gated(s, "wrap", "lbt1/dk|" + APP + "|" + one.team + "|", "k2");
+  const running = g.teams.rewrapAll("k1", "k2");
+  await g.reached;
+  const gone = s.call(two.d, "team/delete"); // waits in the queue behind team one's key
+  await new Promise((r) => setTimeout(r, 20));
+  g.release();
+  assert.equal((await gone).status, 200);
+  assert.equal((await running).remaining, 0);
+  assert.equal(s.store.record("team:" + two.team), undefined);
+});
+
+test("a cached data key is never used past a rotation: one that overtook the load, or one by another instance", async () => {
+  const s = setup();
+  const { rep, bob } = await team3(s);
+  const g = gated(s, "unwrap", "lbt1/dk|", "k1", 600);
+  const first = g.teams.seal(rep.team, "x", new Uint8Array([1]));
+  await g.reached;
+  assert.deepEqual(await g.call(rep.d, "team/remove", { member: bob.entry }), {});
+  g.release();
+  await first;
+  assert.equal((await g.teams.seal(rep.team, "x", new Uint8Array([2])))[7], 2);
+  assert.deepEqual((await g.call(rep.d, "team/key")).keys.map((k: { n: number }) => k.n), [1, 2]);
+  await s.teams.rotate(rep.team); // another instance over the same store
+  const theirs = await s.teams.seal(rep.team, "x", new Uint8Array([3]));
+  assert.equal((await g.teams.seal(rep.team, "x", new Uint8Array([4])))[7], 3);
+  assert.deepEqual([...(await g.teams.open(rep.team, "x", theirs))], [3]);
+});
+
 // ---- the owed rotation (a removal whose rotation could not run) and team/key over TLS only
 
 for (const route of ["team/remove", "team/leave"] as const) {

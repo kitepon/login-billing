@@ -50,8 +50,7 @@ export function dataKeys(o: DataKeyConfig) {
   }
   const due = (dk: DkRec) => { const newest = dk.items.find((i) => i.n === dk.current); return !!dk.rotatePending || (!!newest && now() - newest.created > o.rotateDays * DAY); };
 
-  async function load(id: string): Promise<DataKeys> {
-    const dk = (await o.read(id)) ?? o.missing();
+  async function load(id: string, dk: DkRec): Promise<DataKeys> {
     const keys = new Map<number, Uint8Array>();
     try { for (const it of dk.items) keys.set(it.n, await win.unwrap(it.keyName, fromB64u(it.blob), dkAad(id, it.n))); } catch (e) { for (const k of keys.values()) zero(k); throw e; }
     return { current: dk.current, keys };
@@ -78,28 +77,31 @@ export function dataKeys(o: DataKeyConfig) {
   }
 
   async function withDataKey<T>(id: string, fn: (k: DataKeys) => T | Promise<T>): Promise<T> {
-    const dk = (await o.read(id)) ?? o.missing();
-    if (due(dk)) await rotateIfDue(id);
-    return use(id, fn);
+    let dk = (await o.read(id)) ?? o.missing();
+    if (due(dk)) { await rotateIfDue(id); dk = (await o.read(id)) ?? o.missing(); }
+    return use(id, dk, fn);
   }
 
   /** withDataKey for a caller that already holds the owner's lock (it must not take it again): a due rotation runs inline and is told to `rotated`, which the caller reports after it leaves the lock. */
   async function withDataKeyHeld<T>(id: string, fn: (k: DataKeys) => T | Promise<T>, rotated?: (n: number) => void): Promise<T> {
-    const dk = (await o.read(id)) ?? o.missing();
-    if (due(dk)) rotated?.(await rotateHeld(id));
-    return use(id, fn);
+    let dk = (await o.read(id)) ?? o.missing();
+    if (due(dk)) { rotated?.(await rotateHeld(id)); dk = (await o.read(id)) ?? o.missing(); }
+    return use(id, dk, fn);
   }
 
-  async function use<T>(id: string, fn: (k: DataKeys) => T | Promise<T>): Promise<T> {
+  /** `dk` is the record just read: a cached entry is used only for the same current version and version list with no rotation owed (a rotation elsewhere, or one that overtook a load, is seen). */
+  async function use<T>(id: string, dk: DkRec, fn: (k: DataKeys) => T | Promise<T>): Promise<T> {
     const hit = cached.get(id);
-    let data = hit && hit.until > now() ? hit.data : undefined;
+    const same = (d: DataKeys) => !dk.rotatePending && d.current === dk.current && d.keys.size === dk.items.length && dk.items.every((i) => d.keys.has(i.n));
+    let data = hit && hit.until > now() && same(hit.data) ? hit.data : undefined;
     if (!data) {
-      drop(id);
-      data = await load(id);
-      if (o.keyCacheSeconds > 0) { drop(id); cached.set(id, { until: now() + o.keyCacheSeconds * 1000, data }); } // a concurrent load may have cached first
+      if (hit && (hit.until <= now() || hit.data.current <= dk.current)) drop(id);
+      data = await load(id, dk);
+      // a concurrent load may have cached first; one that was overtaken never replaces a newer current
+      if (o.keyCacheSeconds > 0 && !((cached.get(id)?.data.current ?? 0) > data.current)) { drop(id); cached.set(id, { until: now() + o.keyCacheSeconds * 1000, data }); }
     }
     // the cache's bytes are its own: each use gets a copy (taken before any await), so a drop never zeroes a key in use
-    const mine: DataKeys = o.keyCacheSeconds > 0 ? { current: data.current, keys: new Map([...data.keys].map(([n, k]) => [n, new Uint8Array(k)])) } : data;
+    const mine: DataKeys = cached.get(id)?.data === data ? { current: data.current, keys: new Map([...data.keys].map(([n, k]) => [n, new Uint8Array(k)])) } : data;
     try { return await fn(mine); } finally { for (const k of mine.keys.values()) zero(k); }
   }
 
@@ -127,6 +129,7 @@ export function dataKeys(o: DataKeyConfig) {
   /** Moves the id's items wrapped under key name `from` to `to`; answers how many it moved. Resumable: an item already under `to` is left. */
   function rewrap(id: string, from: string, to: string): Promise<number> {
     return o.locked(id, async () => {
+      if (!(await o.read(id))) return 0; // deleted since it was listed
       let moved = 0;
       await o.update(id, async (dk) => {
         const items: DkItem[] = [];
