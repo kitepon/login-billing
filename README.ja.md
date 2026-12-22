@@ -67,7 +67,7 @@ flowchart LR
 | OS をまたぐログインと購入の共有 | iOS・macOS・Android・Windows・Linux・Web で **LAN の QR による直接のやりとり + 鍵穴** | 中央データベースのアカウント。購入状態はバックエンドで同期 | 自前データベースのアカウント。購入状態はバックエンドで同期 |
 | 画面配置と機種変更の取り決め | **対話式ガイドを同梱**。案 A と必須3要件 | 自分で設計する | 自分で設計する |
 
-## 製品の4パターン
+## 製品の5パターン
 [公開ガイド](https://login-billing.kitepon.dev/screen-placement/)で、各パターンを模擬画面で確認できます。
 
 | パターン | サーバー | 支払う人 | 形 |
@@ -77,6 +77,8 @@ flowchart LR
 | **3. 運営ホスト・親スマホ専用** | 運営がホストする | 親のスマホだけ | 一層目の親ボタンだけで、子の参加はなし。機種変更の必須3要件は必要 |
 | **4. 運営ホスト・チーム単位課金** | 運営がホストする | 代表のスマホ1台がチームの分を支払う | [チームモデル](docs/team.md): 招待ページと QR。個人の親子 QR とは別 |
 | **5. 単体PC・買い切り** | なし（サーバーもアカウントもない） | ユーザーが Steam、Microsoft Store、直販（`lbp5` ライセンス）のどれかで一度だけ支払う | `pc/`（`login_billing_pc`、契約 1.72〜1.76 の §13）。親子 QR はなく、こちらの課金窓口もない。パターン 1〜4 の課金は App Store と Google Play だけ |
+
+**.NET の範囲:** .NET の部品（Android とデスクトップ）はパターン 1〜3（ローカルフォームと鍵穴）を扱います。パターン 4 のチームモデルのクライアントは、Web の部品、Swift、Kotlin/Android にあり、.NET の `TeamClient` はありません。パターン 5 は `pc/` の DLL で、.NET のパッケージではありません。
 
 ## クイックスタート
 サーバー（TypeScript、Node >= 22 または workerd）。サーバーは端末を、端末自身の鍵でだけ知ります。
@@ -125,7 +127,7 @@ val answered = local.answer(activity, scannedText) { askThePerson() }        // 
 ## 画面配置と機種変更
 ボタンの置き場所は契約の一部です。配置を誤ると、二度サインインさせたり、参加の入口を隠したりするからです。要点は次のとおりです（全文: [docs/screen-placement.md](docs/screen-placement.md)、動くデモ: https://login-billing.kitepon.dev/screen-placement/）。
 
-<p align="center"><a href="https://login-billing.kitepon.dev/screen-placement/"><img src="https://raw.githubusercontent.com/kitepon/login-billing/main/.github/simulator-layer1.png" width="100%" alt="画面配置シミュレーター: 一層目。その端末のベンダーの親ボタンと、別の端末から参加するボタンが並ぶ"></a></p>
+<p align="center"><a href="https://login-billing.kitepon.dev/screen-placement/"><img src="https://raw.githubusercontent.com/kitepon/login-billing/main/.github/simulator-layer1.png" width="100%" alt="画面配置シミュレーター（契約 1.76）: 一層目は「この端末で始める・再開」と「他の端末から参加する」の2つのボタンだけで、Apple / Google のサインインボタンはなく、両方の下に短い脚注がある"></a></p>
 
 - **親は一層で、始めるのにサインインは要らず、1タップでストアの購入シートが開きます（契約 1.73・1.74・1.75）。** スマホとタブレットの一層目は、「この端末で始める・再開」と「他の端末から参加する」だけの2択です。前者は先にストアの購読を確認し、なければ App Store / Google Play の購入シートを**そのまま**開き（アプリ側の確認モーダルも同意チェックボックスも挟みません）、未紐付けの端末の鍵（`ensureUnboundKey()`）で始めます。**一層目に Apple / Google のサインインボタンは置きません。** 親が最初にサインインするのは後で、設定から別の端末を追加するときです。そのサインインが同じ鍵をその場でアカウントに結び付けます。ストア確認や通信の間はスピナーを出し、エラーは押したボタンのすぐ隣に出します。一層目の免責は、**2つのボタンの両方の下**（ボタンの間ではない）に置く2行以内の脚注（製品のパターンに正確な個人情報の方針と、利用規約・プライバシーポリシーへのリンク）だけです。2層目は子の参加だけ（Apple・Google・戻る）で、**親の引き継ぎのトグル・チェックボックス・リンク・ボタンは1層目にも2層目にも置きません**。新しいスマホはまず子として参加し、引き継ぎも親の昇格も設定だけで行います。製品にストアの初回無料期間がある場合は、始めるボタンの直下に1行で、ストアの内容と一致させて案内します。
 - **子は二層。** 参加ボタンの先の画面で **Apple と Google の両方** を出し、選んだベンダーで `makeRequest(provider)` を1回だけ呼んで、QR、コピーできるコード、親のカメラへの案内を出します。Web・Windows・Linux は、この子の導線だけを出します。
@@ -142,6 +144,7 @@ val answered = local.answer(activity, scannedText) { askThePerson() }        // 
 | Android（Kotlin、minSdk 26） | `login-billing-core-X.Y.Z.jar`、`login-billing-android-X.Y.Z.aar` | アセットをローカル依存として追加 |
 | .NET Android（net10.0-android） | `Kitepon.LoginBilling.Android.X.Y.Z.nupkg` | ローカル NuGet フィード。[導入ガイド](docs/integration.md)を参照 |
 | Windows / Linux（.NET 10） | `Kitepon.LoginBilling.Desktop.X.Y.Z.nupkg` | 同じパッケージソースのマッピングを使うローカルフィード |
+| Windows x64 の単体 PC アプリ（パターン 5） | `login-billing-pc-win64-X.Y.Z.zip` | `login_billing_pc.dll` と C・C++・Python のラッパー。[pc/README.md](pc/README.md)を参照 |
 | 静的ページ | `apple-return-X.Y.Z.html` | Apple の戻りページ。`https://login-billing.kitepon.dev/apple-return` で配信 |
 
 ```sh

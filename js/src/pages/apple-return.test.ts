@@ -72,13 +72,27 @@ test("1.49 site files: the association files name each product's app and its /jo
   assert.match(site("_headers"), /^\/\.well-known\/apple-app-site-association\n  Content-Type: application\/json\n$/);
   assert.equal(site("_redirects"), "/join/* /join/ 200\n");
   const join = site("join/index.html");
-  assert.doesNotMatch(join, /<(?:script|form|input|img|svg|canvas|iframe|link)\b|https?:\/\//i);
+  assert.doesNotMatch(join, /<(?:script|form|input|img|svg|canvas|iframe)\b|https?:\/\//i);
+  assert.deepEqual(join.match(/<link\b[^>]*>/g) ?? [], ['<link rel="icon" href="data:,">']); // no request: the icon is empty data
   assert.deepEqual([...join.matchAll(/<h2>([^<]+)<\/h2>/g)].map((m) => m[1]), [
+    "ブラウザでこのページが開いたとき",
     "承認後に受け取ったリンク",
     "元のQRコードや参加コードを使う場合",
+    "If your browser opened this page",
     "If you received this link after approval",
     "If you have the original QR or join code",
   ]);
   assert.match(join, /参加コードを表示した端末に送り、その端末で開いてください。.*参加コードを表示したままの画面にリンクを貼り付け/);
   assert.match(join, /親となる端末のカメラで元のQRコードを読み取るか、元の参加コードを親となる端末のアプリに貼り付け/);
+});
+
+test("the root page and the 404 page are static: no program, no form, no request; both link to the guide and the repository", () => {
+  const site = (p: string) => readFileSync(new URL("../../../pages/" + p, import.meta.url), "utf8");
+  for (const p of ["index.html", "404.html"]) {
+    const html = site(p);
+    assert.doesNotMatch(html, /<(?:script|form|input|img|svg|canvas|iframe)\b/i, p);
+    assert.match(html, /content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"/, p);
+    assert.deepEqual(html.match(/<link\b[^>]*>/g), ['<link rel="icon" href="data:,">'], p);
+    assert.deepEqual([...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1]).filter((h) => h !== "data:,"), ["/screen-placement/", "https://github.com/kitepon/login-billing"], p);
+  }
 });

@@ -1,4 +1,4 @@
-# Screen placement and device replacement for products (contract 1.75, sections 11.2, 11.12 and 11.13)
+# Screen placement and device replacement for products (contract 1.76, sections 11.2, 11.12 and 11.13)
 
 The canonical guideline for where a product puts "start here", sign-in and "join from another device". It is a guideline for products: the library ships no screens, no styling and no text constants (contract 1.50). Its only own text is the static `/join/` page. A product owns visual design, wording in its own voice, and calling the public contract.
 
