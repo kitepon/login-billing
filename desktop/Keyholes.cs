@@ -106,7 +106,7 @@ public static class Keyholes
             using var key = ECDsa.Create(new ECParameters { Curve = ECCurve.NamedCurves.nistP256, Q = new ECPoint { X = p[1..33], Y = p[33..] } });
             return key.VerifyData(Encoding.UTF8.GetBytes(text), sig, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
         }
-        catch (Exception e) when (e is FormatException or CryptographicException or ArgumentException) { return false; }
+        catch (Exception e) when (e is FormatException or CryptographicException or ArgumentException or PlatformNotSupportedException) { return false; } // Windows CNG: an off-curve point
     }
 
     /// <summary>A parent's add statement for <paramref name="key"/> (the new device's pub) at <paramref name="issued"/> (the parent's clock, ms); <paramref name="signer"/> signs.</summary>
