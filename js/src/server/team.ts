@@ -5,7 +5,7 @@ import { b64u, fromB64u, randomBytes, sha256, utf8 } from "../crypto.js";
 import { dataKeys, zero, type DataKeys, type DkRec } from "./datakeys.js";
 import { refuse, TeamError } from "./errors.js";
 import { canonical, headerValue, importPub, KeyholeError, normalOrigin, parseBody, readAdd, serializeKeyholes, verifies, type Keyholes, type KeyholeRequest, type KeyholePolicy } from "./keyholes.js";
-import { tokenChecker, type Provider } from "../identity.js";
+import { tokenChecker, tokenHint, type Provider } from "../identity.js";
 import type { TeamOps, TeamStore } from "./teamstore.js";
 import type { KeyWindow } from "./window.js";
 
@@ -150,6 +150,17 @@ export function createTeams(config: TeamsConfig): Teams {
   }
   const wrapSecret = (team: string, entry: string, s: Secret) => wrapped(utf8(JSON.stringify({ v: s.v, kind: s.kind, check: s.check, rblob: s.rblob })), memberAad(team, entry));
 
+  // ---- the provider's keys are fetched before the queue (a slow fetch must not stall it); inside it, a request warmed for a provider never fetches that provider's keys
+  const warmed = new WeakMap<object, Provider>();
+  async function warmFor(route: string, body: Record<string, unknown>): Promise<void> {
+    if (typeof body.token !== "string") return;
+    const hint = tokenHint(body.token);
+    const kind = route === "recover" ? hint.provider : body.kind;
+    if (kind !== "google" && kind !== "apple") return;
+    warmed.set(body, kind);
+    await checkToken.warm(kind, hint.kid);
+  }
+
   // ---- rate limits (counters live outside the one write of a change, so a refusal still counts)
   async function hourly(key: string, limit: number): Promise<RateRec> {
     const at = now();
@@ -171,10 +182,11 @@ export function createTeams(config: TeamsConfig): Teams {
 
   // ---- checks shared by the routes
   /** lastActive, day precision, written at most once a day (the inactivity sweep reads it). */
-  async function touch(teamId: string): Promise<void> {
-    const t = await get<TeamRec>("team:" + teamId);
+  async function touch(t: TeamRec): Promise<TeamRec> {
     const day = Math.floor(now() / DAY) * DAY;
-    if (t && t.lastActive < day) await store.write({ set: [], delete: [], put: [["team:" + teamId, { ...t, lastActive: day }]] });
+    if (t.lastActive >= day) return t;
+    await store.write({ set: [], delete: [], put: [["team:" + t.team, { ...t, lastActive: day }]] });
+    return teamRec(t.team);
   }
   const writableOf = (t: TeamRec) => ({ writableUntil: t.until?.until ?? null, writable: !!t.until && t.until.until > now() });
 
@@ -184,10 +196,12 @@ export function createTeams(config: TeamsConfig): Teams {
     if (!s.hole) return refuse("not_signed_in");
     const member = await get<MemberRec>("member:" + s.hole.entry);
     if (!member) return refuse("not_member");
-    const team = (await get<TeamRec>("team:" + member.team)) ?? refuse("not_member");
-    if ((await runDue(member.team, events)) > 0 && !(await store.keyhole(s.key))) return refuse("not_signed_in"); // this very device was removed by the hold that just ended
-    await touch(member.team);
-    return { key: s.key, entry: s.hole.entry, member, team: (await get<TeamRec>("team:" + member.team)) ?? team, nonce: s.nonce };
+    let team = await teamRec(member.team);
+    if ((await runDue(member.team, events)) > 0) {
+      if (!(await store.keyhole(s.key))) return refuse("not_signed_in"); // this very device was removed by the hold that just ended
+      team = await teamRec(member.team);
+    }
+    return { key: s.key, entry: s.hole.entry, member, team: await touch(team), nonce: s.nonce };
   }
 
   /** Executes the removals of other devices that keys/others by R asked for and whose hold has passed. */
@@ -250,7 +264,7 @@ export function createTeams(config: TeamsConfig): Teams {
       return { v, kind, check: b64u(await sha256(fromB64u(body.kauth))), rblob };
     }
     if (typeof body.token !== "string") return refuse("bad_request");
-    const { sub } = await checkToken(kind as Provider, body.token, await sha(`lbt1|${op}|${q}|${key}`));
+    const { sub } = await checkToken(kind as Provider, body.token, await sha(`lbt1|${op}|${q}|${key}`), { allowFetch: warmed.get(body) !== kind });
     return { v, kind, check: await sha(`lbt1/id|${appId}|${v}|${kind}:${sub}`), rblob };
   }
 
@@ -294,7 +308,8 @@ export function createTeams(config: TeamsConfig): Teams {
     const { key, hole } = await keyholes.signed(req);
     if (hole) return refuse("already_in_entry");
     const team = str(body, "team");
-    if (!isB64(team, 22) || !(await get<TeamRec>("team:" + team))) return refuse("invite_invalid");
+    const found = isB64(team, 22) ? await get<TeamRec>("team:" + team) : undefined;
+    if (!found) return refuse("invite_invalid");
     await useQ(team, body.q, true);
     const nameHash = nameHashOf(body);
     if (await get(`name:${team}:${nameHash}`)) return refuse("name_taken");
@@ -304,7 +319,7 @@ export function createTeams(config: TeamsConfig): Teams {
     const member: MemberRec = { entry, team, nameHash, role: "member", secret: await wrapSecret(team, entry, secret), created: now() };
     if (await get(`name:${team}:${nameHash}`)) return refuse("name_taken");
     await store.write({ set: [[rpub, { entry, role: "parent" }], [key, { entry, role: "child" }]], delete: [], put: [["member:" + entry, member], [`name:${team}:${nameHash}`, { entry }]] });
-    await touch(team);
+    await touch(found);
     events.push({ type: "member-joined", team, member: entry });
     return { team, entry, role: "member" };
   }
@@ -371,7 +386,8 @@ export function createTeams(config: TeamsConfig): Teams {
     const { key, hole } = await keyholes.signed(req);
     if (hole) return refuse("already_in_entry");
     const team = str(body, "team");
-    if (!isB64(team, 22) || !(await get<TeamRec>("team:" + team))) return refuse("invite_invalid");
+    const found = isB64(team, 22) ? await get<TeamRec>("team:" + team) : undefined;
+    if (!found) return refuse("invite_invalid");
     const nameHash = nameHashOf(body);
     const rateKey = `rate:${team}:${nameHash}`;
     const access = await recoveryMember(team, nameHash, key, body, events);
@@ -384,7 +400,7 @@ export function createTeams(config: TeamsConfig): Teams {
       try {
         if (s.kind === "password") good = isB64(body.kauth, 43) && same(b64u(await sha256(fromB64u(body.kauth))), s.check);
         else if (typeof body.token === "string") {
-          const { sub } = await checkToken(s.kind, body.token, await sha(`lbt1|recover|${access.nonce}|${key}`));
+          const { sub } = await checkToken(s.kind, body.token, await sha(`lbt1|recover|${access.nonce}|${key}`), { allowFetch: warmed.get(body) !== s.kind });
           good = same(await sha(`lbt1/id|${appId}|${s.v}|${s.kind}:${sub}`), s.check);
         }
       } catch (e) { if (e instanceof TeamError && e.code !== "token_invalid") throw e; good = false; }
@@ -401,7 +417,7 @@ export function createTeams(config: TeamsConfig): Teams {
     const noteId = `note:${team}:${m.entry}:${at}` + (access.id ? ":" + key : "");
     if (access.id) await replacementFor(team, nameHash, key, access.id);
     await store.write({ set: [], delete: [], put: [[noteId, note]], ...(access.id ? { remove: [access.id] } : {}) });
-    await touch(team);
+    await touch(found);
     events.push({ type: "recovered", team, member: m.entry, keys: [] });
     return { entry: m.entry, rpub: parent.key, rblob: s.rblob };
   }
@@ -460,7 +476,8 @@ export function createTeams(config: TeamsConfig): Teams {
     const { key, hole } = await keyholes.signed(req);
     if (hole) return refuse("already_in_entry");
     const team = str(body, "team");
-    if (!isB64(team, 22) || !(await get<TeamRec>("team:" + team))) return refuse("ticket_invalid");
+    const found = isB64(team, 22) ? await get<TeamRec>("team:" + team) : undefined;
+    if (!found) return refuse("ticket_invalid");
     if (!isB64(body.ticket, 22)) return refuse("bad_request");
     const ticket = body.ticket;
     const tHash = await sha(ticket);
@@ -478,7 +495,7 @@ export function createTeams(config: TeamsConfig): Teams {
     if (!(await store.useOnce("tk:" + tHash, rec.exp))) return refuse("ticket_invalid"); // spent once, atomically
     const claimed: MemberRec = { entry: m.entry, team, nameHash, role: m.role, secret: await wrapSecret(team, m.entry, secret), created: m.created };
     await store.write({ set: [[rpub, { entry: m.entry, role: "parent" }], [key, { entry: m.entry, role: "child" }]], delete: [], put: [["member:" + m.entry, claimed]], remove: ["ticket:" + tHash] });
-    await touch(team);
+    await touch(found);
     events.push({ type: "member-claimed", team, member: m.entry });
     return { team, entry: m.entry, role: m.role };
   }
@@ -509,6 +526,12 @@ export function createTeams(config: TeamsConfig): Teams {
     if (!mayInvite(c.member)) return refuse("not_allowed");
     const all = (await list<InviteRec>("invite:")).filter(([, i]) => i.team === c.team.team && (c.member.role === "representative" || i.member === c.entry));
     return { invites: all.map(([k, i]) => ({ id: k.slice("invite:".length), member: i.member, created: i.created })) };
+  }
+
+  /** The team's member records, found by its name records (every member write and removal keeps the two together), never by a scan of every team's. */
+  async function membersOf(team: string): Promise<MemberRec[]> {
+    const found = await Promise.all((await list<{ entry: string }>(`name:${team}:`)).map(([, n]) => get<MemberRec>("member:" + n.entry)));
+    return found.filter((m): m is MemberRec => m?.team === team);
   }
 
   async function memberOf(c: Ctx, id: unknown): Promise<MemberRec> {
@@ -554,7 +577,7 @@ export function createTeams(config: TeamsConfig): Teams {
   async function leave(req: KeyholeRequest, events: TeamEvent[]) {
     const c = await ctxOf(req, events);
     if (c.member.role === "representative") {
-      const others = (await list<MemberRec>("member:")).filter(([, m]) => m.team === c.team.team && m.entry !== c.entry);
+      const others = (await membersOf(c.team.team)).filter((m) => m.entry !== c.entry);
       if (others.length) return refuse("last_representative");
       await deleteTeam(c.team.team, events); // the last member leaves: the team ends
       return { deleted: true };
@@ -568,15 +591,15 @@ export function createTeams(config: TeamsConfig): Teams {
 
   /** The team ends: the team record, every member and entry, invites, notes, counters and the wrapped data keys go in one write (docs/team.md "Ending"). */
   async function deleteTeam(teamId: string, events: TeamEvent[]): Promise<void> {
-    const members = (await list<MemberRec>("member:")).filter(([, m]) => m.team === teamId);
+    const names = await list<{ entry: string }>(`name:${teamId}:`);
     const keys: string[] = [];
-    for (const [, m] of members) keys.push(...(await store.keys(m.entry)).map((h) => h.key));
+    for (const [, n] of names) keys.push(...(await store.keys(n.entry)).map((h) => h.key));
     const invites = (await list<InviteRec>("invite:")).filter(([, i]) => i.team === teamId).map(([k]) => k);
     const qs = (await list<QRec>("q:")).filter(([, q]) => q.team === teamId).map(([k]) => k);
     const tickets = (await list<TicketRec>("ticket:")).filter(([, x]) => x.team === teamId).map(([k]) => k);
     const rest = [...(await list<unknown>(`note:${teamId}:`)), ...(await list<unknown>(`rate:${teamId}:`)), ...tickets.map((k) => [k])].map(([k]) => k);
     rest.push(...await replacementIds((r) => r.team === teamId));
-    await store.write({ set: [], delete: keys, remove: ["team:" + teamId, ...members.flatMap(([k, m]) => [k, `name:${teamId}:${m.nameHash}`]), ...invites, ...invites.map((k) => "rateinv:" + k.slice("invite:".length)), ...qs, ...rest] });
+    await store.write({ set: [], delete: keys, remove: ["team:" + teamId, ...names.flatMap(([k, n]) => [k, "member:" + n.entry]), ...invites, ...invites.map((k) => "rateinv:" + k.slice("invite:".length)), ...qs, ...rest] });
     dkc.drop(teamId);
     events.push({ type: "team-deleted", team: teamId, keys });
   }
@@ -616,9 +639,9 @@ export function createTeams(config: TeamsConfig): Teams {
 
   async function me(req: KeyholeRequest, events: TeamEvent[]) {
     const c = await ctxOf(req, events);
-    const t = (await get<TeamRec>("team:" + c.team.team))!;
+    const t = c.team;
     const reps = (await store.keys(t.rep)).filter((h) => h.role === "child").map((h) => h.key);
-    const members = mayInvite(c.member) ? (await list<MemberRec>("member:")).filter(([, m]) => m.team === t.team).map(([, m]) => ({ member: m.entry, role: m.role, claimed: m.claimed !== false })) : undefined;
+    const members = mayInvite(c.member) ? (await membersOf(t.team)).map((m) => ({ member: m.entry, role: m.role, claimed: m.claimed !== false })) : undefined;
     return { team: t.team, entry: c.entry, role: c.member.role, until: t.until, ...writableOf(t), representativeKeys: reps, ...(members ? { members } : {}) };
   }
 
@@ -700,7 +723,8 @@ export function createTeams(config: TeamsConfig): Teams {
       const notes = await openNotes(member.team, member.entry);
       if (!notes.length) return undefined;
       await runDue(member.team, events);
-      await touch(member.team);
+      const active = await get<TeamRec>("team:" + member.team);
+      if (active) await touch(active);
       const current = await openNotes(member.team, member.entry);
       const next = current.sort((a, b) => b[1].at - a[1].at)[0];
       if (!next) return undefined;
@@ -727,6 +751,7 @@ export function createTeams(config: TeamsConfig): Teams {
       if (route.startsWith("keys/")) return await keysRoute(req);
       const body = parseBody(req);
       const r = route.slice(5);
+      if (["create", "join", "claim", "recover", "cancel-recovery", "rekey"].includes(r)) await warmFor(r, body);
       switch (r) {
         case "create": return json(200, await membership((events) => create(req, body, events)));
         case "claim": return json(200, await membership((events) => claim(req, body, events)));
@@ -768,7 +793,7 @@ export function createTeams(config: TeamsConfig): Teams {
   async function verify(req: KeyholeRequest) {
     return membership(async (events) => {
       const c = await ctxOf(req, events);
-      const t = (await get<TeamRec>("team:" + c.team.team))!;
+      const t = c.team;
       return { team: t.team, entry: c.entry, role: c.member.role, key: c.key, ...writableOf(t) };
     });
   }

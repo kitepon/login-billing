@@ -86,12 +86,20 @@ test("withDataKey zeroes what it unwrapped; keyCacheSeconds keeps it that long a
   await s.sets.withDataKey("a", ({ current, keys }) => { held = keys.get(current); assert.equal(held!.length, 32); assert.ok(held!.some((b) => b !== 0)); });
   assert.ok(held!.every((b) => b === 0), "zeroed after use");
   const c = setup({ keyCacheSeconds: 5 });
+  const unwrap = c.win.unwrap.bind(c.win);
+  const unwrapped: Uint8Array[] = [];
+  c.win.unwrap = async (n, b, a) => { const k = await unwrap(n, b, a); unwrapped.push(k); return k; };
   await c.sets.seal("a", "c", bytes("x"));
   await c.sets.withDataKey("a", ({ current, keys }) => { held = keys.get(current); });
-  assert.ok(held!.some((b) => b !== 0), "still held in the cache");
+  assert.ok(held!.every((b) => b === 0), "the use's copy is zeroed after use");
+  const cached = unwrapped.at(-1)!;
+  await c.sets.withDataKey("a", () => undefined);
+  assert.equal(unwrapped.length, 1);
+  assert.ok(cached.some((b) => b !== 0), "still held in the cache");
   c.clock.t += 6000;
   await c.sets.withDataKey("a", () => undefined);
-  assert.ok(held!.every((b) => b === 0), "zeroed when the cache is dropped");
+  assert.equal(unwrapped.length, 2);
+  assert.ok(cached.every((b) => b === 0), "zeroed when the cache is dropped");
 });
 
 test("rewrapAll moves every wrapped item to the new key, resumes after a failure and is idempotent", async () => {
@@ -161,4 +169,41 @@ test("a down window fails the call with its code and writes nothing; brokerWindo
     assert.equal(text(await sets.open("a", "c", rec)), "via broker");
     assert.equal((s.store.record("dset:a") as any).dk.items[0].keyName, "master-v1");
   } finally { server.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("F5: many uses on rotation day, or with a rotation owed, rotate exactly once", async () => {
+  const s = setup();
+  await s.sets.seal("a", "c", bytes("v"));
+  const dk = () => (s.store.record("dset:a") as any).dk;
+  s.clock.t += 31 * DAY;
+  await Promise.all(Array.from({ length: 50 }, () => s.sets.withDataKey("a", () => 1)));
+  assert.equal(dk().current, 2); assert.equal(dk().items.length, 2);
+  await s.store.write({ set: [], delete: [], put: [["dset:a", { ...(s.store.record("dset:a") as any), dk: { ...dk(), rotatePending: true } }]] });
+  await Promise.all(Array.from({ length: 50 }, () => s.sets.withDataKey("a", () => 1)));
+  assert.equal(dk().current, 3); assert.equal(dk().items.length, 3); assert.ok(!dk().rotatePending);
+  assert.equal(await s.sets.rotate("a"), 4, "an explicit rotate is unconditional");
+});
+
+test("F12: a cached key is not zeroed under a running use; each use's copy is zeroed when it ends", async () => {
+  const s = setup({ keyCacheSeconds: 1 });
+  await s.sets.seal("a", "c", bytes("v"));
+  const live = (k: Uint8Array) => k.some((b) => b !== 0);
+  for (const disturb of [
+    async () => { s.clock.t += 2000; await s.sets.withDataKey("a", () => 1); }, // expiry
+    async () => { await s.sets.rotate("a"); },
+    async () => { const { current } = (s.store.record("dset:a") as any).dk; await s.sets.retire("a", current - 1); },
+  ]) {
+    let held: Uint8Array | undefined;
+    await s.sets.withDataKey("a", async ({ current, keys }) => {
+      held = keys.get(current)!;
+      const before = Buffer.from(held).toString("hex");
+      await disturb();
+      assert.equal(Buffer.from(held).toString("hex"), before);
+      assert.ok(live(held));
+    });
+    assert.ok(!live(held!), "zeroed after the use");
+  }
+  let thrown: Uint8Array | undefined;
+  await assert.rejects(s.sets.withDataKey("a", ({ current, keys }) => { thrown = keys.get(current)!; throw new Error("x"); }));
+  assert.ok(!live(thrown!), "zeroed after a throw");
 });

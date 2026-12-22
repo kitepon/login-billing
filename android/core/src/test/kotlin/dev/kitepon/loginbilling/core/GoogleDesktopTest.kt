@@ -1,5 +1,6 @@
 package dev.kitepon.loginbilling.core
 
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -61,6 +62,21 @@ class GoogleDesktopTest {
         assertEquals("desktop-client.apps.googleusercontent.com", p["client_id"]); assertEquals("the-secret", p["client_secret"])
         val challenge = Binding.b64u(MessageDigest.getInstance("SHA-256").digest(p["code_verifier"]!!.toByteArray()))
         assertEquals(a["code_challenge"], challenge)
+    }
+
+    // F7: the blocking code exchange never runs on the caller's (UI) thread.
+    @Test fun theCodeExchangeRunsOffTheCallersThread() {
+        val ui = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "ui") }.asCoroutineDispatcher()
+        var posted = ""
+        ui.use {
+            runBlocking(ui) {
+                googleDesktopTokens(GoogleDesktop("c"), { url ->
+                    val a = params(url.substringAfter('?'))
+                    thread { get(a["redirect_uri"]!!, "code=c&state=${a["state"]}") }
+                }, Duration.ofSeconds(20), TokenPost { _, _ -> posted = Thread.currentThread().name; 200 to """{"id_token":"T"}""" }).token("n")
+            }
+        }
+        assertFalse("posted on $posted", posted.startsWith("ui"))
     }
 
     @Test fun noSecretGivenSendsNone() {

@@ -1,5 +1,6 @@
 package dev.kitepon.loginbilling.core
 
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -1064,6 +1065,60 @@ class LocalDirectTest {
         assertEquals(LocalAnswered.Taken, phone(keyholes = kh("child", otherChild)).answer(readQr(req), own("subject-A"), { true }) { n, _ -> playReply(n) })
         paid.await()
         assertEquals(otherChild.pub(), req.add!!.signer)
+    }
+
+    // F9: the phone's key reads and the add's signature run off the caller's (UI) thread.
+    @Test fun thePhonesKeyWorkStaysOffTheCallersThread() {
+        val inner = jca()
+        val onUi = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        fun mark(what: String) { if (Thread.currentThread().name.startsWith("ui")) onUi += what }
+        val watched = object : DeviceKey {
+            override fun pub() = inner.pub()
+            override fun sign(text: String) = inner.sign(text).also { mark("sign") }
+        }
+        val store = object : DeviceKeys by FixedKeys(watched) {
+            override fun keptFor(provider: String, subject: String): DeviceKey? = watched.also { mark("read") }
+        }
+        java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "ui") }.asCoroutineDispatcher().use { ui ->
+            blocking {
+                val req = form(keyholes = kh("child", jca())).makeRequest("google")
+                val paid = async { req.awaitPaid() }
+                kotlinx.coroutines.withContext(ui) { assertEquals(LocalAnswered.Taken, phone(keyholes = LocalKeyholes(appId, store)).answer(readQr(req), own("subject-A"), { true }) { n, _ -> playReply(n) }) }
+                paid.await()
+            }
+        }
+        assertEquals(emptyList<String>(), onUi.toList())
+    }
+
+    // F11: the reply goes first to the address that gave the hello, not back through the ones before it.
+    @Test fun theSecondConnectStartsAtTheAddressThatWorked() = blocking {
+        val req = form().makeRequest("google")
+        val paid = async { req.awaitPaid() }
+        val qr = readQr(req)
+        // The listener takes every interface, so a forwarder on 127.0.0.1 alone stands for it: its port is refused on 127.0.0.2.
+        val front = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        fun daemon(block: () -> Unit) = Thread { runCatching(block) }.apply { isDaemon = true; start() }
+        daemon {
+            while (true) {
+                val inside = front.accept(); val out = Socket("127.0.0.1", qr.port)
+                daemon { inside.getInputStream().copyTo(out.getOutputStream()); out.shutdownOutput() }
+                daemon { out.getInputStream().copyTo(inside.getOutputStream()); inside.close() }
+            }
+        }
+        val two = LocalQr(qr.id, qr.key, listOf("127.0.0.2", "127.0.0.1"), front.localPort, qr.hash)
+        var trap: ServerSocket? = null
+        val trapped = AtomicBoolean()
+        try {
+            val answered = phone().answer(two, own("subject-A"), {
+                // Nothing listened here at the hello; now something does.
+                val t = ServerSocket(front.localPort, 1, InetAddress.getByName("127.0.0.2")).also { trap = it }
+                daemon { val c = t.accept(); trapped.set(true); c.close() }
+                true
+            }) { n, _ -> playReply(n) }
+            assertEquals(LocalAnswered.Taken, answered)
+            assertFalse(trapped.get())
+            paid.await()
+        } finally { trap?.close(); front.close(); req.close() }
     }
 
     // 1.54 (0.22.5): the phone's confirm is told the role the hello asks for, so a hand-over is told from a child's add

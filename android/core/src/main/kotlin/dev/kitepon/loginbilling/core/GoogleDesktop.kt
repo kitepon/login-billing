@@ -1,5 +1,7 @@
 package dev.kitepon.loginbilling.core
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -59,8 +61,10 @@ fun googleDesktopTokens(google: GoogleDesktop, openBrowser: (String) -> Unit, ti
         val back = ret.await(timeout.toMillis(), state) ?: throw LoginBillingException("return_not_received")
         back["error"]?.takeIf { it.isNotEmpty() }?.let { throw LoginBillingException(if (it == "access_denied") "signin_cancelled" else "signin_failed") }
         val code = back["code"]?.takeIf { it.isNotEmpty() } ?: throw LoginBillingException("signin_failed")
-        val (status, text) = http.post(GOOGLE_TOKEN_URL, form("code" to code, "code_verifier" to verifier, "client_id" to google.clientId, "redirect_uri" to ret.address,
-            "grant_type" to "authorization_code", "client_secret" to google.clientSecret))
+        val (status, text) = withContext(Dispatchers.IO) {
+            http.post(GOOGLE_TOKEN_URL, form("code" to code, "code_verifier" to verifier, "client_id" to google.clientId, "redirect_uri" to ret.address,
+                "grant_type" to "authorization_code", "client_secret" to google.clientSecret))
+        }
         val answer = try { kotlinx.serialization.json.Json.parseToJsonElement(text) as? JsonObject } catch (_: Exception) { null }
         fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
         if (status !in 200..299) throw LoginBillingException("signin_failed", detail = answer?.str("error")?.takeIf(OAUTH_ERROR::matches))

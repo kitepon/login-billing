@@ -1,7 +1,10 @@
 package dev.kitepon.loginbilling.core
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -11,6 +14,7 @@ import java.security.KeyFactory
 import java.security.spec.InvalidKeySpecException
 import java.security.spec.PKCS8EncodedKeySpec
 import java.util.Base64
+import kotlin.coroutines.CoroutineContext
 
 /**
  * Contract 1.47: the device keeps one key per account (account = [Keyholes.account]). Signing out keeps it; signing in as the same account goes on with it;
@@ -29,6 +33,7 @@ interface DeviceKeys {
     /**
      * The key of this account. When another account's key is kept, [leave] runs with that old key first (while it still exists); it is then
      * deleted, even when [leave] fails (the failure is passed on), and a new key is made on the next call.
+     * A [KeyholeClient.leave] called inside [leave] only signs here: it is sent in the background (10 s at most), so the switch does not wait for the server.
      */
     suspend fun switchTo(provider: String, subject: String, leave: suspend (DeviceKey) -> Unit): DeviceKey
 
@@ -47,6 +52,11 @@ interface DeviceKeys {
      * A Linux or other plain JVM key is never a parent: those calls refuse with parent_unsupported. Only the Android part says true.
      */
     val storeCapable: Boolean get() = false
+}
+
+/** Marks an account switch's leave: [KeyholeClient.leave] pre-signs with the old key and does not wait for the answer. */
+internal object LeaveInBackground : CoroutineContext.Element, CoroutineContext.Key<LeaveInBackground> {
+    override val key: CoroutineContext.Key<*> get() = this
 }
 
 /** The account text of a key that belongs to no sign-in yet (1.73). Never equal to an account hash ([Keyholes.account] is hex). */
@@ -86,11 +96,11 @@ abstract class SlotDeviceKeys : DeviceKeys {
 
     override suspend fun switchTo(provider: String, subject: String, leave: suspend (DeviceKey) -> Unit): DeviceKey = switching.withLock {
         val account = Keyholes.account(provider, subject)
-        val old = synchronized(this) { read() }
+        val old = withContext(Dispatchers.IO) { synchronized(this@SlotDeviceKeys) { read() } }
         if (old != null && old.account != account && old.account != UNBOUND_ACCOUNT) {
-            try { leave(old.key) } finally { deleteKey() }
+            try { withContext(LeaveInBackground) { leave(old.key) } } finally { withContext(NonCancellable + Dispatchers.IO) { deleteKey() } }
         }
-        keyFor(provider, subject)
+        withContext(Dispatchers.IO) { keyFor(provider, subject) }
     }
 
     @Synchronized override fun deleteKey() = clear()

@@ -71,9 +71,15 @@ export function dataKeys(o: DataKeyConfig) {
     return n;
   }
 
+  /** A due rotation, decided again under the lock: many callers that saw it due rotate once. */
+  async function rotateIfDue(id: string): Promise<void> {
+    const n = await o.locked(id, async () => (due((await o.read(id)) ?? o.missing()) ? rotateHeld(id) : undefined));
+    if (n !== undefined) await o.onRotated?.(id, n);
+  }
+
   async function withDataKey<T>(id: string, fn: (k: DataKeys) => T | Promise<T>): Promise<T> {
     const dk = (await o.read(id)) ?? o.missing();
-    if (due(dk)) await rotate(id);
+    if (due(dk)) await rotateIfDue(id);
     return use(id, fn);
   }
 
@@ -90,9 +96,11 @@ export function dataKeys(o: DataKeyConfig) {
     if (!data) {
       drop(id);
       data = await load(id);
-      if (o.keyCacheSeconds > 0) cached.set(id, { until: now() + o.keyCacheSeconds * 1000, data });
+      if (o.keyCacheSeconds > 0) { drop(id); cached.set(id, { until: now() + o.keyCacheSeconds * 1000, data }); } // a concurrent load may have cached first
     }
-    try { return await fn(data); } finally { if (!cached.has(id)) for (const k of data.keys.values()) zero(k); }
+    // the cache's bytes are its own: each use gets a copy (taken before any await), so a drop never zeroes a key in use
+    const mine: DataKeys = o.keyCacheSeconds > 0 ? { current: data.current, keys: new Map([...data.keys].map(([n, k]) => [n, new Uint8Array(k)])) } : data;
+    try { return await fn(mine); } finally { for (const k of mine.keys.values()) zero(k); }
   }
 
   const seal = (id: string, context: string, plain: Uint8Array) => withDataKey(id, async ({ current, keys }) => {

@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { aeadOpen } from "./aead.js";
 import { verifies } from "./keyholes.js";
 import { TeamError } from "./errors.js";
+import { tokenChecker, type TokenRules } from "../identity.js";
 
 const APP = "dev.example.app";
 const ORIGIN = "https://api.example.com";
@@ -54,7 +55,9 @@ function token(o: { provider?: "google" | "apple"; sub?: string; nonce: string; 
   return head + "." + body + "." + b64u(s);
 }
 
-function setup(rules: Partial<TeamRules> = {}) {
+const refuseCode = (code: string): never => { throw Object.assign(new Error(code), { code }); };
+
+function setup(rules: Partial<TeamRules> = {}, providerFetch: typeof fetch = fakeFetch) {
   const clock = { t: T0 };
   const now = () => clock.t;
   const store = new MemoryTeamStore(now);
@@ -64,7 +67,7 @@ function setup(rules: Partial<TeamRules> = {}) {
   const kh = createKeyholes({ appId: APP, origin: ORIGIN, store, now, onEvent: (e) => { khEvents.push(e); }, random: (n) => new Uint8Array(n).fill(++ids) });
   const keys = { k1: new Uint8Array(32).fill(1), k2: new Uint8Array(32).fill(2) };
   const win = keyWindow({ keys, current: "k1" });
-  const teams = createTeams({ appId: APP, origin: ORIGIN, store, keyholes: kh, window: win, audiences: { google: ["g-aud"], apple: ["a-aud"] }, rules: { inactiveDays: 400, ...rules }, now, fetch: fakeFetch, onEvent: (e) => { events.push(e); } });
+  const teams = createTeams({ appId: APP, origin: ORIGIN, store, keyholes: kh, window: win, audiences: { google: ["g-aud"], apple: ["a-aud"] }, rules: { inactiveDays: 400, ...rules }, now, fetch: providerFetch, onEvent: (e) => { events.push(e); } });
   const call = async (d: Dev, route: string, body: unknown = {}, o: SignOpts = {}) => {
     const r = await teams.handle(signedReq(d, "/p/" + route, body, clock.t, o));
     return { status: r.status, body: (await r.json()) as Record<string, any>, headers: r.headers };
@@ -547,12 +550,18 @@ test("the data key is rotated lazily after rotateDays, and withDataKey zeroes wh
 test("keyCacheSeconds keeps the unwrapped keys for that long and no longer; at most 600", async () => {
   const s = setup({ keyCacheSeconds: 5 });
   const rep = await create(s);
-  let held: Uint8Array | undefined;
-  await s.teams.withDataKey(rep.team, ({ current, keys }) => { held = keys.get(current); });
-  assert.ok(held!.some((b) => b !== 0), "still held in the cache");
+  const unwrap = s.win.unwrap.bind(s.win);
+  const unwrapped: Uint8Array[] = [];
+  s.win.unwrap = async (n, b, a) => { const k = await unwrap(n, b, a); unwrapped.push(k); return k; };
+  await s.teams.withDataKey(rep.team, () => undefined);
+  const cached = unwrapped.at(-1)!;
+  await s.teams.withDataKey(rep.team, () => undefined);
+  assert.equal(unwrapped.length, 1);
+  assert.ok(cached.some((b) => b !== 0), "still held in the cache");
   s.clock.t += 6000;
   await s.teams.withDataKey(rep.team, () => undefined);
-  assert.ok(held!.every((b) => b === 0), "zeroed when the cache is dropped");
+  assert.equal(unwrapped.length, 2);
+  assert.ok(cached.every((b) => b === 0), "zeroed when the cache is dropped");
 });
 
 // ---- the window
@@ -1314,3 +1323,118 @@ test("provider keys or a window that time out (a DOMException, whose code is a n
   const r = await teams.handle(signedReq(d, "/p/team/create", { team: rid(), add: addOf(fresh(), d.pub, s.clock.t), nameHash: sha("q"), kind: "google", v: rid(32), rblob: rid(60), token: token({ nonce: "n" }) }, s.clock.t));
   assert.deepEqual([r.status, await r.json()], [503, { error: "token_unavailable" }]);
 });
+
+// ---- 0.31.13 performance and concurrency (F1-F4)
+const within = <T>(p: Promise<T>, ms = 1000): Promise<T | "hung"> => { let timer: NodeJS.Timeout; return Promise.race([p, new Promise<"hung">((r) => { timer = setTimeout(() => r("hung"), ms); })]).finally(() => clearTimeout(timer)); };
+const googleCreate = (s: S, d: Dev, kid = "k1") => s.call(d, "team/create", { team: rid(), add: addOf(fresh(), d.pub, s.clock.t), nameHash: sha("g"), kind: "google", v: rid(32), rblob: rid(60), token: token({ nonce: "n", kid }, s.clock.t) });
+
+test("F1: a hanging key fetch of a provider does not stall another team's verify, me or key", async () => {
+  let release = () => {};
+  const gate = new Promise<void>((r) => { release = r; });
+  let fetches = 0;
+  const s = setup({}, (async (url: string) => { fetches++; await gate; return fakeFetch(url); }) as unknown as typeof fetch);
+  const rep = await create(s);
+  const pending = googleCreate(s, fresh());
+  await new Promise((r) => setTimeout(r, 20));
+  const me = await within(s.call(rep.d, "team/me"));
+  const verified = await within(s.teams.verify(signedReq(rep.d, "/p/x", {}, s.clock.t)));
+  const key = await within(s.call(rep.d, "team/key"));
+  release();
+  await pending;
+  assert.notEqual(me, "hung"); assert.notEqual(verified, "hung"); assert.notEqual(key, "hung");
+  assert.equal(fetches, 1);
+});
+
+test("F1: with the provider's keys unfetchable, the SEC-151 checks still answer first (q, invite, ticket, entry), then token_unavailable", async () => {
+  let down = false;
+  const providerFetch = (async (url: string) => down ? new Response("", { status: 500 }) : fakeFetch(url)) as unknown as typeof fetch;
+  const s = setup({}, providerFetch);
+  const rep = await create(s);
+  await pay(s, rep);
+  const inv = await makeInvite(s, rep);
+  // a Google member, joined while the keys could be fetched
+  const q0 = (await qrOf(s, inv)).body.q, d0 = fresh();
+  assert.equal((await s.call(d0, "team/join", { team: inv.team, q: q0, add: addOf(fresh(), d0.pub, s.clock.t), nameHash: sha("gina"), kind: "google", v: rid(32), rblob: rid(60), token: token({ nonce: sha(`lbt1|join|${q0}|${d0.pub}`) }, s.clock.t) })).status, 200);
+  down = true;
+  s.clock.t += 2 * 3_600_000; // the cached keys are out
+  await pay(s, rep);
+  const q = (await qrOf(s, inv)).body.q;
+  const google = { kind: "google", v: rid(32), rblob: rid(60), token: token({ nonce: "n" }, s.clock.t) };
+  const join = async (over: Record<string, unknown>) => { const d = fresh(); return (await s.call(d, "team/join", { team: inv.team, q, add: addOf(fresh(), d.pub, s.clock.t), nameHash: sha("new"), ...google, ...over })).body.error; };
+  assert.equal(await join({ q: rid() }), "qr_expired");
+  assert.equal(await join({ team: rid() }), "invite_invalid");
+  assert.equal(await join({ nameHash: sha("gina") }), "name_taken");
+  assert.equal(await join({}), "token_unavailable");
+  assert.equal((await s.call(rep.d, "team/create", { ...google })).body.error, "already_in_entry");
+  const c = fresh();
+  assert.equal((await s.call(c, "team/claim", { team: inv.team, ticket: rid(), nameHash: sha("new"), add: addOf(fresh(), c.pub, s.clock.t), ...google })).body.error, "ticket_invalid");
+  const recover = async (q: string) => (await s.call(fresh(), "team/recover", { team: inv.team, q, nameHash: sha("gina"), token: google.token })).body.error;
+  assert.equal(await recover(rid()), "qr_expired");
+  assert.equal(await recover(q), "token_unavailable");
+});
+
+test("F1: a key fetch that never answers ends in token_unavailable at the time limit", async () => {
+  const hang = ((_: string, init?: RequestInit) => new Promise((_r, reject) => { init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)); })) as unknown as typeof fetch;
+  const check = tokenChecker({ audiences: { google: ["g-aud"], apple: ["a-aud"] }, fetch: hang, now: () => T0, fetchTimeoutMs: 30 } as TokenRules, refuseCode);
+  assert.equal(await within(check("google", token({ nonce: "n" }), "n").then(() => "ok", (e) => e.message)), "token_unavailable");
+});
+
+test("F2: concurrent and unknown-kid checks share one fetch, and an unknown kid fetches again only after the cooldown", async () => {
+  let fetches = 0, at = T0;
+  const counting = (async (url: string) => { fetches++; await new Promise((r) => setTimeout(r, 5)); return fakeFetch(url); }) as unknown as typeof fetch;
+  const check = tokenChecker({ audiences: { google: ["g-aud"], apple: ["a-aud"] }, fetch: counting, now: () => at }, refuseCode) as ReturnType<typeof tokenChecker> & { warm?: (p: "google", kid?: string) => Promise<void> };
+  const run = (kid: string) => check("google", token({ nonce: "n", kid }, at), "n").then(() => "ok", (e) => e.message as string);
+  const many = async (kid: string) => [...new Set(await Promise.all(Array.from({ length: 50 }, () => run(kid))))];
+  assert.deepEqual(await many("k1"), ["ok"]); assert.equal(fetches, 1, "an empty cache: one fetch");
+  assert.deepEqual(await many("nope"), ["token_invalid"]); await check.warm?.("google", "nope"); assert.equal(fetches, 1, "within the cooldown: none");
+  at += 30_000;
+  assert.deepEqual(await many("nope"), ["token_invalid"]); assert.equal(fetches, 2, "after it: one");
+  await Promise.all(Array.from({ length: 50 }, () => check.warm!("google", "nope"))); assert.equal(fetches, 2);
+  at += 30_000;
+  await Promise.all(Array.from({ length: 50 }, () => check.warm!("google", "nope"))); assert.equal(fetches, 3);
+});
+
+test("F2: inside the queue an unknown kid does not fetch again for a request that was warmed", async () => {
+  let fetches = 0;
+  const s = setup({}, (async (url: string) => { fetches++; return fakeFetch(url); }) as unknown as typeof fetch);
+  for (let i = 0; i < 20; i++) assert.equal((await googleCreate(s, fresh(), "nope")).body.error, "token_invalid");
+  assert.equal(fetches, 1);
+});
+
+test("F3: verify and me read the team record once, and a day's first request still keeps lastActive", async () => {
+  const s = setup();
+  const rep = await create(s);
+  let reads = 0;
+  const record = s.store.record.bind(s.store);
+  s.store.record = ((k: string) => { if (k === "team:" + rep.team) reads++; return record(k); }) as typeof s.store.record;
+  await s.teams.verify(signedReq(rep.d, "/p/x", {}, s.clock.t));
+  assert.equal(reads, 1, "verify");
+  reads = 0;
+  assert.equal((await s.call(rep.d, "team/me")).status, 200);
+  assert.equal(reads, 1, "me");
+  s.clock.t += 86_400_000;
+  await s.teams.verify(signedReq(rep.d, "/p/x", {}, s.clock.t));
+  assert.equal((record("team:" + rep.team) as any).lastActive, Math.floor(s.clock.t / 86_400_000) * 86_400_000);
+});
+
+test("F4: me, leave and delete read only their own team's members", async () => {
+  const s = setup();
+  const { rep, bob, carol } = await team3(s);
+  const other = await create(s, "zed");
+  const prefixes: string[] = [];
+  const records = s.store.records.bind(s.store);
+  s.store.records = ((p: string) => { prefixes.push(p); return records(p); }) as typeof s.store.records;
+  const members = async () => ((await s.call(rep.d, "team/me")).body.members as { member: string }[]).map((m) => m.member).sort();
+  assert.deepEqual(await members(), [rep.entry, bob.entry, carol.entry].sort());
+  await s.store.write({ set: [], delete: [], put: [[`name:${rep.team}:${sha("orphan")}`, { entry: rid() }]] });
+  assert.deepEqual(await members(), [rep.entry, bob.entry, carol.entry].sort(), "a name with no member record is skipped");
+  assert.equal((await s.call(rep.d, "team/leave")).body.error, "last_representative");
+  assert.equal((await s.call(rep.d, "team/delete")).status, 200);
+  assert.ok(!prefixes.includes("member:"), "no scan of every team's members");
+  assert.deepEqual([...records("name:" + rep.team + ":")], []);
+  assert.deepEqual([...records("member:")].map(([k]) => k), ["member:" + other.entry]);
+  assert.equal(await s.store.keyhole(bob.d.pub), undefined);
+  assert.equal((await s.call(other.d, "team/leave")).body.deleted, true);
+  assert.ok(!prefixes.includes("member:"));
+});
+

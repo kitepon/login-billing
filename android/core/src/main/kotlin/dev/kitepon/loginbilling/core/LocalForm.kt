@@ -235,15 +235,15 @@ class LocalForm(
     suspend fun recoverParent(provider: String, client: KeyholeClient): KeyholeEntry {
         val keys = keyholes?.keys ?: throw LoginBillingException("no_key")
         keys.requireStoreCapable()
-        val pub = keys.current()?.pub() ?: throw LoginBillingException("no_key")
+        val pub = withContext(Dispatchers.IO) { keys.current()?.pub() } ?: throw LoginBillingException("no_key")
         val before = client.recovery(pub)
         // 1.71: already parent and this key's account is the kept sign-in: as before, no sheet.
         if (before.role == "parent") {
             val own = synchronized(lock) { kept() }?.let { k -> k.str("p")?.let { p -> k.str("sub")?.let { p to it } } }
-            if (own != null && keys.keptFor(own.first, own.second)?.pub() == pub) return before.result()
+            if (own != null && withContext(Dispatchers.IO) { keys.keptFor(own.first, own.second)?.pub() } == pub) return before.result()
         }
         val (_, claims) = identify(provider, localNonce("lbk1-recover", Binding.b64u(randomBytes(16))))
-        if (keys.keptFor(provider, claims.sub)?.pub() != pub) throw LoginBillingException("other_account")
+        if (withContext(Dispatchers.IO) { keys.keptFor(provider, claims.sub)?.pub() } != pub) throw LoginBillingException("other_account")
         // 1.71: the checked sign-in is kept (also when the server already shows parent: a device promoted before this repair).
         val entry = if (before.role == "parent") before.result() else client.recover(before, pub, provider, claims.sub)
         synchronized(lock) { if (!isKept(provider, claims.sub)) { endOpen(); setKept(provider, claims.sub) } }
@@ -267,13 +267,15 @@ class LocalForm(
             verifyIdentityToken(code.token, provider, jwks.keys(provider), config.audiences, code.identityNonce, clock.instant()).sub
         }
         val kh = keyholes ?: throw LoginBillingException("no_key")
-        val pub = kh.keys.keptFor(provider, subject)?.pub() ?: throw LoginBillingException("other_account")
+        val pub = withContext(Dispatchers.IO) { kh.keys.keptFor(provider, subject)?.pub() } ?: throw LoginBillingException("other_account")
         if (!confirm(role)) return null
         val nonce = Keyholes.addNonce(code.qr.id, pub) ?: throw LoginBillingException("no_key")
         val (token, own) = identify(provider, nonce)
-        val signer = kh.keys.keptFor(provider, subject)?.takeIf { own.sub == subject && it.pub() == pub }
-            ?: throw LoginBillingException("other_account")
-        val add = Keyholes.signAdd(kh.appId, signer, target, role, clock.millis())
+        val add = withContext(Dispatchers.IO) {
+            val signer = kh.keys.keptFor(provider, subject)?.takeIf { own.sub == subject && it.pub() == pub }
+                ?: throw LoginBillingException("other_account")
+            Keyholes.signAdd(kh.appId, signer, target, role, clock.millis())
+        }
         val reply = buildJsonObject {
             put("v", 1); put("id", code.qr.id); put("s", "none"); put("pt", token)
             put("add", wireJson.encodeToJsonElement(Add.serializer(), add))
@@ -340,7 +342,7 @@ class LocalForm(
                 if (buildCode("") == null) throw LoginBillingException("bad_request")
                 val (proof, verified) = identify(provider, codeIdentityNonce(id, pub, role))
                 if (current !== open || !listener.isOpen()) throw LoginBillingException("request_gone")
-                if (verified.sub != sub || keyholes?.keys?.keptFor(provider, sub)?.pub() != pub) throw LoginBillingException("other_account")
+                if (verified.sub != sub || withContext(Dispatchers.IO) { keyholes?.keys?.keptFor(provider, sub)?.pub() } != pub) throw LoginBillingException("other_account")
                 buildCode(proof) ?: throw LoginBillingException("bad_request")
             }
         } catch (e: Throwable) {
@@ -458,7 +460,7 @@ class LocalForm(
         return LocalPaid(p.productId, until, "google")
     }
 
-    /** The kept reply checked again against now (call at every app opening); null when none or ended, or no sign-in is kept (1.40): then make a new request. */
+    /** Blocking (the key store, signature checks): on Android call it off the UI thread. The kept reply checked again against now (call at every app opening); null when none or ended, or no sign-in is kept (1.40): then make a new request. */
     fun paidUntil(): LocalPaid? {
         val k = kept() ?: return null
         // 1.40: a paid record never pays without its sign-in (1.31: a sign-out always leaves the device signed out).

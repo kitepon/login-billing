@@ -1,6 +1,10 @@
 package dev.kitepon.loginbilling.core
 
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import mockwebserver3.MockResponse
+import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
@@ -240,6 +244,27 @@ class KeyholeClientTest : ServerTest() {
         client.start()
         val m = Regex("k=(\\S+)").find(server.takeRequest().headers[KEYHOLE_HEADER]!!)!!
         assertEquals(fresh.pub(), m.groupValues[1])
+    }
+
+    // F10: the switch pre-signs the old key's leave and does not wait for its answer.
+    @Test fun switchingAccountDoesNotWaitForTheOldKeysLeave() = runBlocking {
+        server.enqueue(MockResponse.Builder().code(200).body("{}").headersDelay(4, TimeUnit.SECONDS).build())
+        val started = System.nanoTime()
+        val fresh = keys.switchTo("google", "sub-2") { client.leave() }
+        val ms = (System.nanoTime() - started) / 1_000_000
+        assertTrue("waited $ms ms for the leave", ms < 2_000)
+        assertEquals(fresh.pub(), keys.current()!!.pub()) // the background leave deletes nothing of the new account
+        val req = server.takeRequest(10, TimeUnit.SECONDS)!!
+        assertEquals("/auth/v1/keys/leave", req.url.encodedPath)
+        signed(req) // the old key
+        assertEquals("{}", req.body!!.utf8())
+        assertNull(server.takeRequest(500, TimeUnit.MILLISECONDS)) // sent once: the nonce is never reused
+    }
+
+    @Test fun aLeaveThatNeverAnswersDoesNotHoldTheSwitch() = runBlocking {
+        val hung = KeyholeClient(origin, appId, keys, WireClient(server.url("/auth/v1").toString(), WireTransport { _, _, _, _ -> awaitCancellation() }), clock)
+        val fresh = withTimeout(2_000) { keys.switchTo("google", "sub-2") { hung.leave() } }
+        assertNotEquals(pub, fresh.pub())
     }
 
     @Test fun aProductsOwnCallRefusedForTheTimeGivesTheServerTimeBackAndTheNextHeaderIsSignedWithIt() {

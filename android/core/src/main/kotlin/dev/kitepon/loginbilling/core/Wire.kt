@@ -79,6 +79,9 @@ class WireClient private constructor(baseUrl: String, private val timeoutMs: Int
     constructor(baseUrl: String, timeoutMs: Int = 15_000) : this(baseUrl, timeoutMs, null)
     constructor(baseUrl: String, transport: WireTransport) : this(baseUrl, 15_000, transport)
 
+    /** The same wire with its socket timeouts no longer than [ms]. */
+    internal fun atMost(ms: Int) = WireClient(base, minOf(timeoutMs, ms), transport)
+
     private val base = baseUrl.trimEnd('/')
     private val baseOrigin = originOf(base)?.takeIf {
         val u = URI(base)
