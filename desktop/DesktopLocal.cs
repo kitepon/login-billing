@@ -250,6 +250,7 @@ public sealed class DesktopLocal
         int started;
         lock (gate) started = generation; // F6: a sign-out or a sign-in of another account during the sheet changes this
         var (token, claims) = provider == "google" ? await GoogleTokenAsync(LocalProofs.Nonce("lbl2", id), openBrowser, ct).ConfigureAwait(false) : await AppleTokenAsync(LocalProofs.Nonce("lbl2", id), openBrowser, ct).ConfigureAwait(false);
+        lock (gate) if (generation != started) throw new LoginBillingException("request_gone"); // SEC-293: before the key is switched
         // 1.48 (11.2): after the token verified, the key of this sign-in's account (another account leaves first); its pub is the hello's k. 1.48 K2: h covers k and r too.
         var pub = await SwitchKeyAsync(provider, claims.Sub, ct).ConfigureAwait(false);
         var role = pub is null ? null : "child"; // never a parent: a Windows or Linux device cannot hold the paid role

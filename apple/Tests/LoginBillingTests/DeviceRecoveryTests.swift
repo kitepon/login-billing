@@ -39,6 +39,19 @@ struct DeviceRecoveryTests {
         #expect(try await form.keptSignIn() == nil)
 
         sub.value = "acct-1"
+        // SEC-293: overtaken by a sign-out during the sheet: no recovery, nothing kept, and a request switches no key
+        let spare = DeviceKeys(store: InMemoryPassStore())
+        for (keys, recovering) in [(childKey, true), (spare, false)] {
+            let box = Locked<LocalForm?>(nil)
+            let late = LF.device(clock: clock, keyholes: try LocalKeyholes(appId: E2E.appId, keys: keys), jwks: { _ in try? await box.value?.signOutLocal(); return LF.idp.jwks })
+            box.value = late
+            #expect(await errorCode {
+                if recovering { _ = try await late.recoverParent(provider, using: child) } else { _ = try await late.makeRequest(provider: provider) }
+            } == "request_gone")
+            #expect(try await late.keptSignIn() == nil)
+        }
+        #expect(try await child.me().role == .child)
+        #expect(try spare.publicKey() == nil)
         #expect(try await form.recoverParent(provider, using: child) == KeyholeEntry(entry: entry, role: .parent))
         #expect(try childKey.publicKey() == childPub)
         // 1.71: the checked sign-in is kept; already parent with that account kept returns with no sheet (another account's sheet would fail)

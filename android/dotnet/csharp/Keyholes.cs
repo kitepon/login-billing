@@ -33,7 +33,7 @@ public sealed class Keyholes
         kh = Calls.Make(() => new DotnetKeyholes(context.ApplicationContext ?? context, baseUrl, appId, storageName));
     }
 
-    /// <summary>Uses the product's existing cookie jar on the configured HTTPS origin. The optional authorization callback supplies that origin's current credential.</summary>
+    /// <summary>Uses the product's existing cookie jar on the configured origin (https, or plain http on a loopback or private-LAN host, where the cookie and Authorization value are readable on the LAN). The optional authorization callback supplies that origin's current credential.</summary>
     public Keyholes(Context context, string baseUrl, string appId, string? storageName, CookieContainer sessionCookies,
         Func<Uri, AuthenticationHeaderValue?>? authorization = null)
     {

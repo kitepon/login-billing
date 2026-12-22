@@ -430,6 +430,23 @@ class TeamTest : ServerTest() {
     private val dk2 = ByteArray(32) { 0x72 }
     private fun keyServer() = answer("team/key", """{"keys":[{"n":1,"key":"${Keyholes.b64u(dk1)}"},{"n":2,"key":"${Keyholes.b64u(dk2)}"}]}""")
 
+    @Test fun dataKeysOvertakenByAWipeAreNotKept() = runBlocking {
+        joined()
+        for (end in listOf<() -> Unit>({ client.wipe() }, { client.wipe(team) })) {
+            routes["team/key"] = { end(); reply(200, """{"keys":[{"n":1,"key":"${b64s(32, 0x71)}"}]}""") }
+            assertEquals(emptyList<Int>(), client.dataKeys(team))
+            assertWiped()
+            assertEquals("no_data_key", failure { client.seal(team, "c", byteArrayOf(1)) }.code)
+        }
+    }
+
+    @Test fun teamRoutesRefusePlainHttpOnAPrivateLan() {
+        for (bad in listOf("http://192.168.1.10:8080", "http://10.0.0.5", "http://mybox.local")) {
+            assertEquals(bad, "bad_request", try { TeamClient(bad, appId, keys, WireClient(bad)); "none" } catch (e: LoginBillingException) { e.code })
+        }
+        for (ok in listOf("http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080", "https://192.168.1.10")) TeamClient(ok, appId, keys, WireClient(ok))
+    }
+
     @Test fun dataKeysSealOpenAndResealUnderTheRightVersions() = runBlocking {
         joined(); keyServer()
         assertEquals("no_data_key", failure { client.seal(team, "rec-1", byteArrayOf(1)) }.code)

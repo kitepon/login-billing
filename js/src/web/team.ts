@@ -247,6 +247,8 @@ type Adopt = (entry: string) => Promise<void>;
 export class TeamDevice {
   private readonly doFetch: typeof fetch;
   private readonly dk = new Map<string, Map<number, Uint8Array>>();
+  private wipedAll = 0;
+  private readonly wipedTeam = new Map<string, number>();
   private offsetMs = 0;
   constructor(readonly appId: string, private readonly store: TeamKeyStore, private readonly options: TeamDeviceOptions) {
     checkBaseUrl(options.teamUrl); checkBaseUrl(options.keysUrl);
@@ -559,6 +561,7 @@ export class TeamDevice {
 
   /** team/key: the live versions replace what was held; answers their numbers. */
   async dataKeys(team: string): Promise<number[]> {
+    const mark = this.wipeMark(team);
     const a = await this.call(team, "key");
     const got = new Map<number, Uint8Array>();
     for (const k of Array.isArray(a.keys) ? (a.keys as { n?: unknown; key?: unknown }[]) : []) {
@@ -567,17 +570,25 @@ export class TeamDevice {
       got.set(k.n, key);
     }
     if (!got.size) throw new BrowserError("bad_response");
-    this.wipe(team);
+    // SEC-293: an answer overtaken by a wipe, leave or forget is zeroed and not kept
+    if (this.wipeMark(team) !== mark) { got.forEach((b) => b.fill(0)); return []; }
+    this.clearHeld(team);
     this.dk.set(team, got);
     return [...got.keys()];
   }
 
+  private wipeMark(team: string): string { return `${this.wipedAll}.${this.wipedTeam.get(team) ?? 0}`; }
+
+  private clearHeld(team: string): void {
+    this.dk.get(team)?.forEach((b) => b.fill(0));
+    this.dk.delete(team);
+  }
+
   /** Zeroes the data keys of one team, or of all. */
   wipe(team?: string): void {
-    for (const t of team === undefined ? [...this.dk.keys()] : [team]) {
-      this.dk.get(t)?.forEach((b) => b.fill(0));
-      this.dk.delete(t);
-    }
+    if (team === undefined) this.wipedAll++;
+    else this.wipedTeam.set(team, (this.wipedTeam.get(team) ?? 0) + 1);
+    for (const t of team === undefined ? [...this.dk.keys()] : [team]) this.clearHeld(t);
   }
 
   private keyOf(team: string, n?: number): [number, Uint8Array] {

@@ -163,8 +163,10 @@ class TeamServerE2ETest {
             }
             var subject = "other"
             var cancel = false
+            var during: (() -> Unit)? = null
             val issue: suspend (String) -> String = { nonce ->
                 if (cancel) throw LoginBillingException("signin_cancelled")
+                during?.invoke()
                 token(subject, nonce, provider)
             }
             val cfg = LocalConfig(listOf("g-aud", "a-aud"), appleWeb = AppleWeb("a-aud", "https://example.test/return"))
@@ -180,6 +182,11 @@ class TeamServerE2ETest {
             assertEquals(childKey.pub(), childKeys.current()?.pub())
 
             subject = "same"
+            during = { form.signOutLocal() } // SEC-293: overtaken during the sheet: no recovery, nothing kept
+            assertEquals("request_gone", code { form.recoverParent(provider, child) })
+            during = null
+            assertEquals("child", child.me().role)
+            assertEquals(null, store.get())
             val recovered = form.recoverParent(provider, child)
             assertEquals(entry, recovered.entry)
             assertEquals("parent", recovered.role)
@@ -201,6 +208,12 @@ class TeamServerE2ETest {
             val target = newKeys.keyFor(provider, "same")
             val address = AddressSource { listOf(java.net.InetAddress.getByName("192.168.1.3")) }
             val wanting = LocalForm(cfg, GoogleTokenSource(issue), AppleTokenSource(issue), MemoryPassStore(), JwksFetcher { keySet }, addresses = address, clock = clock, keyholes = LocalKeyholes(appId, newKeys))
+            val spare = MemoryDeviceKeys(storeCapable = true)
+            val late = LocalForm(cfg, GoogleTokenSource(issue), AppleTokenSource(issue), MemoryPassStore(), JwksFetcher { keySet }, addresses = address, clock = clock, keyholes = LocalKeyholes(appId, spare))
+            during = { late.signOutLocal() } // SEC-293: the overtaken request switches no key
+            assertEquals("request_gone", code { late.makeRequest(provider) })
+            during = null
+            assertEquals(null, spare.current())
             val request = wanting.makeRequest(provider)
             val join = request.boundCode()
             assertEquals(null, request.code)

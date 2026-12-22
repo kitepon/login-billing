@@ -309,8 +309,10 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
         // The status a request is answered with (0: the connection is refused, the listener having closed on it).
         async Task<int> Code(Func<Task<HttpResponseMessage>> send) { try { return (int)(await send()).StatusCode; } catch (HttpRequestException) { return 0; } }
         // The person's browser: opens Google's or Apple's address, then the provider sends it back to the loopback return.
+        Action? duringSheet = null;
         async Task OpenBrowser(Uri u)
         {
+            duringSheet?.Invoke();
             if (u.Host == "appleid.apple.com")
             {
                 appleQuery = QueryOf(u);
@@ -431,6 +433,15 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                 var kc = LocalWire.ParseCode(bound);
                 Check(withKeys.Code is null && kc.DeviceKey == keys.Pub && kc.Role == role && kc.WantingAppId == "dev.example.kh" && bound.StartsWith(LocalWire.JoinPrefix + "dev.example.kh#lbc1:"), "1.60 local form: with keyholes the code carries the hello's dk and r (" + role + ") and the keyholes' app id");
             }
+        }
+
+        // SEC-293: a sign-out while the sheet is open ends the request before the device key is switched.
+        {
+            var keys = new DeviceKeys(new MemoryDeviceKeyStore());
+            var local = NewLocal(kh: new LocalKeyholes("dev.example.kh", keys));
+            duringSheet = local.SignOutLocal;
+            Check((await Fails(() => local.MakeRequestAsync("google", OpenBrowser))).Code == "request_gone" && keys.Pub is null, "SEC-293 local form: an overtaken request switches no key");
+            duringSheet = null;
         }
 
         // 1.60: the return link by TakeAsync: a phone-made link (the reply sealed under the request's key) is taken once, with the LAN's claim and accept's checks.

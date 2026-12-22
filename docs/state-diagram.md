@@ -29,6 +29,7 @@ Part names: JVM = JVM core (`android/core`, also used by android and .NET Androi
 | (none) | no private address | `unreachable_same_wifi` | (none) |
 | MAKING | the sheet or its token check fails (Apple's web return: `signin_cancelled`, `signin_failed` with Apple's code shown, never kept) | the listener closed, the error passed up | (none) |
 | MAKING | a sign-out, or a sign-in of another account, during the sheet (1.44 F6) | the listener closed, `request_gone`, nothing registered | (none) |
+| MAKING, or recoverParent waiting | the sheet returns after a sign-out or another account's sign-in | `request_gone` before the device key is switched; nothing kept, no `keys/recover` | (none) |
 | MAKING | the sheet done | registered, the 10 minutes start; JVM ends any earlier open request (`request_gone`) | LISTENING |
 | LISTENING | the last listening socket fails (1.44 F1) | `request_expired` | EXPIRED |
 | LISTENING | the first reply naming this request id | claimed | CHECKING |
@@ -185,6 +186,8 @@ States of one member entry: NONE (no entry), MEMBER (R parent, devices children)
 | RECOVERING | `team/cancel-recovery` by an older device key (not the note's newKey) | the new key removed, notes deleted, pending removal dropped, parent replaced (re-key) | MEMBER (exit of every recovery) |
 | RECOVERING | 30 days pass | the note is swept | MEMBER |
 | RECOVERING | `keys/others` by R (0.27.1: the recovering device asks for it in `recover(..., removeOthers)` before R is wiped) | `pendingOthers` recorded; becomes due at the recovery note's creation time plus `recoveryHoldHours`, even if the removal was requested later. The next team call or `sweep()` at or after that deadline executes it, removing every key but R's and the recovered device's; a device removed gets `not_signed_in` at once | RECOVERING, then MEMBER |
+| any | `keys/leave` by R, `keys/accept` by a key already in a team entry, `keys/admit` naming such a key | 403 `team_entry`, nothing changed | same |
+| any | a `dataKeys` answer arrives after `wipe`, leave, delete or `forget` (client) | zeroed, not kept, no version answered | same |
 | MEMBER | `team/rekey` by a device key that is no note's newKey | the parent and the secret replaced | MEMBER |
 | MEMBER | `team/remove` (representative: anyone but itself; administrator: members) or `team/leave` (not the last representative: `last_representative`, exit: `team/role` hand-over) | member, name, every keyhole of the entry deleted and `dk.rotatePending` set in one write; then the DK rotated (a failed rotation still answers 200; table below) | REMOVED |
 | MEMBER | `team/delete` (representative), the last member's `team/leave`, or `sweep()` when `rules.inactiveDays` have passed since both the last signed request and the writable-until date (0.28.1) | the whole team, its entries, invites, notes, counters and wrapped keys deleted in one write; event `team-deleted` | ENDED (nothing is kept) |
@@ -202,7 +205,7 @@ The data key after a removal (`rotatePending` is kept in the `team:` record, so 
 
 PENDING protects against using a removed member's key; exit: the next of those calls once the window answers.
 
-Guards and what each protects, each with its exit: `team_entry` (a team entry takes no other parent and no outside key through keys/accept or keys/admit; exit: join through `team/join`); `not_allowed`, `not_member` (rights; exit: ask a representative); `until_signer`, `until_invalid` (only the representative's device writes the date, never shortened; exit: the representative opens the app); `team_not_paid` (no new invitation while unpaid; exit: the representative renews); the 72 h hold measured from recovery-note creation (a stolen password cannot lock the owner out at once; exit: the hold ends, or an older device cancels). The 5-minute q renewal and the 10-minute q lifetime end by themselves.
+Guards and what each protects, each with its exit: `team_entry` (a team entry takes no other parent and no outside key through keys/accept or keys/admit; no keys route moves one of its keys out, and `keys/leave` by its parent R changes nothing; exit: `team/join`, `team/leave`, `team/remove`, `team/rekey`, `team/recover`); `not_allowed`, `not_member` (rights; exit: ask a representative); `until_signer`, `until_invalid` (only the representative's device writes the date, never shortened; exit: the representative opens the app); `team_not_paid` (no new invitation while unpaid; exit: the representative renews); the 72 h hold measured from recovery-note creation (a stolen password cannot lock the owner out at once; exit: the hold ends, or an older device cancels). The 5-minute q renewal and the 10-minute q lifetime end by themselves.
 
 ## 9. Standalone PC (contract 1.72 §13; pc/)
 The entitlement of one app on one PC through the direct channel. States are decided at each `check`; the only thing kept is the DPAPI state file.

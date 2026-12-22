@@ -300,6 +300,9 @@ public final class TeamClient: @unchecked Sendable {
     private let lock = NSLock()
     private var offset: Int64 = 0
     private var dataKeyList: [String: [Int: TeamSecret]] = [:]
+    private var wipedAll = 0
+    private var wipedTeam: [String: Int] = [:]
+    private func wipeMark(_ team: String) -> [Int] { [wipedAll, wipedTeam[team, default: 0]] } // under lock
     /// Tests only: told of every secret the client makes, to check it is zeroed.
     var onSecret: (@Sendable (TeamSecret) -> Void)?
 
@@ -310,7 +313,7 @@ public final class TeamClient: @unchecked Sendable {
 
     init(origin: URL, appId: String, store: PassStore, session: URLSession?, clock: @escaping @Sendable () -> Int64) throws {
         try Keyholes.validate(appId: appId)
-        let audience = try serverAudience(origin)
+        let audience = try teamAudience(origin)
         self.base = origin; self.audience = audience; self.appId = appId; self.clock = clock
         self.keys = TeamKeys(appId: appId, store: store)
         self.session = session ?? URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
@@ -533,10 +536,11 @@ public final class TeamClient: @unchecked Sendable {
 
     // MARK: the data key
 
-    /// Fetches the live data keys (team/key, over the product's TLS) into memory and answers their versions. They stay until wipe() or leave; a fetch replaces them.
+    /// Fetches the live data keys (team/key, over the product's TLS; plain http only to a loopback host) into memory and answers their versions. They stay until wipe() or leave; a fetch replaces them.
     @discardableResult
     public func dataKeys(_ team: String) async throws -> [Int] {
         struct Answer: Decodable { struct Key: Decodable { let n: Int, key: String }; let keys: [Key] }
+        let mark = lock.withLock { wipeMark(team) }
         let answer: Answer = try await signed(team, "team/key", Empty())
         var fresh: [Int: TeamSecret] = [:]
         for k in answer.keys {
@@ -548,13 +552,19 @@ public final class TeamClient: @unchecked Sendable {
             onSecret?(secret)
             fresh[k.n] = secret
         }
-        lock.withLock { dataKeyList.updateValue(fresh, forKey: team)?.values.forEach { $0.wipe() } }
-        return fresh.keys.sorted()
+        guard !fresh.isEmpty else { throw LoginBillingError(code: "bad_response") }
+        // SEC-293: an answer overtaken by a wipe, leave or delete is zeroed and not kept
+        return lock.withLock {
+            guard wipeMark(team) == mark else { fresh.values.forEach { $0.wipe() }; return [] }
+            dataKeyList.updateValue(fresh, forKey: team)?.values.forEach { $0.wipe() }
+            return fresh.keys.sorted()
+        }
     }
 
     /// Zeroes the data keys held in memory: of one team, or of every team.
     public func wipe(_ team: String? = nil) {
         lock.withLock {
+            if let team { wipedTeam[team, default: 0] += 1 } else { wipedAll += 1 }
             for t in dataKeyList.keys where team == nil || t == team { dataKeyList.removeValue(forKey: t)?.values.forEach { $0.wipe() } }
         }
     }

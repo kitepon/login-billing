@@ -548,6 +548,27 @@ func add(of s: Stub.Seen) throws -> Add { try JSONDecoder().decode(Add.self, fro
         #expect(throws: LoginBillingError(code: "no_data_key")) { _ = try c.seal(TV.team, context: "r", plain: Data("x".utf8)) }
     }
 
+    @Test(arguments: [false, true])
+    func anAnswerOvertakenByAWipeIsNotKept(_ oneTeam: Bool) async throws {
+        final class Box: @unchecked Sendable { var client: TeamClient? }
+        let box = Box(), k1 = TV.obj("lbd1")["dk"] as! String
+        let env = try makeEnv { _ in box.client?.wipe(oneTeam ? TV.team : nil); return .init(body: js(["keys": [["n": 1, "key": k1]]])) }
+        try enrolled(env)
+        box.client = env.client
+        #expect(try await env.client.dataKeys(TV.team) == [])
+        #expect(env.secrets.value.allSatisfy { $0.isZero })
+        #expect(throws: LoginBillingError(code: "no_data_key")) { _ = try env.client.seal(TV.team, context: "r", plain: Data("x".utf8)) }
+    }
+
+    @Test func teamRoutesRefusePlainHttpOnAPrivateLan() throws {
+        for bad in ["http://192.168.1.10:8080", "http://10.0.0.5", "http://mybox.local"] {
+            #expect(throws: LoginBillingError(code: "bad_request")) { _ = try TeamClient(origin: URL(string: bad)!, appId: TV.appId, store: ListStore()) }
+        }
+        for ok in ["http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080", "https://192.168.1.10"] {
+            _ = try TeamClient(origin: URL(string: ok)!, appId: TV.appId, store: ListStore())
+        }
+    }
+
     @Test func aSecondFetchZeroesTheFirstOnes() async throws {
         let env = try Self.env()
         try await env.client.dataKeys(TV.team)

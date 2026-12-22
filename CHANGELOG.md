@@ -3,6 +3,11 @@
 Release dates are the GitHub release dates (UTC). The public contract number is in parentheses. Every release is a development release; the releases page marks which one is accepted. Checksums are in each release's notes. Older entries are summarised from the tags and their pull requests.
 
 ## 0.31.13 (release candidate, not yet tagged or published; contract 1.76)
+Security:
+- Server: a team member's recovery key can no longer leave, or be moved out of, its team entry through `keys/leave`, `keys/accept` or `keys/admit` (403 `team_entry`); in earlier releases this could end cancel-recovery, re-key and later recovery.
+- Swift and Kotlin `TeamClient`: plain `http` is taken only for a loopback host; a private-LAN `http` origin is now `bad_request`.
+- A sign-out, wipe or forget that overtakes a waiting call is no longer undone by its answer (`dataKeys` then answers no version; `recoverParent` and `makeRequest` answer `request_gone` before switching the device key).
+
 Fixes (performance and concurrency):
 - Server: Apple and Google key fetches have a 10 s limit (503 `token_unavailable`), are shared by concurrent calls, refetch an unknown `kid` at most every 30 s, and run before the team queue; `team/recover` never fetches inside the queue.
 - Android and JVM: `TeamClient` runs its key store calls and device-key signatures on the IO dispatcher; the synchronous `header()` is to be called off the UI thread.

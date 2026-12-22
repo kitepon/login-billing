@@ -712,6 +712,13 @@ export function createTeams(config: TeamsConfig): Teams {
     const events: TeamEvent[] = [];
     let admitting: [string, NoteRec] | undefined;
     const teamPolicy: KeyholePolicy = async (route, { key, hole }, body) => {
+      // SEC-290: no keys route moves a key out of a team entry, and leave never removes the entry's parent (R)
+      const inTeam = async (h: typeof hole) => !!h && !!(await get<MemberRec>("member:" + h.entry));
+      if (route === "leave" && hole?.role === "parent" && await inTeam(hole)) return json(403, { error: "team_entry" });
+      if (route === "accept" || route === "admit") {
+        const add = readAdd(body); // first: a malformed body stays bad_request
+        if (await inTeam(hole) || (route === "admit" && await inTeam(await store.keyhole(add.key)))) return json(403, { error: "team_entry" });
+      }
       if (route === "accept") {
         const { role, signer } = readAdd(body);
         const into = await store.keyhole(signer);

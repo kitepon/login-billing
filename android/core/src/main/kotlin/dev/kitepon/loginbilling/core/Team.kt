@@ -273,6 +273,9 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
     private val random = SecureRandom()
     private val pending = Mutex()
     private val held = HashMap<String, Map<Int, ByteArray>>()
+    private var wipedAll = 0
+    private val wipedTeam = HashMap<String, Int>()
+    private fun wipeMark(team: String) = wipedAll to (wipedTeam[team] ?: 0) // under [held]
 
     /** Tests only: sees every buffer of key material the client makes, to check it is zeroed after use. */
     internal var trace: ((ByteArray) -> Unit)? = null
@@ -280,6 +283,7 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
     init {
         Keyholes.checkAppId(appId)
         val o = Keyholes.origin(origin) ?: throw LoginBillingException("bad_request")
+        if (!o.startsWith("https://") && !isLoopbackHost(java.net.URI(o).host)) throw LoginBillingException("bad_request")
         if (originOf(o) != http.origin) throw LoginBillingException("bad_request")
         ownOrigin = o
         caller = SignedCaller(o, appId, http, clock)
@@ -518,6 +522,7 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
 
     /** team/key: the live versions of the data key, kept in memory only until [wipe]; the versions, oldest first. */
     suspend fun dataKeys(team: String): List<Int> {
+        val mark = synchronized(held) { wipeMark(team) }
         val answer = call(team, "key")
         val fresh = HashMap<Int, ByteArray>()
         try {
@@ -529,12 +534,17 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
             }
             require(fresh.isNotEmpty())
         } catch (_: Exception) { fresh.values.forEach { it.fill(0) }; throw LoginBillingException("bad_response") }
-        synchronized(held) { held.put(team, fresh)?.values?.forEach { it.fill(0) } }
+        // SEC-293: an answer overtaken by a wipe, leave or delete is zeroed and not kept
+        synchronized(held) {
+            if (wipeMark(team) != mark) { fresh.values.forEach { it.fill(0) }; return emptyList() }
+            held.put(team, fresh)?.values?.forEach { it.fill(0) }
+        }
         return fresh.keys.sorted()
     }
 
     /** Zeroes the data keys of [team], or of every team. */
     fun wipe(team: String? = null) = synchronized(held) {
+        if (team == null) wipedAll++ else wipedTeam[team] = (wipedTeam[team] ?: 0) + 1
         for (t in if (team == null) held.keys.toList() else listOf(team)) held.remove(t)?.values?.forEach { it.fill(0) }
     }
 
