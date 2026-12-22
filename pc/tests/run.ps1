@@ -30,6 +30,10 @@ try {
   $env:LOCALAPPDATA = "$tmp\cpp"
   & "$Out\scenario.exe" "$Out\mock\steam_api64.dll" $url $pub $tok | Set-Content "$tmp\cpp.txt"
   if ($LASTEXITCODE) { $failed = $true; Write-Host "C++ scenario failed" }
+  New-Item -ItemType Directory -Force "$tmp\race" | Out-Null
+  $env:LOCALAPPDATA = "$tmp\race"
+  python "$PSScriptRoot\concurrency.py" --dll "$Out\login_billing_pc.dll" --pub $pub --token $tok
+  if ($LASTEXITCODE) { $failed = $true; Write-Host "concurrency test failed" }
   $env:LOCALAPPDATA = $real
 
   $py = Get-Content "$tmp\py.txt"; $cpp = Get-Content "$tmp\cpp.txt"; $gold = Get-Content "$PSScriptRoot\golden.txt"

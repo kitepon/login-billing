@@ -8,6 +8,7 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URLDecoder
 import java.security.SecureRandom
@@ -38,6 +39,7 @@ class LoopbackReturn : Closeable {
                 // Short accepts, so a cancelled wait ends within a second.
                 socket.soTimeout = left.coerceAtMost(1000).toInt().coerceAtLeast(1)
                 val conn = try { socket.accept() } catch (_: SocketTimeoutException) { ensureActive(); continue }
+                    catch (e: SocketException) { if (!socket.isClosed) throw e; ensureActive(); return@withContext null }
                 val params = conn.use { c ->
                     // A connection that sends no request in time (5 s in all, 1.34) or goes away (a browser's spare socket) is not the return: drop it and wait on.
                     val req = try { readRequest(c) } catch (_: IOException) { return@use null }

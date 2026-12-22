@@ -2,6 +2,20 @@
 
 Release dates are the GitHub release dates (UTC). The public contract number is in parentheses. Every release is a development release; the releases page marks which one is accepted. Checksums are in each release's notes. Older entries are summarised from the tags and their pull requests.
 
+## 0.31.13 (release candidate, not yet tagged or published; contract 1.76)
+Fixes (performance and concurrency):
+- Server: Apple and Google key fetches have a 10 s limit (503 `token_unavailable`), are shared by concurrent calls, refetch an unknown `kid` at most every 30 s, and run before the team queue.
+- Server: a team request reads the team record once; `team/me`, leave and delete find members through the team's name records; a due data key rotation runs once; a key in use is never zeroed by the cache.
+- Android and JVM: the loopback socket closes as soon as the Auth Tab ends; the Google token exchange and the key store reads and signatures of suspend calls run on the IO dispatcher.
+- Account switch (Swift, Kotlin, .NET Android): `KeyholeClient` leave no longer waits for the server; it is signed with the old key and sent in the background (10 s at most, no `time_off` retry), and `leave` returns before the server answers.
+- Local form (Kotlin): the reply's connection tries the address that answered the hello first.
+- PC core: activation no longer holds the handle's lock during the network call; an activation overtaken by a later clear or activation saves nothing.
+
+Behaviour changes:
+- Server: the member list of `team/me` is in no promised order; `withDataKey` zeroes the key copy it gave after the callback ends.
+
+Documentation: `provider_unsupported` for Kotlin Google without a token source, the real time limits of the same-network try, and calling `header()` / `paidUntil()` off the UI thread.
+
 ## 0.31.12 (release candidate, not yet tagged or published; contract 1.76)
 Fixes:
 - Swift: a Keychain read failure is reported, never taken for signed out, and no longer deletes the paid record. Desktop: a failed write of the joined device's sign-in is reported.

@@ -83,6 +83,16 @@ class AppleWebAuthTabTest {
     }
 
 
+    // F6: once the tab has answered, the loopback accept (up to 1 s) is not waited for.
+    @Test fun theTabsAnswerDoesNotWaitForTheLoopbackAccept() = runBlocking {
+        for (answer in listOf<(String) -> AuthTabResult>({ AuthTabResult.Returned(fragment("id_token" to "t", "state" to stateOf(it))) }, { AuthTabResult.Cancelled }, { AuthTabResult.Failed(2) })) {
+            var answered = 0L
+            runCatching { source({ url, _, _ -> kotlinx.coroutines.delay(100); answered = System.nanoTime(); answer(url) }).token("N") }
+            val ms = (System.nanoTime() - answered) / 1_000_000
+            assertTrue("waited $ms ms after the tab answered", ms < 500)
+        }
+    }
+
     @Test fun aFailedAuthTabEndsAtOnceWithoutASecondTabAndLogsOnlyTheCode() {
         val lines = ArrayList<String>(); var opened = false
         val started = System.nanoTime()

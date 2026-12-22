@@ -1,4 +1,4 @@
-# State diagram (library 0.31.12, contract 1.76)
+# State diagram (library 0.31.13, contract 1.76)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -196,7 +196,7 @@ The data key after a removal (`rotatePending` is kept in the `team:` record, so 
 | State | Event | Does | Next |
 |---|---|---|---|
 | CURRENT | `team/remove` or `team/leave` (not the last member) | removal and `rotatePending` in one write; rotation tried at once | CURRENT (version n+1), or PENDING when the window fails |
-| PENDING | `team/key`, `withDataKey`, `seal`, `open`, `reseal` | rotates first; window down: `window_unavailable`, the old key is not used | CURRENT, or PENDING |
+| PENDING | `team/key`, `withDataKey`, `seal`, `open`, `reseal` | rotates first, once (due is checked again under the set's or team's lock); window down: `window_unavailable`, the old key is not used | CURRENT, or PENDING |
 | PENDING | `sweep()` | rotates without waiting for `rotateDays` | CURRENT, or PENDING |
 | PENDING | `team/delete`, the last member's `team/leave` | the team and its keys are deleted | ENDED |
 
@@ -227,6 +227,6 @@ Guards and what each protects, each with its exit: `storage_error` (the state fo
 | UNBOUND | `ensureUnboundKey` | gives the same key | UNBOUND |
 | UNBOUND | first sign-in as any account | the same key's account text becomes the account hash; no `leave`, no new key | BOUND(account) |
 | BOUND(a) | sign-in as `a`, `ensureUnboundKey` | the same key | BOUND(a) |
-| BOUND(a) | sign-in as another account | `leave` (a failure never holds it back), the key is deleted, a new key is made | BOUND(b) |
+| BOUND(a) | sign-in as another account | `leave` (0.31.13: the library's KeyholeClient `leave` signs `keys/leave` with the old key and sends it in the background, 10 s at most, no `time_off` retry; a failure never holds the switch back), the key is deleted, a new key is made | BOUND(b) |
 | any | `deleteKey` | the key goes (nothing kept is no error) | NONE |
 Guards and what each protects, each with its exit: `parent_unsupported` (a key store that cannot be a parent makes no unbound key; protects a Linux or browser key from becoming a parent; exit: it is never asked, the child path is open); `account_changed` (a bound key is never silently rebound to another account; protects the entry of the first account; exit: `switchTo` leaves first); `key_store_unavailable` (the key file or Keystore cannot be read or written; protects the old keyhole from being orphaned by a new key; exit: `deleteKey`, then start again). A stop between the three writes of the Swift bind is safe: before the pointer is written the key is still read as unbound and the next `use` binds it again; after it, the key is bound and `deleteKey` also removes a leftover old item.

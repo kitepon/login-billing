@@ -1,5 +1,12 @@
 package dev.kitepon.loginbilling.core
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -11,6 +18,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.security.SecureRandom
 import java.time.Clock
+import kotlin.coroutines.coroutineContext
 
 @Serializable
 internal class KeyholeRecovery(val entry: String, val role: String, val parent: String? = null, val parents: List<String>? = null) {
@@ -36,6 +44,7 @@ class KeyholeClient(origin: String, private val appId: String, private val keys:
     /**
      * For a product's own HTTP stack: the [KEYHOLE_HEADER] value for a request of [method] to [url] with [body] (null for none), signed now.
      * Null for any other origin than the configured one, and while no key is kept.
+     * Blocking (the key store reads and signs): on Android call it off the UI thread.
      */
     fun header(method: String, url: String, body: ByteArray? = null): String? {
         if (Keyholes.origin(url) != origin) return null
@@ -60,13 +69,14 @@ class KeyholeClient(origin: String, private val appId: String, private val keys:
     suspend fun me(): KeyholeEntry = entry(post("me", JsonObject(emptyMap())))
 
     internal suspend fun recovery(pub: String): KeyholeRecovery {
-        val answer = caller.post("keys/recovery", { JsonObject(emptyMap()) }, recoveryKey(pub))
+        val answer = caller.post("keys/recovery", { JsonObject(emptyMap()) }, withContext(Dispatchers.IO) { recoveryKey(pub) })
         return try {
             wireJson.decodeFromJsonElement(KeyholeRecovery.serializer(), answer)
         } catch (_: IllegalArgumentException) { throw LoginBillingException("bad_response") }
     }
 
     internal suspend fun recover(snapshot: KeyholeRecovery, pub: String, provider: String, subject: String): KeyholeEntry {
+        val key = withContext(Dispatchers.IO) { recoveryKey(pub) }
         val answer = caller.post("keys/recover", {
             buildJsonObject {
                 put("entry", snapshot.entry)
@@ -74,7 +84,7 @@ class KeyholeClient(origin: String, private val appId: String, private val keys:
                 if (parents.size <= 1) put("parent", parents.firstOrNull()?.let(::JsonPrimitive) ?: JsonNull)
                 else put("parents", JsonArray(parents.map(::JsonPrimitive)))
             }
-        }, recoveryKey(pub)) {
+        }, key) {
             keys.keptFor(provider, subject)?.takeIf { it.pub() == pub } ?: throw LoginBillingException("account_changed")
         }
         return entry(answer)
@@ -103,20 +113,28 @@ class KeyholeClient(origin: String, private val appId: String, private val keys:
      * A failed call is not an error here (the keyhole stays on the server until a parent signs the device out); a key that cannot be deleted is key_store_unavailable.
      */
     suspend fun leave(): Boolean = try {
-        post("leave", JsonObject(emptyMap()))
+        if (coroutineContext[LeaveInBackground] == null) post("leave", JsonObject(emptyMap()))
+        else {
+            // An account switch: signed now, while the old key is there; sent once, and any failure leaves the keyhole as above.
+            val send = caller.presign("keys/leave", JsonObject(emptyMap()), currentKey())
+            background.launch { runCatching { withTimeout(10_000) { send() } } }
+        }
         true
     } catch (_: LoginBillingException) {
         false
     } finally {
-        keys.deleteKey()
+        withContext(NonCancellable + Dispatchers.IO) { keys.deleteKey() }
     }
 
     private fun entry(answer: JsonObject): KeyholeEntry =
         try { wireJson.decodeFromJsonElement(KeyholeEntry.serializer(), answer) } catch (_: IllegalArgumentException) { throw LoginBillingException("bad_response") }
 
     /** One signed POST of [body] to keys/[route]. */
-    private suspend fun post(route: String, body: JsonObject): JsonObject =
-        caller.post("keys/$route", { body }, keys.current() ?: throw LoginBillingException("not_signed_in"))
+    private suspend fun post(route: String, body: JsonObject): JsonObject = caller.post("keys/$route", { body }, currentKey())
+
+    private suspend fun currentKey(): DeviceKey = withContext(Dispatchers.IO) { keys.current() } ?: throw LoginBillingException("not_signed_in")
+
+    private companion object { val background = CoroutineScope(SupervisorJob() + Dispatchers.IO) }
 }
 
 /**
@@ -150,7 +168,8 @@ internal class SignedCaller(private val origin: String, private val appId: Strin
         var retried = false
         while (true) {
             val text = wireJson.encodeToString(JsonObject.serializer(), body())
-            val r = http.request(url, "POST", text, headers = mapOf(KEYHOLE_HEADER to sign(signingKey?.invoke() ?: key, "POST", path, text.toByteArray(Charsets.UTF_8), nonce ?: newNonce())))
+            val headers = withContext(Dispatchers.IO) { mapOf(KEYHOLE_HEADER to sign(signingKey?.invoke() ?: key, "POST", path, text.toByteArray(Charsets.UTF_8), nonce ?: newNonce())) }
+            val r = http.request(url, "POST", text, headers = headers)
             if (r.status in 200..299) {
                 return try { wireJson.parseToJsonElement(r.body) as? JsonObject } catch (_: IllegalArgumentException) { null } ?: throw LoginBillingException("bad_response", r.status)
             }
@@ -160,6 +179,16 @@ internal class SignedCaller(private val origin: String, private val appId: Strin
             useServerTime(serverNow)
             retried = true
         }
+    }
+
+    /** One POST to [route] signed with [key] now; the returned call sends it, once, later (no time_off retry: the key may be gone by then). */
+    suspend fun presign(route: String, body: JsonObject, key: DeviceKey): suspend () -> Unit {
+        val url = http.urlOf(route)
+        val path = Keyholes.pathOf(url) ?: throw LoginBillingException("bad_request")
+        val text = wireJson.encodeToString(JsonObject.serializer(), body)
+        val headers = withContext(Dispatchers.IO) { mapOf(KEYHOLE_HEADER to sign(key, "POST", path, text.toByteArray(Charsets.UTF_8))) }
+        val wire = http.atMost(10_000) // a blocking connect or read cannot be cancelled: the socket itself is bounded
+        return { wire.request(url, "POST", text, headers = headers) }
     }
 
     private fun serverNow(body: String): Long? =

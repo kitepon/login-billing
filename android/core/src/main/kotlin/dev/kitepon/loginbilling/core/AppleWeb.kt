@@ -60,10 +60,15 @@ fun appleWebTokens(web: AppleWeb, openBrowser: (String) -> Unit, timeout: Durati
                     is AuthTabResult.Failed -> { log("login-billing apple auth tab failed code=" + ended.code); throw LoginBillingException("return_not_received") }
                 }
             }
-            select<Map<String, String>?> {
-                loop.onAwait { it }
-                tab.onAwait { it ?: loop.await() }
-            }.also { loop.cancel(); tab.cancel() }
+            try {
+                select<Map<String, String>?> {
+                    loop.onAwait { it }
+                    tab.onAwait { it ?: loop.await() }
+                }
+            } finally {
+                // Closing the socket ends its accept at once; cancelling alone is noticed only when the accept times out (up to 1 s).
+                loop.cancel(); tab.cancel(); ret.close()
+            }
         } ?: throw LoginBillingException("return_not_received")
         log(appleReturnLine(clock.instant(), back))
         back["error"]?.takeIf { it.isNotEmpty() }?.let { e ->

@@ -149,7 +149,7 @@ public sealed class LocalForm(Context context, string serverClientId, LocalConfi
     public async Task<LocalOutcome> TakeAsync(string text) =>
         JsonSerializer.Deserialize((await Calls.Call(cb => lf.Take(text, cb)))!, Wire.Default.LocalOutcome)!;
 
-    /// <summary>The kept reply checked again against now (call at every app opening); null when none or ended: make a new request.</summary>
+    /// <summary>The kept reply checked again against now (call at every app opening); null when none or ended: make a new request. Blocking (the Keystore): call it off the UI thread.</summary>
     public LocalPaid? PaidUntil() => lf.PaidUntilJson() is { } json ? JsonSerializer.Deserialize(json, Wire.Default.LocalPaid) : null;
 
     /// <summary>1.48 11.10: whether this device is signed in, with which provider, and the account's hash; null when no sign-in is kept.</summary>

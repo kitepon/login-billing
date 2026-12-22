@@ -27,6 +27,7 @@ struct lb_pc_handle_s {
   uint32_t steam_app = 0, steam_demo = 0;
   std::vector<lbpc_key> keys;
   std::mutex mu; // one call at a time per handle: the state file is read, changed and replaced as a unit
+  uint64_t seq = 0, applied = 0; // under mu: activate calls go to the server outside it, so one that a later clear or activation overtook must not save
 };
 
 namespace {
@@ -269,8 +270,8 @@ LB_PC_API lb_pc_status_t lb_pc_activate(lb_pc_handle_t h, const char *code, lb_p
   if (!h || !out || !code || !*code || std::strlen(code) > 512) return LB_PC_INVALID_ARG;
   if (h->channel != LB_CH_DIRECT) return LB_PC_UNSUPPORTED_CHANNEL;
   try {
-    std::lock_guard<std::mutex> g(h->mu);
-    std::string license; bool online = false;
+    std::string license; bool online = false; uint64_t mine;
+    { std::lock_guard<std::mutex> g(h->mu); mine = ++h->seq; }
     if (std::strncmp(code, "lbp5.", 5) == 0) license = code;
     else {
       if (h->activate_url.empty()) return LB_PC_BAD_CONFIG;
@@ -281,11 +282,15 @@ LB_PC_API lb_pc_status_t lb_pc_activate(lb_pc_handle_t h, const char *code, lb_p
     if (license.size() >= sizeof(lbpc_state::license) || lbpc_license_verify(license.c_str(), h->app_id.c_str(), h->keys.data(), h->keys.size()) != 0) return LB_PC_LICENSE_INVALID;
     std::wstring dir = state_dir(h->app_id);
     if (dir.empty()) return LB_PC_STORAGE_ERROR;
+    std::lock_guard<std::mutex> g(h->mu); // the network is behind: check is never held up by it
     lbpc_state st; int lr = load_state(dir, &st);
     if (lr == 2) return LB_PC_STORAGE_ERROR;
     if (lr == 1) { std::memset(&st, 0, sizeof st); st.trial_started_at = now_utc(); st.last_seen_at = st.trial_started_at; }
     std::strcpy(st.license, license.c_str());
-    if (!save_state(dir, st)) return LB_PC_STORAGE_ERROR;
+    if (mine > h->applied) {
+      if (!save_state(dir, st)) return LB_PC_STORAGE_ERROR;
+      h->applied = mine;
+    }
     lbpc_eval ev; lbpc_trial_eval(&st, now_utc(), h->trial_days, 1, &ev);
     fill(out, LB_ENT_OWNED, LB_CH_DIRECT, ev.trial_ends_at, 0, online ? 0 : 1);
     return LB_PC_OK;
@@ -297,6 +302,7 @@ LB_PC_API lb_pc_status_t lb_pc_clear_license(lb_pc_handle_t h) {
   if (h->channel != LB_CH_DIRECT) return LB_PC_UNSUPPORTED_CHANNEL;
   try {
     std::lock_guard<std::mutex> g(h->mu);
+    h->applied = ++h->seq; // an activation still on its way started before this clear: it saves nothing
     std::wstring dir = state_dir(h->app_id);
     if (dir.empty()) return LB_PC_STORAGE_ERROR;
     lbpc_state st; int lr = load_state(dir, &st);

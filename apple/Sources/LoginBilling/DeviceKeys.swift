@@ -18,6 +18,9 @@ public final class DeviceKeys: @unchecked Sendable {
         SHA256.hash(data: Data((provider + ":" + subject).utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// 0.31.13: true only inside the `leave` of an account switch: `KeyholeClient.leave` there signs with the old key and does not wait for the server.
+    @TaskLocal static var inSwitch = false
+
     private func item(_ hash: String) -> String { Self.current + ":" + hash }
 
     /// The kept key of the current account, nil when there is none (or the item is not a key).
@@ -58,11 +61,12 @@ public final class DeviceKeys: @unchecked Sendable {
 
     /// The key for this account, public key as base64url. The same account goes on with the same key. An unbound key (1.73) is bound to this account in place, with no leave. Another account: `leave` runs first
     /// (with the old key still in place; its error is ignored, the key goes anyway), then the old key is deleted and a new one made.
+    /// A `KeyholeClient.leave` called inside `leave` only signs there: it is sent in the background (10 s at most), so the switch does not wait for the server.
     public func use(provider: String, subject: String, leave: () async throws -> Void) async throws -> String {
         let hash = Self.accountHash(provider: provider, subject: subject)
         if let kept = try lock.withLock({ try load() }) {
             if kept.hash == hash { return Keyholes.publicKey(of: kept.key) }
-            if kept.hash != Self.unbound { try? await leave() }
+            if kept.hash != Self.unbound { try? await Self.$inSwitch.withValue(true) { try await leave() } }
         }
         return try lock.withLock {
             // another call may have made this account's key while leave ran

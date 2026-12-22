@@ -161,23 +161,36 @@ public final class KeyholeClient: @unchecked Sendable {
     /// A device without a key has nothing to leave.
     public func leave() async throws {
         guard (try keys.publicKey()) != nil else { return }
+        if DeviceKeys.inSwitch {
+            // An account switch: signed now, while the old key is there; sent once, and any failure leaves the keyhole on the server.
+            let request = try signed(url: base.appending(path: "keys/leave"), body: try JSONEncoder().encode(Empty()))
+            try keys.deleteKey()
+            let sending = Task.detached { [session] in _ = try? await session.data(for: request) }
+            Task.detached { try? await Task.sleep(nanoseconds: 10_000_000_000); sending.cancel() }
+            return
+        }
         let sent: Result<Empty, Error>
         do { sent = .success(try await post("keys/leave", Empty())) } catch { sent = .failure(error) }
         try keys.deleteKey()
         _ = try sent.get()
     }
 
+    private func signed(url: URL, body: Data, key: P256.Signing.PrivateKey? = nil) throws -> URLRequest {
+        let value = try key.map { header(method: "POST", url: url, body: body, key: $0) } ?? header(method: "POST", url: url, body: body)
+        guard let value else { throw LoginBillingError(code: "not_signed_in") }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(value, forHTTPHeaderField: "Login-Billing-Key")
+        request.httpBody = body
+        return request
+    }
+
     /// One retry on time_off: the offset becomes the server's now minus this clock, and the call is signed again with a new nonce.
     private func post<B: Encodable, R: Decodable>(_ route: String, _ body: B, signing: (() throws -> P256.Signing.PrivateKey)? = nil) async throws -> R {
         let bytes = try JSONEncoder().encode(body), url = base.appending(path: route)
         for attempt in 0..<2 {
-            let value = try signing.map { try header(method: "POST", url: url, body: bytes, key: $0()) } ?? header(method: "POST", url: url, body: bytes)
-            guard let value else { throw LoginBillingError(code: "not_signed_in") }
-            var request = URLRequest(url: url)
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue(value, forHTTPHeaderField: "Login-Billing-Key")
-            request.httpBody = bytes
+            let request = try signed(url: url, body: bytes, key: try signing?())
             let data: Data, response: URLResponse
             do { (data, response) = try await session.data(for: request) } catch { throw LoginBillingError(code: "request_failed") }
             guard let http = response as? HTTPURLResponse else { throw LoginBillingError(code: "bad_response") }

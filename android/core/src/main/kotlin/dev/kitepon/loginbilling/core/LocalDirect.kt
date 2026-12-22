@@ -575,9 +575,12 @@ class LocalConnector(private val connectTimeoutMs: Int = 3_000, private val read
     /** 0.28.2: the counts-only line for a LAN try that ended without an answer (see [networkDiagnostic]). */
     fun diagnostic(qr: LocalQr, denied: Boolean = false): String = networkDiagnostic(qr, networks, denied)
 
-    fun connect(qr: LocalQr): LocalSession {
+    fun connect(qr: LocalQr): LocalSession = connect(qr, null)
+
+    /** [first]: the address that already worked for this QR, tried before the others. */
+    internal fun connect(qr: LocalQr, first: String?): LocalSession {
         var denied = false
-        for (a in qr.addresses) {
+        for (a in first?.let { listOf(it) + (qr.addresses - it) } ?: qr.addresses) {
             val address = addressLiteral(a) ?: continue
             val s = Socket()
             try {
@@ -587,7 +590,7 @@ class LocalConnector(private val connectTimeoutMs: Int = 3_000, private val read
                 try {
                     s.soTimeout = readTimeoutMs
                     s.getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "open", "{\"v\":1}")); flush() }
-                    return LocalSession(s, qr, LocalFrames.read(input, qr.key, qr.id, "hello"))
+                    return LocalSession(s, qr, LocalFrames.read(input, qr.key, qr.id, "hello"), a)
                 } catch (_: IOException) {
                     throw LoginBillingException("connection_closed")
                 } catch (e: LoginBillingException) {
@@ -616,7 +619,7 @@ class LocalConnector(private val connectTimeoutMs: Int = 3_000, private val read
                 try { s.connect(InetSocketAddress(address, qr.port), connectTimeoutMs) } catch (e: IOException) { s.close(); if (isDeniedConnect(e)) denied = true; continue }
                 s.soTimeout = readMs
                 s.getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "open", "{\"v\":1}")); flush() }
-                return LocalSession(s, qr, LocalFrames.read(s.getInputStream(), qr.key, qr.id, "hello"))
+                return LocalSession(s, qr, LocalFrames.read(s.getInputStream(), qr.key, qr.id, "hello"), a)
             } catch (e: Exception) {
                 try { s.close() } catch (_: IOException) {}
                 throw if (e is SecurityException) LoginBillingException("local_network_denied")
@@ -634,7 +637,7 @@ private class EofSeen(private val input: InputStream) : InputStream() {
     override fun read(b: ByteArray, off: Int, len: Int): Int = input.read(b, off, len).also { if (it < 0) eof = true }
 }
 
-class LocalSession internal constructor(private val socket: Socket, private val qr: LocalQr, val hello: String) : Closeable {
+class LocalSession internal constructor(private val socket: Socket, private val qr: LocalQr, val hello: String, internal val address: String) : Closeable {
     fun send(reply: String) {
         try { socket.getOutputStream().apply { write(LocalFrames.seal(qr.key, qr.id, "reply", reply)); flush() } } catch (_: IOException) { throw LoginBillingException("connection_closed") } // 1.44 F7
     }
@@ -696,9 +699,9 @@ class LocalPhone(
      * null when the hello carried no key and role. The product's confirm screen can then tell a hand-over from an ordinary add. Nothing else differs.
      */
     suspend fun answerWithRole(qr: LocalQr, own: () -> Pair<String, String>?, confirm: suspend (role: String?) -> Boolean, reply: suspend (nonce: String, ptNeeded: Boolean) -> PhoneReply): LocalAnswered {
-        suspend fun connect(): LocalSession = withContext(Dispatchers.IO) { try { connector.connect(qr) } catch (e: LoginBillingException) { logCause(e.code, e.detail); throw e } }
+        suspend fun connect(first: String? = null): LocalSession = withContext(Dispatchers.IO) { try { connector.connect(qr, first) } catch (e: LoginBillingException) { logCause(e.code, e.detail); throw e } }
         // 0.31.8: the connection that gives the hello is closed before the confirm and any sign-in sheet (Android drops an idle socket while the app is away); the reply goes on a new one.
-        val helloText = connect().use { it.hello }
+        val (helloText, address) = connect().use { it.hello to it.address }
         val hello = try { localJsonOf(helloText) } catch (_: Exception) { throw LoginBillingException("request_invalid") }
         val t = hello.str("t")
         // 1.46: every request carries its wanting device's own token: a hello without t, or a QR without its hash, is no request.
@@ -709,7 +712,7 @@ class LocalPhone(
         if ((hello["k"] == null) != (hello["r"] == null) || (hello["k"] != null && (k == null || role == null))) throw LoginBillingException("request_invalid")
         if (Keyholes.helloHash(t, k, role) != qr.hash) throw LoginBillingException("request_invalid")
         val prepared = prepare(qr.id, t, k, role, own, confirm, reply) ?: return LocalAnswered.Declined
-        connect().use { again ->
+        connect(address).use { again ->
             if (again.hello != helloText) throw LoginBillingException("request_invalid") // the request this reply was made for
             withContext(Dispatchers.IO) { again.send(prepared.json); again.readTaken() } // 1.38: taken for "none" too
         }
@@ -732,18 +735,18 @@ class LocalPhone(
         val checked = own() ?: throw LoginBillingException("signin_required")
         if (checked.first != provider || claims.sub != checked.second) throw LoginBillingException("other_account")
         val parent = keyholes // 1.49: any phone of this account signs; the server takes the add only from the entry's parent
-        if (parent != null && parent.keys.keptFor(checked.first, checked.second) != null && k != null) {
+        if (parent != null && withContext(Dispatchers.IO) { parent.keys.keptFor(checked.first, checked.second) } != null && k != null) {
             if (!Keyholes.isPoint(k) || (role != "parent" && role != "child")) throw LoginBillingException("request_invalid")
         }
         if (!confirm(role)) return null
         // 1.48: the sign-in is read again; the key is read only after it.
         val now = own() ?: throw LoginBillingException("signin_required")
         if (now != checked) throw LoginBillingException("other_account")
-        val signer = parent?.keys?.keptFor(now.first, now.second)
+        val signer = withContext(Dispatchers.IO) { parent?.keys?.keptFor(now.first, now.second) }
         val willAdd = signer != null && k != null && role != null && Keyholes.isPoint(k) && (role == "parent" || role == "child")
         val r = reply(if (willAdd) Keyholes.addNonce(id, signer!!.pub())!! else localNonce("lbp2", id), willAdd)
         // 1.48 K1: an add goes only with its pt; a none reply without one is a plain none.
-        val add = if (willAdd && r.pt != null) Keyholes.signAdd(parent!!.appId, signer!!, k!!, role!!, clock.millis()) else null
+        val add = if (willAdd && r.pt != null) withContext(Dispatchers.IO) { Keyholes.signAdd(parent!!.appId, signer!!, k!!, role!!, clock.millis()) } else null
         val json = buildJsonObject {
             put("v", 1); put("id", id); put("s", r.s)
             r.jws?.let { put("jws", it) }; r.data?.let { put("data", it) }; r.sig?.let { put("sig", it) }
@@ -799,8 +802,11 @@ class LocalPhone(
         // The sign-in is read again after the confirm, and the key only after it.
         val now = own() ?: throw LoginBillingException("signin_required")
         if (now != checked) throw LoginBillingException("other_account")
-        val signer = keyholes.keys.keptFor(checked.first, checked.second) ?: throw LoginBillingException("no_key")
-        admit.admit(Keyholes.signAdd(keyholes.appId, signer, qr.key, "child", clock.millis()), qr.consent)
+        val add = withContext(Dispatchers.IO) {
+            val signer = keyholes.keys.keptFor(checked.first, checked.second) ?: throw LoginBillingException("no_key")
+            Keyholes.signAdd(keyholes.appId, signer, qr.key, "child", clock.millis())
+        }
+        admit.admit(add, qr.consent)
         return LocalAnswered.Taken
     }
 

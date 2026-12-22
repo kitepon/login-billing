@@ -63,7 +63,7 @@ public sealed class Keyholes
     /// <summary>The entry and current server-side role of the original device key.</summary>
     public async Task<KeyholeEntry> MeAsync() => Entry(await Calls.Call(kh.Me));
 
-    /// <summary>For the product's own HTTP stack: the value of the Login-Billing-Key header for a request to <paramref name="url"/>, signed now. Null for any other origin than baseUrl's, and while no key is kept.</summary>
+    /// <summary>For the product's own HTTP stack: the value of the Login-Billing-Key header for a request to <paramref name="url"/>, signed now. Null for any other origin than baseUrl's, and while no key is kept. Blocking (the Keystore): call it off the UI thread.</summary>
     public string? Header(string method, string url, byte[]? body = null) => kh.Header(method, url, body);
 
     /// <summary>1.48 11.10: when the product's own call is refused with 401 time_off, give the answer's "now" (the server's ms, from the JSON body { "error": "time_off", "now": ... }); every later <see cref="Header"/> is signed with that clock. Then sign the call again, once.</summary>
