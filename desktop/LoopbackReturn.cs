@@ -10,7 +10,7 @@ namespace Kitepon.LoginBilling.Desktop;
 /// login. One matching GET is answered with a page that loads nothing from outside (no referrer, no cache, its icon inline), then the socket closes;
 /// other requests get 404, and a connection that has not sent its whole request (head, and for a POST its body) within 5 s (in all, not per byte) is dropped while the wait goes on. Nothing can be typed in.
 /// 1.46: besides the GET, a POST of application/x-www-form-urlencoded (at most 16 KiB, a Content-Length required) to the same path is the return too: its fields are the parameters
-/// (the static page of Apple's web sign-in passes id_token, state and error on this way). A GET or POST whose state is not the awaited one (or has none) is 404, when a state is awaited; a missing, oversized or other-typed body is 400.
+/// (the static page of Apple's web sign-in passes id_token, state and error on this way). A GET or POST whose state is not the awaited one (or has none) is 404; a missing, oversized or other-typed body is 400.
 /// </summary>
 internal sealed class LoopbackReturn : IDisposable
 {
@@ -29,8 +29,8 @@ internal sealed class LoopbackReturn : IDisposable
         Address = "http://127.0.0.1:" + ((IPEndPoint)listener.LocalEndpoint).Port + path;
     }
 
-    /// <summary>The return's query parameters (a POST's form fields, 1.46), or null when nothing came within <paramref name="timeout"/>. With <paramref name="state"/> (1.38, 1.46, 1.48), a return, GET or POST, that does not carry exactly it is not the return: it gets 404 and the wait goes on. Without one, any return to the path counts.</summary>
-    public async Task<Dictionary<string, string>?> AwaitAsync(TimeSpan timeout, CancellationToken ct, string? state = null)
+    /// <summary>The return's query parameters (a POST's form fields, 1.46), or null when nothing came within <paramref name="timeout"/>. A return, GET or POST, that does not carry exactly <paramref name="state"/> (1.38, 1.46, 1.48) is not the return: it gets 404 and the wait goes on.</summary>
+    public async Task<Dictionary<string, string>?> AwaitAsync(TimeSpan timeout, CancellationToken ct, string state)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(timeout);
@@ -51,12 +51,13 @@ internal sealed class LoopbackReturn : IDisposable
                     continue;
                 }
                 var p = Parse(req.Query);
-                if (state is not null && p.GetValueOrDefault("state") != state) // 1.48: every return needs its own state, GET and POST alike
+                if (p.GetValueOrDefault("state") != state) // 1.48: every return needs its own state, GET and POST alike
                 {
                     await Respond(stream, 404, "Not found.").ConfigureAwait(false);
                     continue;
                 }
-                var page = p.ContainsKey("result") ? "You are signed in. You can close this window and return to the app." : "The sign-in ended. Return to the app.";
+                var signedIn = (!string.IsNullOrEmpty(p.GetValueOrDefault("code")) || !string.IsNullOrEmpty(p.GetValueOrDefault("id_token"))) && string.IsNullOrEmpty(p.GetValueOrDefault("error"));
+                var page = signedIn ? "You are signed in. You can close this window and return to the app." : "The sign-in ended. Return to the app.";
                 // 1.46: Apple's error code is shown on the screen at that moment, and kept nowhere.
                 if (req.Post && p.TryGetValue("error", out var apple)) page += "</p><p>Apple: " + WebUtility.HtmlEncode(apple.Length > 64 ? apple[..64] : apple);
                 await Respond(stream, 200, page).ConfigureAwait(false);

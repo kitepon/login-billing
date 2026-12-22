@@ -94,7 +94,8 @@ const keyholes = createKeyholes({
 });
 
 // Mount `handle` for keys/start, keys/accept, keys/admit, keys/me, keys/leave, ... (path exactly as received: the prefix is signed)
-const response = await keyholes.handle({ method, path, headers, body });
+// (A team server also passes url and tls to teams.handle: with an https origin, team/key answers only over TLS.)
+const response = await keyholes.handle({ method, path, headers, body, url, tls });
 // On your own routes: who is calling?
 const { entry, key, role } = await keyholes.verify({ method, path, headers, body });
 ```
@@ -143,11 +144,24 @@ Each release on [GitHub Releases](https://github.com/kitepon/login-billing/relea
 |---|---|---|
 | Server / browser (TypeScript, Node >= 22, workerd) | `kitepon-login-billing-X.Y.Z.tgz` | `npm install https://github.com/kitepon/login-billing/releases/download/vX.Y.Z/kitepon-login-billing-X.Y.Z.tgz`; imports `@kitepon/login-billing/server`, `/web`, `/window-broker` |
 | iOS 17, macOS 14 (Swift) | tag `vX.Y.Z` | Swift Package Manager, exact version `X.Y.Z` of `https://github.com/kitepon/login-billing` |
-| Android (Kotlin, minSdk 26) | `login-billing-core-X.Y.Z.jar`, `login-billing-android-X.Y.Z.aar` | add the assets as local dependencies |
+| Android (Kotlin, minSdk 26) | `login-billing-core-X.Y.Z.jar`, `login-billing-android-X.Y.Z.aar` | add the assets as local dependencies, plus the Maven dependencies below |
 | .NET Android (net10.0-android) | `Kitepon.LoginBilling.Android.X.Y.Z.nupkg` | local NuGet feed; see the [integration guide](docs/integration.md) |
 | Windows / Linux (.NET 10) | `Kitepon.LoginBilling.Desktop.X.Y.Z.nupkg` | local NuGet feed with the same package source mapping |
 | Windows x64 standalone PC app (Pattern 5) | `login-billing-pc-win64-X.Y.Z.zip` | `login_billing_pc.dll` with C, C++ and Python wrappers; see [pc/README.md](pc/README.md) |
 | Static pages | `apple-return-X.Y.Z.html` | the Apple return page, served at `https://login-billing.kitepon.dev/apple-return` |
+
+A local jar or AAR carries no dependency list, so an Android app that uses them adds these itself:
+```kotlin
+implementation("androidx.credentials:credentials:1.6.0")
+implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
+implementation("com.google.android.libraries.identity.googleid:googleid:1.2.1")
+implementation("com.android.billingclient:billing-ktx:9.1.0")
+implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+implementation("androidx.browser:browser:1.10.0")
+implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
+implementation("org.jetbrains.kotlin:kotlin-stdlib:2.4.21")
+```
 
 ```sh
 # verify a download against the SHA-256 in the release notes

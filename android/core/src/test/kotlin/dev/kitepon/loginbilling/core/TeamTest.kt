@@ -163,9 +163,9 @@ class TeamTest : ServerTest() {
 
     @Test fun anUnreadableAnswerAndAForeignTeamLeaveNoStrayKeyEither() = runBlocking {
         answer("team/join", """{"team":"${b64s(16, 9)}","entry":"E2","role":"member"}""")
-        assertEquals("internal", failure { client.join(link, "Bob", TeamProof.Password(password)) }.code)
+        assertEquals("bad_response", failure { client.join(link, "Bob", TeamProof.Password(password)) }.code)
         answer("team/join", """{"team":"$team","role":"member"}""")
-        assertEquals("internal", failure { client.join(link, "Bob", TeamProof.Password(password)) }.code)
+        assertEquals("bad_response", failure { client.join(link, "Bob", TeamProof.Password(password)) }.code)
         assertFalse(keys.hasPending); assertTrue(keys.labels.isEmpty())
     }
 
@@ -421,7 +421,7 @@ class TeamTest : ServerTest() {
         answer("team/me", """{"team":"$team","entry":"E1","role":"member","until":null,"writableUntil":null,"writable":false,"representativeKeys":[]}""")
         assertNull(client.me(team).until)
         answer("team/me", "[]")
-        assertEquals("internal", failure { client.me(team) }.code)
+        assertEquals("bad_response", failure { client.me(team) }.code)
     }
 
     // ---- the data key
@@ -469,12 +469,12 @@ class TeamTest : ServerTest() {
         assertEquals(2, seen.count { !it.all { b -> b == 0.toByte() } })
     }
 
-    @Test fun aKeyListThatDoesNotReadIsInternal() = runBlocking {
+    @Test fun aKeyListThatDoesNotReadIsBadResponse() = runBlocking {
         joined()
         answer("team/key", """{"keys":[{"n":1,"key":"AAAA"}]}""")
-        assertEquals("internal", failure { client.dataKeys(team) }.code)
+        assertEquals("bad_response", failure { client.dataKeys(team) }.code)
         answer("team/key", """{}""")
-        assertEquals("internal", failure { client.dataKeys(team) }.code)
+        assertEquals("bad_response", failure { client.dataKeys(team) }.code)
     }
 
     // ---- the until statement
@@ -578,7 +578,7 @@ class TeamTest : ServerTest() {
         assertEquals(team to q, parseInvite(invite).let { it.team to it.secret })
         assertEquals("qr_invalid", codeOf { parseTeamLink(invite) })
         assertEquals("invite_invalid", codeOf { parseInvite(link) })
-        assertFalse(isTeamQR(invite))
+        assertTrue(isTeamQR(invite))
         assertFalse(parseTeamLink(link).toString().contains(q))
     }
 

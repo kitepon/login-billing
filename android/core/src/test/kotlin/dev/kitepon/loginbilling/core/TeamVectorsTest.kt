@@ -41,10 +41,7 @@ class TeamVectorsTest {
     @Test fun theTeamTokenOfEachStoreIsTheVectors() {
         val t = obj("teamToken")
         assertEquals(t.s("hash"), Keyholes.b64u(TeamCodec.slot(appId, t.s("team"))))
-        assertEquals(t.s("appleAppAccountToken"), TeamCodec.appleToken(appId, t.s("team")).toString())
         assertEquals(t.s("playObfuscatedProfileId"), Keyholes.b64u(TeamCodec.slot(appId, t.s("team"))))
-        val u = TeamCodec.appleToken(appId, t.s("team"))
-        assertEquals(5, u.version()); assertEquals(2, u.variant())
     }
 
     @Test fun namesNormaliseAndHash() {
@@ -139,9 +136,10 @@ class TeamVectorsTest {
                 val l = parseTeamLink(text)
                 assertEquals(text, case.s("team") to case.s("q"), l.team to l.q)
             } else assertEquals(text, "qr_invalid", codeOf { parseTeamLink(text) })
-            // the scanners: the join link only (no bare form), and never a refused text
-            assertEquals(text, ok && text.startsWith(JOIN_PREFIX), isTeamQR(text))
-            assertEquals(text, ok && text.startsWith(JOIN_PREFIX) || isInviteQR(text), isLibraryQR(text)) // a refused team link may still be a valid invite (section 12.2)
+            // the scanners: link and bare form; a refused team link may still be a valid invite (section 12.2)
+            assertEquals(text, ok || isInviteQR(text), isTeamQR(text))
+            assertEquals(text, ok || isInviteQR(text), isLibraryQR(text))
+            assertFalse(text, isLocalFormQR(text))
         }
         for (case in c["links"]!!.jsonObject["lbi1"]!!.jsonArray.map { it.jsonObject }) {
             val text = case.s("text")
@@ -149,7 +147,8 @@ class TeamVectorsTest {
                 val l = parseInvite(text)
                 assertEquals(text, case.s("team") to case.s("secret"), l.team to l.secret)
             } else assertEquals(text, "invite_invalid", codeOf { parseInvite(text) })
-            assertEquals(text, case.s("ok") == "true", isLibraryQR(text)) // section 12.2: the scanners take exactly what parseInvite takes
+            assertEquals(text, case.s("ok") == "true", isTeamQR(text)) // section 12.2: the scanners take exactly what parseInvite takes
+            assertFalse(text, isLocalFormQR(text))
         }
     }
 

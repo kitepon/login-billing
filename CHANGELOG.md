@@ -2,8 +2,23 @@
 
 Release dates are the GitHub release dates (UTC). The public contract number is in parentheses. Every release is a development release; the releases page marks which one is accepted. Checksums are in each release's notes. Older entries are summarised from the tags and their pull requests.
 
-## Unreleased (main, no version bump)
-Documentation and static site only, no SDK runtime change (#149 to the current pull request):
+## 0.31.12 (release candidate, not yet tagged or published; contract 1.76)
+Fixes:
+- Swift: a Keychain read failure is reported, never taken for signed out, and no longer deletes the paid record. Desktop: a failed write of the joined device's sign-in is reported.
+- Server: a removal or leave whose data key rotation fails keeps the rotation owed (`rotatePending`); identity-key and window timeouts answer 503, not 500.
+- Swift `TeamClient` refuses a public http origin, as `KeyholeClient` does.
+- Android: `credentials-play-services-auth` is a dependency again; a refused Play acknowledge is tried again by the next call; key and pass store file failures carry their store codes.
+- Desktop and Kotlin loopback sign-in: the return page says the person is signed in for a Google or Apple success.
+
+Behaviour and API changes:
+- Swift `keptSignIn()` now throws.
+- Error codes: a network failure of a keyholes, team or browser-device call is `request_failed` (the provider sign-in and key fetches of the desktop, JVM and Swift parts keep their codes); a signed call with no device key is `not_signed_in`; an answer that does not read is `bad_response`; a missing data key is `no_data_key`; a provider that is not configured or known is `provider_unsupported`; a browser store failure carries `store_failed`.
+- Desktop: `StoredPass` loses `K`, `FilePassStore.ForApp` is removed, and provider errors are `LoginBillingException`.
+- Android and JVM: the `WebReturn` interface is removed, `LoopbackReturn.await` requires a state, and `teamAppAccountToken` is removed.
+- QR routing: `isLocalFormQR` (Kotlin) and `isTeamQR` (Swift) are added; `isTeamQR` takes the team link (also bare) and the invite; .NET `IsLibraryQR` takes the local form's texts only.
+- Server: `team/key` refuses a non-TLS request on an https origin (pass `url` / `tls` to `handle`); `createTeams` requires its `origin` to equal the keyholes' origin; `team/remove` and `team/leave` answer 200 with the rotation pending.
+
+Documentation and static site (#149 to #152):
 - Contract 1.76 wording across docs, README and the screen-placement page; Pattern 5 (`pc/`) named beside Patterns 1 to 4.
 - New static `/` and `/404.html` pages; the join page tells a browser visitor to open the product's app on the parent device first.
 - Screen-placement simulator: no no-op buttons, a Pattern 5 tab, tab ARIA, a 160 px layout; brand header and palette.

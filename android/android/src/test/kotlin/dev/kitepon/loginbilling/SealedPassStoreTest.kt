@@ -8,6 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.nio.file.Files
 import java.security.KeyStoreException
 import java.util.concurrent.atomic.AtomicInteger
@@ -68,6 +69,13 @@ class SealedPassStoreTest {
         assertTrue(files.read("pass") != null)
         keys.failure = null
         assertEquals("P", store.get())
+    }
+
+    @Test fun aFileFailureIsPassStoreUnavailable() {
+        File(dir, "pass").mkdirs() // a folder where the file belongs: read and write throw IOException
+        val store = SealedPassStore(files, Keys())
+        assertEquals("pass_store_unavailable", assertThrows(LoginBillingException::class.java) { store.get() }.code)
+        assertEquals("pass_store_unavailable", assertThrows(LoginBillingException::class.java) { store.set("Q") }.code)
     }
 
     @Test fun theKeyIsCreatedOnceEvenWithConcurrentFirstUse() {

@@ -18,7 +18,7 @@ export default {
   async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/kh/")) return keyholesFor().handle({ method: request.method, path: url.pathname + url.search, headers: request.headers, body: new Uint8Array(await request.arrayBuffer()) });
-    if (url.pathname.startsWith("/t/")) return teamsFor().handle({ method: request.method, path: url.pathname + url.search, headers: request.headers, body: new Uint8Array(await request.arrayBuffer()) });
+    if (url.pathname.startsWith("/t/")) return teamsFor().handle({ method: request.method, path: url.pathname + url.search, url: request.url, headers: request.headers, body: new Uint8Array(await request.arrayBuffer()) });
     return new Response("not found", { status: 404 });
   },
 };

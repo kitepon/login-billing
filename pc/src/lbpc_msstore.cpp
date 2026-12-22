@@ -6,10 +6,6 @@
 #include <ctime>
 #include <thread>
 
-#ifdef LBPC_NO_WINRT // a compile check on a host without the Windows SDK's C++/WinRT: the channel is then unavailable
-LbpcMs lbpc_ms_check(void *) { return {LB_PC_STORE_UNAVAILABLE, 0, 0, 0}; }
-LbpcMs lbpc_ms_purchase(void *, const std::string &) { return {LB_PC_STORE_UNAVAILABLE, 0, 0, 0}; }
-#else
 #include <windows.h>
 #include <shobjidl.h>
 #include <winrt/Windows.Foundation.h>
@@ -67,4 +63,3 @@ LbpcMs lbpc_ms_purchase(void *hwnd, const std::string &product_id) {
     }
   });
 }
-#endif

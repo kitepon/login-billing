@@ -51,6 +51,10 @@ export interface KeyholeRequest {
   path: string;
   headers: Headers | Record<string, string | readonly string[] | undefined>;
   body: Uint8Array;
+  /** The request's full URL, when the server has it. Read only by team/key's TLS check, never by the signature. */
+  url?: string;
+  /** True when the server itself ended TLS for this request. Read only by team/key. */
+  tls?: boolean;
 }
 
 export interface KeyholesConfig {
@@ -65,6 +69,8 @@ export interface KeyholesConfig {
 }
 
 export interface Keyholes {
+  /** The configured origin, normalised. */
+  readonly origin: string;
   /** For the product's own routes: `{ entry, key, role }` or a thrown KeyholeError. */
   verify(request: KeyholeRequest): Promise<{ entry: string; key: string; role: KeyholeRole }>;
   /** keys/start, keys/accept, keys/admit, keys/others, keys/leave, keys/me, keys/recovery, keys/recover (matched on the end of the path). */
@@ -155,7 +161,7 @@ export async function verifies(pub: string, text: string, sig: string): Promise<
   }
 }
 
-function headerValue(h: KeyholeRequest["headers"], name: string): string | undefined {
+export function headerValue(h: KeyholeRequest["headers"], name: string): string | undefined {
   if (typeof (h as Headers).get === "function") return (h as Headers).get(name) ?? undefined;
   for (const [k, v] of Object.entries(h as Record<string, string | readonly string[] | undefined>)) {
     if (k.toLowerCase() !== name) continue;
@@ -184,13 +190,18 @@ export function serializeKeyholes<T>(store: KeyholeStore, run: () => Promise<T>)
   return result;
 }
 
+/** scheme://host[:port] only, answered in lower case with the default port dropped and no trailing slash. */
+export function normalOrigin(origin: string, who: string): string {
+  if (!/^https?:\/\/[^/?#@]+$/i.test(origin)) throw new Error(who + ": origin must be scheme://host[:port]");
+  return new URL(origin).origin;
+}
+
 export function createKeyholes(config: KeyholesConfig): Keyholes {
   const { appId, store, onEvent } = config;
   const now = config.now ?? Date.now;
   const random = config.random ?? randomBytes;
   if (appId.length === 0 || appId.length > 128 || appId.includes("\n")) throw new Error("keyholes: appId must be 1 to 128 characters without a newline");
-  if (!/^https?:\/\/[^/?#@]+$/i.test(config.origin)) throw new Error("keyholes: origin must be scheme://host[:port]");
-  const origin = new URL(config.origin).origin; // lower case, default port dropped, no trailing slash
+  const origin = normalOrigin(config.origin, "keyholes");
 
   /** The signed-request check, in the order of docs/keyholes.md. `hole` is undefined for a key in no entry. */
   async function check(req: KeyholeRequest): Promise<{ key: string; hole: Keyhole | undefined; nonce: string }> {
@@ -380,7 +391,7 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
     }
   }
 
-  return { verify, handle, signed: check };
+  return { origin, verify, handle, signed: check };
 }
 
 export function parseBody(req: KeyholeRequest): Record<string, unknown> {

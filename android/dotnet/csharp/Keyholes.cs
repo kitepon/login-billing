@@ -51,7 +51,7 @@ public sealed class Keyholes
             (int Status, string Body) result;
             try { result = await transport.SendAsync(url, method, body, keyHeader).ConfigureAwait(false); }
             catch (LoginBillingException error) { reply.Fail(error.Code, error.Status); return; }
-            catch (Exception) { reply.Fail("unreachable", 0); return; }
+            catch (Exception) { reply.Fail("request_failed", 0); return; }
             reply.Complete(result.Status, result.Body);
         }
     }

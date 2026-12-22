@@ -5,9 +5,9 @@ using System.Text.Json.Nodes;
 namespace Kitepon.LoginBilling.Desktop;
 
 /// <summary>What the device keeps: the local form's record (Pass holds its JSON, Kind is "local").</summary>
-public sealed record StoredPass(string Pass, string Kind, string? K)
+public sealed record StoredPass(string Pass, string Kind)
 {
-    // Neither the record nor K is ever printed.
+    // The record is never printed.
     public override string ToString() => "StoredPass(" + Kind + ")";
 }
 
@@ -37,13 +37,13 @@ public sealed class FilePassStore(string path) : IPassStore
 
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("kitepon-login-billing");
 
-    /// <summary>The usual place of the app's store file: %LOCALAPPDATA%\app\login-billing\pass, or $XDG_DATA_HOME (~/.local/share)/app/login-billing/pass; the local form keeps its record beside it (<see cref="LocalStore.ForApp"/>).</summary>
-    public static FilePassStore ForApp(string app)
+    // The library's folder of one app: %LOCALAPPDATA%\app\login-billing, or $XDG_DATA_HOME (~/.local/share)/app/login-billing.
+    internal static string AppFolder(string app)
     {
         var root = OperatingSystem.IsWindows()
             ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
             : Environment.GetEnvironmentVariable("XDG_DATA_HOME") is { Length: > 0 } x ? x : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
-        return new FilePassStore(Path.Combine(root, app, "login-billing", "pass"));
+        return Path.GetFullPath(Path.Combine(root, app, "login-billing"));
     }
 
     public StoredPass? Read()
@@ -54,7 +54,7 @@ public sealed class FilePassStore(string path) : IPassStore
             var bytes = File.ReadAllBytes(path);
             if (OperatingSystem.IsWindows()) bytes = ProtectedData.Unprotect(bytes, Entropy, DataProtectionScope.CurrentUser);
             var o = JsonNode.Parse(bytes)!.AsObject();
-            return new StoredPass(o["pass"]!.GetValue<string>(), o["kind"]!.GetValue<string>(), o["k"]?.GetValue<string>());
+            return new StoredPass(o["pass"]!.GetValue<string>(), o["kind"]!.GetValue<string>());
         }
         catch (Exception) { throw new LoginBillingException("pass_store_unavailable"); }
     }
@@ -62,7 +62,6 @@ public sealed class FilePassStore(string path) : IPassStore
     public void Write(StoredPass pass)
     {
         var json = new JsonObject { ["pass"] = pass.Pass, ["kind"] = pass.Kind };
-        if (pass.K is not null) json["k"] = pass.K;
         var bytes = Encoding.UTF8.GetBytes(json.ToJsonString());
         try
         {

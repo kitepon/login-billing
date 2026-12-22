@@ -145,7 +145,7 @@ class KeyholeClientTest : ServerTest() {
         server.enqueue(reply(502, "<html>"))
         assertEquals("internal", failure { client.start() }.code)
         server.enqueue(reply(200, "[]"))
-        assertEquals("internal", failure { client.start() }.code)
+        assertEquals("bad_response", failure { client.start() }.code)
     }
 
     @Test fun timeOffRetriesOnceWithTheServersClockAndANewNonce() = runBlocking {

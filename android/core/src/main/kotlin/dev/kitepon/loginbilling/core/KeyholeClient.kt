@@ -96,7 +96,7 @@ class KeyholeClient(origin: String, private val appId: String, private val keys:
 
     /** keys/others: removes every other keyhole of this device's entry (a parent only); how many were removed. */
     suspend fun signOutOthers(): Int =
-        post("others", JsonObject(emptyMap()))["removed"]?.jsonPrimitive?.longOrNull?.toInt() ?: throw LoginBillingException("internal")
+        post("others", JsonObject(emptyMap()))["removed"]?.jsonPrimitive?.longOrNull?.toInt() ?: throw LoginBillingException("bad_response")
 
     /**
      * keys/leave, then this device's key is deleted, also when the server cannot be reached or refuses. True when the server removed the keyhole.
@@ -112,7 +112,7 @@ class KeyholeClient(origin: String, private val appId: String, private val keys:
     }
 
     private fun entry(answer: JsonObject): KeyholeEntry =
-        try { wireJson.decodeFromJsonElement(KeyholeEntry.serializer(), answer) } catch (_: IllegalArgumentException) { throw LoginBillingException("internal") }
+        try { wireJson.decodeFromJsonElement(KeyholeEntry.serializer(), answer) } catch (_: IllegalArgumentException) { throw LoginBillingException("bad_response") }
 
     /** One signed POST of [body] to keys/[route]. */
     private suspend fun post(route: String, body: JsonObject): JsonObject =
@@ -152,7 +152,7 @@ internal class SignedCaller(private val origin: String, private val appId: Strin
             val text = wireJson.encodeToString(JsonObject.serializer(), body())
             val r = http.request(url, "POST", text, headers = mapOf(KEYHOLE_HEADER to sign(signingKey?.invoke() ?: key, "POST", path, text.toByteArray(Charsets.UTF_8), nonce ?: newNonce())))
             if (r.status in 200..299) {
-                return try { wireJson.parseToJsonElement(r.body) as? JsonObject } catch (_: IllegalArgumentException) { null } ?: throw LoginBillingException("internal", r.status)
+                return try { wireJson.parseToJsonElement(r.body) as? JsonObject } catch (_: IllegalArgumentException) { null } ?: throw LoginBillingException("bad_response", r.status)
             }
             val code = errorCodeOf(r.body)
             val serverNow = if (code == "time_off") serverNow(r.body) else null

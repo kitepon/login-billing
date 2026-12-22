@@ -4,8 +4,7 @@ import Testing
 @testable import LoginBilling
 
 /// r39b: the Swift TeamClient against the REAL team server (js/e2e/team-server.mjs: createTeams on MemoryTeamStore, keyWindow, a test JWKS for the provider path),
-/// launched by each test with node. Runs only where node and js/dist exist (`cd js && npm run build`; LB_NODE names a node that is not on the PATH; on the Mac:
-/// ~/purika/tools/node-dl/node-v22.12.0-darwin-arm64/bin/node). Loopback only: the Local Network permission is not involved.
+/// launched by each test with node. Needs node (LB_NODE, else the PATH) and js/dist (`cd js && npm ci && npm run build`); without them these tests fail. Loopback only: the Local Network permission is not involved.
 enum E2E {
     static let appId = "dev.example.app"
     static let root: URL = {
@@ -14,10 +13,10 @@ enum E2E {
         return dir
     }()
     static let node: String? = {
-        let candidates = [ProcessInfo.processInfo.environment["LB_NODE"], NSHomeDirectory() + "/purika/tools/node-dl/node-v22.12.0-darwin-arm64/bin/node", "/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]
-        return candidates.compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0) }
+        let environment = ProcessInfo.processInfo.environment
+        let candidates = environment["LB_NODE"].map { [$0] } ?? (environment["PATH"] ?? "").split(separator: ":").map { $0 + "/node" }
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }()
-    static var available: Bool { node != nil && FileManager.default.fileExists(atPath: root.appending(path: "js/dist/server/index.js").path) }
 }
 
 final class SkewClock: @unchecked Sendable {
@@ -37,7 +36,10 @@ final class World: @unchecked Sendable {
 
     init() throws {
         let out = Pipe()
-        process.executableURL = URL(fileURLWithPath: E2E.node!)
+        guard let node = E2E.node, FileManager.default.fileExists(atPath: E2E.root.appending(path: "js/dist/server/index.js").path) else {
+            throw LoginBillingError(code: "e2e_needs_node_and_js_dist")
+        }
+        process.executableURL = URL(fileURLWithPath: node)
         process.arguments = [E2E.root.appending(path: "js/e2e/team-server.mjs").path]
         process.standardInput = stdin
         process.standardOutput = out
@@ -97,7 +99,7 @@ func errorCode(_ f: () async throws -> Void) async -> String {
     do { try await f(); return "none" } catch let e as LoginBillingError { return e.code } catch { return "other:\(error)" }
 }
 
-@Suite(.enabled(if: E2E.available, "needs node and js/dist (cd js && npm run build)"))
+@Suite
 struct TeamServerE2ETests {
     @Test func replacesAnExistingAppleMemberDeviceWithoutALiveInviteAndCanCancelRemoval() async throws {
         let w = try World()

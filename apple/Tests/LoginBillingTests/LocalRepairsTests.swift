@@ -9,7 +9,11 @@ import Testing
 final class StubbornStore: PassStore, @unchecked Sendable {
     let inner = InMemoryPassStore()
     let failDeletes = Locked<Set<String>>([])
-    func read(_ account: String) throws -> Data? { try inner.read(account) }
+    let failReads = Locked<Set<String>>([])
+    func read(_ account: String) throws -> Data? {
+        if failReads.value.contains(account) { throw LoginBillingError(code: "keychain", status: -25308) }
+        return try inner.read(account)
+    }
     func write(_ account: String, _ data: Data) throws { try inner.write(account, data) }
     func delete(_ account: String) throws {
         if failDeletes.value.contains(account) { throw LoginBillingError(code: "keychain", status: -25244) }
@@ -89,7 +93,7 @@ func within(_ seconds: Double, _ body: @escaping @Sendable () async throws -> Vo
         try await wanting.signOutLocal()
         #expect(await LF.code { _ = try await wanting.accept(LF.reply(q)) } == "request_gone")
         #expect(await wanting.paidUntil() == nil)
-        #expect(await wanting.signedIn == nil)
+        #expect(try await wanting.signedIn == nil)
         #expect(await LF.code { _ = try await request.awaitPaid() } == "request_gone")
     }
 
@@ -103,7 +107,7 @@ func within(_ seconds: Double, _ body: @escaping @Sendable () async throws -> Vo
         try await wanting.signInLocal("google")
         #expect(await LF.code { _ = try await wanting.accept(LF.reply(q)) } == "request_gone")
         #expect(await wanting.paidUntil() == nil)
-        #expect(await wanting.signedIn?.subject == "acct-2")
+        #expect(try await wanting.signedIn?.subject == "acct-2")
     }
 
     /// Only a changed account drops the open requests: with A kept, more requests of A and A signing in again leave the first one standing.
@@ -128,7 +132,7 @@ func within(_ seconds: Double, _ body: @escaping @Sendable () async throws -> Vo
         sub.value = "acct-2"
         let request = try await wanting.makeRequest(provider: "google")
         request.close()
-        #expect(await wanting.signedIn?.subject == "acct-1")
+        #expect(try await wanting.signedIn?.subject == "acct-1")
         #expect(await wanting.paidUntil() == paid)
     }
 
@@ -145,7 +149,7 @@ func within(_ seconds: Double, _ body: @escaping @Sendable () async throws -> Vo
         var reply = LF.reply(q, s: "google", jws: nil, sub: "acct-2")
         reply.data = play.a; reply.sig = play.b
         #expect(try await wanting.accept(reply)?.store == "google")
-        #expect(await wanting.signedIn?.subject == "acct-2")
+        #expect(try await wanting.signedIn?.subject == "acct-2")
         #expect(await wanting.paidUntil()?.store == "google")
     }
 
@@ -155,7 +159,7 @@ func within(_ seconds: Double, _ body: @escaping @Sendable () async throws -> Vo
         try await wanting.signInLocal("google")
         let request = try await wanting.makeRequest(provider: "google"), other = try await wanting.makeRequest(provider: "google")
         #expect(try await wanting.accept(LF.reply(try LocalQR.parse(request.qr, allow: LF.allow)))?.productId == "monthly")
-        #expect(await wanting.signedIn?.subject == "acct-1")
+        #expect(try await wanting.signedIn?.subject == "acct-1")
         #expect(try await wanting.accept(LF.reply(try LocalQR.parse(other.qr, allow: LF.allow)))?.productId == "monthly")
     }
 
@@ -169,7 +173,7 @@ func within(_ seconds: Double, _ body: @escaping @Sendable () async throws -> Vo
         try await wanting.signOutLocal()
         hold.release()
         #expect(await LF.code { _ = try await making.value } == "request_gone")
-        #expect(await wanting.signedIn == nil)
+        #expect(try await wanting.signedIn == nil)
     }
 
     /// The reply is already being checked (on its way to the published keys) when the sign-out or the other account's sign-in comes in.
@@ -242,6 +246,21 @@ func within(_ seconds: Double, _ body: @escaping @Sendable () async throws -> Vo
 
     // MARK: item 4: notes
 
+    /// A sign-in that cannot be read is an error, never "signed out": the paid record stays.
+    @Test func anUnreadableSignInDeletesNothingAndIsNotSigninRequired() async throws {
+        let store = StubbornStore(), wanting = LF.device(store: store)
+        let request = try await wanting.makeRequest(provider: "google")
+        _ = try await wanting.accept(LF.reply(try LocalQR.parse(request.qr, allow: LF.allow)))
+        let paid = await wanting.paidUntil()
+        store.failReads.value = ["local.signin"]
+        #expect(await LF.code { try await wanting.signInLocal("google") } == "keychain")
+        #expect(await LF.code { _ = try await wanting.keptSignIn() } == "keychain")
+        #expect(await LF.code { _ = try await wanting.answer(qr: request.qr, confirm: { true }) } == "keychain")
+        #expect(await wanting.paidUntil() == nil)
+        store.failReads.value = []
+        #expect(await wanting.paidUntil() == paid && paid != nil)
+    }
+
     /// The old account's paid record goes first: when its delete fails, the new sign-in is not written.
     @Test func signInDeletesTheOldPaidRecordBeforeWritingTheNewSignIn() async throws {
         let sub = Locked("acct-1"), store = StubbornStore()
@@ -252,11 +271,11 @@ func within(_ seconds: Double, _ body: @escaping @Sendable () async throws -> Vo
         store.failDeletes.value = ["local.paid"]
         sub.value = "acct-2"
         #expect(await LF.code { try await wanting.signInLocal("google") } == "keychain")
-        #expect(await wanting.signedIn?.subject == "acct-1")
+        #expect(try await wanting.signedIn?.subject == "acct-1")
         store.failDeletes.value = []
         try await wanting.signInLocal("google")
         #expect(await wanting.paidUntil() == nil)
-        #expect(await wanting.signedIn?.subject == "acct-2")
+        #expect(try await wanting.signedIn?.subject == "acct-2")
     }
 
     /// Two key holders deliver at the same moment: the loser must not cancel the winner's connection.
@@ -298,7 +317,7 @@ func within(_ seconds: Double, _ body: @escaping @Sendable () async throws -> Vo
         #expect(await LF.code { _ = try await phone.answer(qr: qr, confirm: { asked.value = true; return true }) } == "other_account")
         #expect(!asked.value)
         #expect(sheets.value == ["google"])
-        #expect(await phone.signedIn?.provider == "google")
+        #expect(try await phone.signedIn?.provider == "google")
         server.finish(LoginBillingError(code: "request_gone"))
     }
 
@@ -318,7 +337,7 @@ func within(_ seconds: Double, _ body: @escaping @Sendable () async throws -> Vo
         hold.release()
         #expect(await LF.code { _ = try await waiting.value } == "request_expired")
         #expect(await wanting.paidUntil() == nil)
-        #expect(await wanting.signedIn == nil)
+        #expect(try await wanting.signedIn == nil)
         _ = await LF.code { _ = try await answering.value }     // the phone is refused: no taken
     }
 
@@ -347,7 +366,7 @@ func within(_ seconds: Double, _ body: @escaping @Sendable () async throws -> Vo
         #expect(await LF.code { _ = try await phone.answer(qr: qr, confirm: { asked.value = true; return true }) } == "signin_required")
         #expect(!asked.value)
         #expect(sheets.value.isEmpty)
-        #expect(await phone.signedIn == nil)
+        #expect(try await phone.signedIn == nil)
         server.finish(LoginBillingError(code: "request_gone"))
     }
 

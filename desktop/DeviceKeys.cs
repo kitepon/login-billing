@@ -137,7 +137,7 @@ public sealed class CngDeviceKeyStore : IDeviceKeyStore
     /// <summary>The usual place: the key "Kitepon.LoginBilling/app", the file %LOCALAPPDATA%\app\login-billing\account.</summary>
     [SupportedOSPlatform("windows")]
     public CngDeviceKeyStore(string app, Action<string>? log = null)
-        : this(new CngKeys("Kitepon.LoginBilling/" + app), Path.Combine(Path.GetDirectoryName(FilePassStore.ForApp(app).FullPath)!, "account"), log) { }
+        : this(new CngKeys("Kitepon.LoginBilling/" + app), Path.Combine(FilePassStore.AppFolder(app), "account"), log) { }
 
     internal CngDeviceKeyStore(ICngKeys keys, string accountPath, Action<string>? log = null) { this.keys = keys; this.accountPath = accountPath; this.log = log; }
 

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import LoginBilling
 
-@Suite(.enabled(if: E2E.available, "needs node and js/dist (cd js && npm run build)"))
+@Suite
 struct DeviceRecoveryTests {
     @Test(arguments: ["google", "apple"])
     func existingChildRecoversAndAdmitsAReplacementUsingACode(_ provider: String) async throws {
@@ -36,22 +36,22 @@ struct DeviceRecoveryTests {
         #expect(await errorCode { _ = try await form.recoverParent(provider, using: child) } == "other_account")
         #expect(try await child.me().role == .child)
         #expect(try childKey.publicKey() == childPub)
-        #expect(await form.keptSignIn() == nil)
+        #expect(try await form.keptSignIn() == nil)
 
         sub.value = "acct-1"
         #expect(try await form.recoverParent(provider, using: child) == KeyholeEntry(entry: entry, role: .parent))
         #expect(try childKey.publicKey() == childPub)
         // 1.71: the checked sign-in is kept; already parent with that account kept returns with no sheet (another account's sheet would fail)
         let own = LocalSignIn(provider: provider, account: DeviceKeys.accountHash(provider: provider, subject: "acct-1"))
-        #expect(await form.keptSignIn() == own)
+        #expect(try await form.keptSignIn() == own)
         sub.value = "wrong-account"
         #expect(try await form.recoverParent(provider, using: child) == KeyholeEntry(entry: entry, role: .parent))
         sub.value = "acct-1"
         // 1.71: a device promoted before this repair (server shows parent, nothing kept) keeps it from the fresh check
         try await form.signOutLocal()
-        #expect(await form.keptSignIn() == nil)
+        #expect(try await form.keptSignIn() == nil)
         #expect(try await form.recoverParent(provider, using: child) == KeyholeEntry(entry: entry, role: .parent))
-        #expect(await form.keptSignIn() == own)
+        #expect(try await form.keptSignIn() == own)
         #expect(try await sibling.me() == KeyholeEntry(entry: entry, role: .child))
         #expect(await errorCode { _ = try await old.me() } == "not_signed_in")
         if provider == "apple" { #expect(await errorCode { _ = try await legacy.me() } == "not_signed_in") }

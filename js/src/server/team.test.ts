@@ -10,6 +10,7 @@ import { brokerWindow } from "../window-broker/index.js";
 import { readFileSync } from "node:fs";
 import { aeadOpen } from "./aead.js";
 import { verifies } from "./keyholes.js";
+import { TeamError } from "./errors.js";
 
 const APP = "dev.example.app";
 const ORIGIN = "https://api.example.com";
@@ -625,12 +626,12 @@ test("brokerWindow speaks one JSON line over a unix socket: granted, denied, unk
 test("a window that is down fails the call with window_unavailable and writes nothing", async () => {
   const s = setup();
   const rep = await create(s);
-  const down = { current: () => "k1", wrap: async () => { throw Object.assign(new Error("x"), { code: "window_unavailable", status: 503 }); }, unwrap: async () => { throw new Error("x"); } };
+  const down = { current: () => "k1", wrap: async () => { throw new TeamError("window_unavailable"); }, unwrap: async () => { throw new Error("x"); } };
   const t = createTeams({ appId: APP, origin: ORIGIN, store: s.store, keyholes: s.kh, window: down as any, audiences: { google: [], apple: [] }, rules: { inactiveDays: 400 }, now: () => s.clock.t });
   const before = JSON.stringify([...s.store.records("")]);
   const d = fresh();
   const r = await t.handle(signedReq(d, "/p/team/create", { team: rid(), add: addOf(fresh(), d.pub, s.clock.t), nameHash: sha("q"), ...secretFields() }, s.clock.t));
-  assert.equal(r.status, 500, "an untyped window error is internal; a typed one keeps its code");
+  assert.deepEqual([r.status, await r.json()], [503, { error: "window_unavailable" }]);
   assert.equal(JSON.stringify([...s.store.records("")]), before);
   void rep;
 });
@@ -1240,4 +1241,75 @@ test("SEC-151: a recovery call with no live q does not spend the member's hourly
   assert.deepEqual(s.store.records("rate:"), [], "nothing was counted");
   const ok = await recoverPlan(s, inv, bob);
   assert.equal(ok.begin.status, 200); assert.equal(ok.rec.status, 200, JSON.stringify(ok.rec.body));
+});
+
+// ---- the owed rotation (a removal whose rotation could not run) and team/key over TLS only
+
+for (const route of ["team/remove", "team/leave"] as const) {
+  for (const recovery of ["team/key", "sweep"] as const) {
+    test(`${route} with the window down: the member is out, the old key is never used again, and ${recovery} rotates once the window is back`, async () => {
+      const s = setup();
+      let down = false;
+      const flaky = { ...s.win, wrap: async (n: string, d: Uint8Array, a: string) => { if (down) throw new TeamError("window_unavailable"); return s.win.wrap(n, d, a); } };
+      const events: TeamEvent[] = [];
+      const teams = createTeams({ appId: APP, origin: ORIGIN, store: s.store, keyholes: s.kh, window: flaky, audiences: { google: [], apple: [] }, rules: { inactiveDays: 400, keyCacheSeconds: 600 }, now: () => s.clock.t, onEvent: (e) => { events.push(e); } });
+      const call = async (d: Dev, r: string, body: unknown = {}) => { const a = await teams.handle(signedReq(d, "/p/" + r, body, s.clock.t)); return { status: a.status, body: (await a.json()) as Record<string, any> }; };
+      const { rep, bob } = await team3(s);
+      const dk = () => (s.store.record("team:" + rep.team) as { dk: { current: number; rotatePending?: boolean } }).dk;
+      const old = await teams.seal(rep.team, "x", new Uint8Array([1]));
+      down = true;
+      const out = route === "team/remove" ? await call(rep.d, route, { member: bob.entry }) : await call(bob.d, route);
+      assert.deepEqual([out.status, out.body], [200, {}]);
+      assert.equal(await s.store.keyhole(bob.d.pub), undefined);
+      assert.deepEqual([dk().current, dk().rotatePending], [1, true]);
+      assert.deepEqual(events.map((e) => e.type), [route === "team/remove" ? "member-removed" : "member-left"]);
+      const asked = await call(rep.d, "team/key");
+      assert.deepEqual([asked.status, asked.body], [503, { error: "window_unavailable" }]);
+      for (const f of [() => teams.seal(rep.team, "x", new Uint8Array([2])), () => teams.open(rep.team, "x", old), () => teams.reseal(rep.team, "x", old), () => teams.withDataKey(rep.team, () => 1)])
+        await assert.rejects(f(), (e: any) => e.code === "window_unavailable" && e.status === 503);
+      down = false;
+      if (recovery === "sweep") assert.equal((await teams.sweep()).rotated, 1);
+      else assert.deepEqual((await call(rep.d, "team/key")).body.keys.map((k: { n: number }) => k.n), [1, 2]);
+      assert.deepEqual([dk().current, dk().rotatePending], [2, undefined]);
+      assert.equal(events.at(-1)?.type, "key-rotated");
+    });
+  }
+}
+
+test("team/key on an https origin answers only over TLS: the proxy's x-forwarded-proto, else the request's url or tls", async () => {
+  const s = setup();
+  const { rep } = await team3(s);
+  const ask = async (extra: { url?: string; tls?: boolean }, proto?: string) => {
+    const req = signedReq(rep.d, "/p/team/key", {}, s.clock.t);
+    const r = await s.teams.handle({ ...req, ...extra, headers: { ...(req.headers as Record<string, string>), ...(proto === undefined ? {} : { "X-Forwarded-Proto": proto }) } });
+    return r.status === 200 ? 200 : [r.status, ((await r.json()) as { error: string }).error];
+  };
+  const no = [400, "bad_request"], plain = "http://api.example.com/p/team/key", secure = "https://api.example.com/p/team/key";
+  assert.equal(await ask({ url: secure }), 200);
+  assert.equal(await ask({ url: plain, tls: true }), 200);
+  assert.equal(await ask({ url: plain }, "https, http"), 200);
+  assert.equal(await ask({}), 200);
+  assert.deepEqual(await ask({ url: plain }), no);
+  assert.deepEqual(await ask({ url: secure, tls: true }, "http"), no);
+  assert.deepEqual(await ask({}, " HTTP , https"), no);
+});
+
+test("team/key on an http origin (local tests) answers over http; teams and keyholes must name one origin", async () => {
+  const store = new MemoryTeamStore();
+  const local = "http://127.0.0.1:8787";
+  const kh = createKeyholes({ appId: APP, origin: local, store });
+  const make = (origin: string) => createTeams({ appId: APP, origin, store, keyholes: kh, window: keyWindow({ keys: { k: new Uint8Array(32) }, current: "k" }), audiences: { google: [], apple: [] }, rules: { inactiveDays: 400 } });
+  // past the TLS check: an unsigned request is refused for its key, not as bad_request
+  const r = await make("HTTP://127.0.0.1:8787").handle({ method: "POST", path: "/p/team/key", url: local + "/p/team/key", headers: {}, body: new TextEncoder().encode("{}") });
+  assert.deepEqual([r.status, await r.json()], [401, { error: "key_invalid" }]);
+  assert.throws(() => make("https://api.example.com"), /keyholes' origin/);
+  assert.throws(() => make(local + "/p"), /scheme:\/\/host/);
+});
+
+test("provider keys or a window that time out (a DOMException, whose code is a number) are 503, not internal", async () => {
+  const s = setup();
+  const teams = createTeams({ appId: APP, origin: ORIGIN, store: s.store, keyholes: s.kh, window: s.win, audiences: { google: ["g-aud"], apple: [] }, rules: { inactiveDays: 400 }, now: () => s.clock.t, fetch: (async () => { throw new DOMException("timed out", "TimeoutError"); }) as unknown as typeof fetch });
+  const d = fresh();
+  const r = await teams.handle(signedReq(d, "/p/team/create", { team: rid(), add: addOf(fresh(), d.pub, s.clock.t), nameHash: sha("q"), kind: "google", v: rid(32), rblob: rid(60), token: token({ nonce: "n" }) }, s.clock.t));
+  assert.deepEqual([r.status, await r.json()], [503, { error: "token_unavailable" }]);
 });

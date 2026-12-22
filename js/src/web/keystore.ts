@@ -1,3 +1,5 @@
+import { BrowserError } from "./codec.js";
+
 /** What a browser keeps for one app: a non-extractable ECDSA P-256 pair and the account (a hash of provider and subject, never the subject itself) it was made for. */
 export interface StoredKey { pair: CryptoKeyPair; account: string }
 
@@ -33,14 +35,14 @@ export async function runIdb<T>(name: string, mode: IDBTransactionMode, f: (s: I
     const r = indexedDB.open(name, 1);
     r.onupgradeneeded = () => { r.result.createObjectStore(OBJECTS); };
     r.onsuccess = () => resolve(r.result);
-    r.onerror = () => reject(new Error("store_failed"));
+    r.onerror = () => reject(new BrowserError("store_failed"));
   });
   try {
     return await new Promise<T>((resolve, reject) => {
       const tx = db.transaction(OBJECTS, mode);
       const req = f(tx.objectStore(OBJECTS));
       tx.oncomplete = () => resolve(req.result);
-      tx.onerror = tx.onabort = () => reject(new Error("store_failed"));
+      tx.onerror = tx.onabort = () => reject(new BrowserError("store_failed"));
     });
   } finally {
     db.close();

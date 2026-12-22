@@ -87,12 +87,12 @@ enum LF {
     @Test func theKeptSignInIsReadableAsProviderAndAccountHashNeverTheSubject() async throws {
         // 1.48 11.10: a product shows "signed in" and gets the hash freeAccounts is configured with
         let d = LF.device()
-        #expect(await d.keptSignIn() == nil)
+        #expect(try await d.keptSignIn() == nil)
         try await d.signInLocal("google")
         let hex = SHA256.hash(data: Data("google:acct-1".utf8)).map { String(format: "%02x", $0) }.joined()
-        #expect(await d.keptSignIn() == LocalSignIn(provider: "google", account: hex))
+        #expect(try await d.keptSignIn() == LocalSignIn(provider: "google", account: hex))
         try await d.signOutLocal()
-        #expect(await d.keptSignIn() == nil)
+        #expect(try await d.keptSignIn() == nil)
     }
 
     @Test(arguments: ["google", "apple"]) func goodPathEndToEnd(_ provider: String) async throws {
@@ -103,10 +103,10 @@ enum LF {
         let paid = try await waiting.value
         #expect(paid == LocalPaid(productId: "monthly", until: LF.goodUntil, store: "apple"))
         #expect(await wanting.paidUntil() == paid)
-        #expect(await wanting.signedIn?.provider == provider)
+        #expect(try await wanting.signedIn?.provider == provider)
         try await wanting.signOutLocal()
         #expect(await wanting.paidUntil() == nil)
-        #expect(await wanting.signedIn == nil)
+        #expect(try await wanting.signedIn == nil)
     }
 
     @Test func noPurchaseIsNotPaid() async throws {
@@ -453,10 +453,10 @@ enum LF {
         let d = LF.device(sheet: { _ in sheets.value += 1 })
         let request = try await d.makeRequest(provider: "google")
         let waiting = Task { try await request.awaitPaid() }
-        #expect(await d.keptSignIn() == nil)
+        #expect(try await d.keptSignIn() == nil)
         try await request.keepSignIn()
         #expect(sheets.value == 1)
-        #expect(await d.keptSignIn()?.provider == "google")
+        #expect(try await d.keptSignIn()?.provider == "google")
         #expect(await LF.code { _ = try await waiting.value } == "request_gone")
         #expect(await LF.code { try await request.keepSignIn() } == "request_gone")
     }

@@ -324,7 +324,7 @@ export class TeamDevice {
     try {
       const { add, rblob } = await newSecret(this.appId, team, p.kenc, key, Date.now() + this.offsetMs);
       const a = await this.post(this.options.teamUrl + op, pair, { team, ...(q ? (op === "claim" ? { ticket: q } : { q }) : {}), add, nameHash, kind: p.kind, v, ...p.secret, rblob }, n);
-      if (a.team !== team || typeof a.entry !== "string" || typeof a.role !== "string") throw new BrowserError("request_failed");
+      if (a.team !== team || typeof a.entry !== "string" || typeof a.role !== "string") throw new BrowserError("bad_response");
       await adopt(a.entry);
       return { team, entry: a.entry, role: a.role as TeamRole };
     } finally { p.kenc.fill(0); }
@@ -363,7 +363,7 @@ export class TeamDevice {
   /** From a surviving device: authorize a replacement key for this device's own membership. */
   async authorizeReplacement(team: string, key: string): Promise<string> {
     const { replacement } = await this.call(team, "recover/authorize", { team, key });
-    if (typeof replacement !== "string" || !canon(replacement, 16)) throw new BrowserError("request_failed");
+    if (typeof replacement !== "string" || !canon(replacement, 16)) throw new BrowserError("bad_response");
     return replacement;
   }
 
@@ -394,10 +394,10 @@ export class TeamDevice {
     try {
       const a = await this.post(this.options.teamUrl + "recover", pair, { ...body, ...p.secret });
       const { entry, rpub } = a, rblob = canon(a.rblob, 60);
-      if (typeof entry !== "string" || !canon(rpub, 65) || !rblob) throw new BrowserError("request_failed");
+      if (typeof entry !== "string" || !canon(rpub, 65) || !rblob) throw new BrowserError("bad_response");
       await withOpenedR(this.appId, team, p.kenc, rpub as string, rblob, key, Date.now() + this.offsetMs, async (add, r) => {
         const accepted = await this.post(this.options.keysUrl + "accept", pair, { add });
-        if (accepted.entry !== entry) throw new BrowserError("request_failed");
+        if (accepted.entry !== entry) throw new BrowserError("bad_response");
         await adopt(entry);
         if (removeOthers) await this.post(this.options.keysUrl + "others", await r(), {});
       });
@@ -417,7 +417,8 @@ export class TeamDevice {
     try {
       const { add, rblob } = await newSecret(this.appId, team, p.kenc, key, Date.now() + this.offsetMs);
       const a = await this.post(this.options.teamUrl + route, pair, { add, kind: p.kind, v, ...p.secret, rblob }, n);
-      return { entry: a.entry as string };
+      if (typeof a.entry !== "string") throw new BrowserError("bad_response");
+      return { entry: a.entry };
     } finally { p.kenc.fill(0); }
   }
 
@@ -562,10 +563,10 @@ export class TeamDevice {
     const got = new Map<number, Uint8Array>();
     for (const k of Array.isArray(a.keys) ? (a.keys as { n?: unknown; key?: unknown }[]) : []) {
       const key = canon(k?.key, 32);
-      if (!key || typeof k.n !== "number" || !Number.isSafeInteger(k.n) || k.n < 1 || k.n > 0xffffffff) { got.forEach((b) => b.fill(0)); throw new BrowserError("request_failed"); }
+      if (!key || typeof k.n !== "number" || !Number.isSafeInteger(k.n) || k.n < 1 || k.n > 0xffffffff) { got.forEach((b) => b.fill(0)); throw new BrowserError("bad_response"); }
       got.set(k.n, key);
     }
-    if (!got.size) throw new BrowserError("request_failed");
+    if (!got.size) throw new BrowserError("bad_response");
     this.wipe(team);
     this.dk.set(team, got);
     return [...got.keys()];
@@ -637,7 +638,7 @@ export class InvitePage {
     try { r = await (this.o.fetch ?? ((i, n) => fetch(i, n)))(this.o.teamUrl + "qr", { redirect: "error", method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ team: this.o.team, invite: this.o.invite }) }); } catch { throw new BrowserError("request_failed"); }
     const v = (await r.json().catch(() => ({}))) as { q?: unknown; exp?: unknown; error?: unknown };
     if (!r.ok) throw new BrowserError(typeof v.error === "string" ? v.error : "request_failed");
-    if (!canon(v.q, 16) || typeof v.exp !== "number") throw new BrowserError("request_failed");
+    if (!canon(v.q, 16) || typeof v.exp !== "number") throw new BrowserError("bad_response");
     this.link = JOIN + this.o.appId + "#lbt1:" + this.o.team + "." + v.q;
     this.o.onQr({ link: this.link, svg: qrSvg(this.link), exp: v.exp });
   }

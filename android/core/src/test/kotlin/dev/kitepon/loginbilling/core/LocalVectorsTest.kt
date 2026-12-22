@@ -106,6 +106,16 @@ class LocalVectorsTest {
         }, listOf("plain"))
     }
 
+    @Test fun joinLinkIsTheVectors() {
+        val link = cases["link"]!!.jsonObject
+        assertEquals(link["prefix"]!!.jsonPrimitive.content, JOIN_PREFIX)
+        assertEquals(link["appIdPattern"]!!.jsonPrimitive.content, "^" + JOIN_APP_ID.pattern + "$")
+        val example = link["example"]!!.jsonObject
+        val qr = example["qr"]!!.jsonPrimitive.content
+        assertEquals(qr, joinLink(example["appId"]!!.jsonPrimitive.content, qr.substringAfter('#')))
+        assertTrue(isLocalFormQR(qr))
+    }
+
     @Test fun qrCodes() {
         // 1.53: isLibraryQR is true for exactly the cases the parse takes (link and bare text), false for a foreign text and for the older form's lbq1 and lbq2 texts
         for (c in cases["qr"]!!.jsonObject["cases"]!!.jsonArray.map { it.jsonObject }) {

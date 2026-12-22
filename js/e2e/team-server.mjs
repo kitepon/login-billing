@@ -7,12 +7,10 @@
 //   GET  /test/jwks       the testing provider's published keys
 //   POST /test/clock       { advanceMs } -> { now }               the server's clock moves (the tests move their clients' clocks the same)
 //   POST /p/own            a product's own route: teams.verify -> { team, entry, role, key, writableUntil, writable }, or the refusal (time_off carries the server's now)
-//   GET  /test/now         -> { now }
 //   POST /test/seal        { team, context, plain } (b64u) -> { record }     the server seals with the team's current data key
 //   POST /test/open        { team, context, record } -> { plain }            the server opens
 //   POST /test/migrate     { team, names: [[name, role]], days } -> { members: [{ name, member }] }   (12.9: teams.migrate)
 //   POST /test/ticket      { team, name } -> { ticket }                                             (12.9: teams.claimTicket)
-//   POST /test/sweep       -> { rotated, executed, dropped, deleted }
 //   GET  /test/count?prefix=  -> { n }  the records the store holds under a prefix (what a deleted team must leave empty)
 import http from "node:http";
 import https from "node:https";
@@ -55,7 +53,8 @@ const handler = async (req, res) => {
     }
     if (url.pathname.startsWith("/p/")) {
       if (gateway && (!req.socket.encrypted || req.headers.cookie !== "lb_session=fixture")) return send(401, { error: "session_required" });
-      const r = await teams.handle({ method: req.method, path: url.pathname + url.search, headers: new Headers(req.headers), body: new Uint8Array(body) });
+      const tls = !!req.socket.encrypted;
+      const r = await teams.handle({ method: req.method, path: url.pathname + url.search, url: `${tls ? "https" : "http"}://${req.headers.host}${req.url}`, tls, headers: new Headers(req.headers), body: new Uint8Array(body) });
       res.writeHead(r.status, Object.fromEntries(r.headers));
       return res.end(Buffer.from(await r.arrayBuffer()));
     }
@@ -69,7 +68,6 @@ const handler = async (req, res) => {
       }
       case "/test/jwks": return send(200, await jwks().json());
       case "/test/clock": clock.offset += json.advanceMs; return send(200, { now: now() });
-      case "/test/now": return send(200, { now: now() });
       case "/test/seal": return send(200, { record: b64u(await teams.seal(json.team, json.context, Buffer.from(json.plain, "base64url"))) });
       case "/test/open": return send(200, { plain: b64u(await teams.open(json.team, json.context, Buffer.from(json.record, "base64url"))) });
       case "/test/migrate": { // 12.9: the converter's call: { team, names: [[name, role]], days } -> { members: [{ name, member }] }
@@ -78,7 +76,6 @@ const handler = async (req, res) => {
         return send(200, { members: r.members.map((m, i) => ({ name: json.names[i][0], member: m.member })) });
       }
       case "/test/ticket": return send(200, { ticket: await teams.claimTicket(json.team, await teams.nameHash(json.team, json.name)) });
-      case "/test/sweep": return send(200, await teams.sweep());
       case "/test/count": return send(200, { n: store.records(url.searchParams.get("prefix") ?? "").length });
       default: return send(404, { error: "not_found" });
     }

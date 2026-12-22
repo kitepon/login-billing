@@ -7,6 +7,7 @@ import dev.kitepon.loginbilling.core.LibraryFiles
 import dev.kitepon.loginbilling.core.LoginBillingException
 import dev.kitepon.loginbilling.core.PassStore
 import java.io.File
+import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import javax.crypto.AEADBadTagException
@@ -66,13 +67,15 @@ internal interface KeyProvider {
  */
 internal class SealedPassStore(private val files: LibraryFiles, private val keys: KeyProvider) : PassStore {
     @Synchronized override fun get(): String? {
-        val sealed = files.read(NAME) ?: return null
         return try {
+            val sealed = files.read(NAME) ?: return null
             val key = keys.find() ?: return drop()
             String(AesGcmBox(key).open(sealed), Charsets.UTF_8)
         } catch (_: AEADBadTagException) {
             drop()
         } catch (_: GeneralSecurityException) {
+            throw LoginBillingException("pass_store_unavailable")
+        } catch (_: IOException) {
             throw LoginBillingException("pass_store_unavailable")
         }
     }
@@ -83,6 +86,8 @@ internal class SealedPassStore(private val files: LibraryFiles, private val keys
         try {
             files.write(NAME, AesGcmBox(keys.find() ?: keys.create()).seal(pass.toByteArray(Charsets.UTF_8)))
         } catch (_: GeneralSecurityException) {
+            throw LoginBillingException("pass_store_unavailable")
+        } catch (_: IOException) {
             throw LoginBillingException("pass_store_unavailable")
         }
     }

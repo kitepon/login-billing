@@ -213,9 +213,9 @@ object DotnetErrors {
     @JvmStatic fun status(t: Throwable): Int = (t as? dev.kitepon.loginbilling.core.LoginBillingException)?.status ?: 0
 }
 
-/** 1.53, 1.57: the library's own reading of a scanned text (core isLibraryQR), for a .NET Android in-app reader. */
+/** 1.53, 1.57: the library's own reading of a scanned text (core isLocalFormQR: there is no team client here), for a .NET Android in-app reader. */
 object DotnetQr {
-    @JvmStatic fun isLibraryQR(text: String): Boolean = dev.kitepon.loginbilling.core.isLibraryQR(text)
+    @JvmStatic fun isLibraryQR(text: String): Boolean = dev.kitepon.loginbilling.core.isLocalFormQR(text)
 }
 
 /** 1.61: the library's texts of the codes a phone gives when it cannot reach the wanting device (core [dev.kitepon.loginbilling.core.LocalWords]). */

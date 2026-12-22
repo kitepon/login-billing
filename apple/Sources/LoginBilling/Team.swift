@@ -159,18 +159,13 @@ public enum TeamProof: Sendable {
 extension TeamProof {
     /// Sign in with Apple, native. The nonce goes into the request as given, not hashed (Apple puts into the token what the request carries).
     public static func apple(anchor: @escaping @MainActor () -> ASPresentationAnchor) -> TeamProof {
-        .provider(.apple, signIn: { nonce in try await AppleSignIn.authorize(anchor: anchor, nonce: nonce, hashed: TeamSignIn.appleHashed) })
+        .provider(.apple, signIn: { nonce in try await AppleSignIn.authorize(anchor: anchor, nonce: nonce) })
     }
 
     /// Google for an iOS OAuth client: `clientId` is that iOS client's id (its reversed form is the URL scheme in the app's Info.plist) and goes into the server's `audiences.google`.
     public static func google(clientId: String, anchor: @escaping @MainActor () -> ASPresentationAnchor) -> TeamProof {
         .provider(.google, signIn: { nonce in try await GoogleSignIn.idToken(clientId: clientId, nonce: nonce, anchor: anchor) })
     }
-}
-
-enum TeamSignIn {
-    /// The nonce reaches Apple unhashed, as in the local form (1.36).
-    static let appleHashed = false
 }
 
 /// One verified entitlement of the device's own store account as the team's date needs it (12.5): the appAccountToken it carries and when it ends.
@@ -315,7 +310,7 @@ public final class TeamClient: @unchecked Sendable {
 
     init(origin: URL, appId: String, store: PassStore, session: URLSession?, clock: @escaping @Sendable () -> Int64) throws {
         try Keyholes.validate(appId: appId)
-        guard let audience = homeAudience(of: origin) else { throw LoginBillingError(code: "bad_request") }
+        let audience = try serverAudience(origin)
         self.base = origin; self.audience = audience; self.appId = appId; self.clock = clock
         self.keys = TeamKeys(appId: appId, store: store)
         self.session = session ?? URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
@@ -365,7 +360,7 @@ public final class TeamClient: @unchecked Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(["team": inv.team, "invite": inv.secret])
         let data: Data, response: URLResponse
-        do { (data, response) = try await session.data(for: request) } catch { throw LoginBillingError(code: "network") }
+        do { (data, response) = try await session.data(for: request) } catch { throw LoginBillingError(code: "request_failed") }
         guard let http = response as? HTTPURLResponse else { throw LoginBillingError(code: "bad_response") }
         guard (200..<300).contains(http.statusCode) else {
             throw LoginBillingError(code: (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error ?? "internal", status: http.statusCode)
@@ -564,7 +559,7 @@ public final class TeamClient: @unchecked Sendable {
 
     private func dataKey(_ team: String, _ n: Int?) throws -> (n: Int, key: Data) {
         try lock.withLock {
-            guard let list = dataKeyList[team], let n = n ?? list.keys.max(), let secret = list[n] else { throw LoginBillingError(code: "data_key_missing") }
+            guard let list = dataKeyList[team], let n = n ?? list.keys.max(), let secret = list[n] else { throw LoginBillingError(code: "no_data_key") }
             return (n, Data(secret.bytes))
         }
     }
@@ -634,14 +629,7 @@ public final class TeamClient: @unchecked Sendable {
         return (try Keyholes.signAdd(appId: appId, key: key, role: .child, issued: now(), signer: r), Binding.b64u(blob))
     }
 
-    /// Opens R from its blob, hands it to sign (one add), then zeroes the scalar.
-    private func openR<T>(_ rblob: String, kenc: Data, team: String, rpub: String, _ sign: (P256.Signing.PrivateKey) throws -> T) throws -> T {
-        let (r, scalar) = try unlockR(rblob, kenc: kenc, team: team, rpub: rpub)
-        defer { scalar.wipe() }
-        return try sign(r)
-    }
-
-    /// 0.27.1: the same with an async body (R signs the add and then keys/others, one after the other, and is wiped after the last).
+    /// Opens R from its blob, hands it to body (R signs the add and then keys/others, one after the other), then zeroes the scalar.
     private func openR<T>(_ rblob: String, kenc: Data, team: String, rpub: String, _ body: (P256.Signing.PrivateKey) async throws -> T) async throws -> T {
         let (r, scalar) = try unlockR(rblob, kenc: kenc, team: team, rpub: rpub)
         defer { scalar.wipe() }
@@ -710,7 +698,7 @@ public final class TeamClient: @unchecked Sendable {
         for attempt in 0..<2 {
             let t = now(), n = nonce ?? Keyholes.newNonce()
             guard let s = try? Keyholes.sign(Keyholes.requestText(appId: appId, key: pub, method: "POST", path: path, body: bytes, origin: audience, t: t, nonce: n), with: key) else {
-                throw LoginBillingError(code: "key_missing")
+                throw LoginBillingError(code: "not_signed_in")
             }
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
@@ -718,7 +706,7 @@ public final class TeamClient: @unchecked Sendable {
             request.setValue(Keyholes.headerValue(key: pub, t: t, nonce: n, signature: s), forHTTPHeaderField: "Login-Billing-Key")
             request.httpBody = bytes
             let data: Data, response: URLResponse
-            do { (data, response) = try await session.data(for: request) } catch { throw LoginBillingError(code: "network") }
+            do { (data, response) = try await session.data(for: request) } catch { throw LoginBillingError(code: "request_failed") }
             guard let http = response as? HTTPURLResponse else { throw LoginBillingError(code: "bad_response") }
             if (200..<300).contains(http.statusCode) {
                 do { return try JSONDecoder().decode(R.self, from: data) } catch { throw LoginBillingError(code: "bad_response", status: http.statusCode) }

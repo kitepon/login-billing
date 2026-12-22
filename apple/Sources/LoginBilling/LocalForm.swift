@@ -122,8 +122,8 @@ struct LocalSeams: Sendable {
     static func live(rules: LocalRules, anchor: @escaping @MainActor () -> ASPresentationAnchor) -> LocalSeams {
         let keys = JWKSCache()
         return LocalSeams(jwks: { try await keys.keys($0) }, identity: { provider, nonce in
-            if provider == "apple" { return try await AppleSignIn.authorize(anchor: anchor, nonce: nonce, hashed: false) }
-            guard let client = rules.googleClientId else { throw LoginBillingError(code: "bad_request") }
+            if provider == "apple" { return try await AppleSignIn.authorize(anchor: anchor, nonce: nonce) }
+            guard let client = rules.googleClientId else { throw LoginBillingError(code: "provider_unsupported") }
             return try await GoogleSignIn.idToken(clientId: client, nonce: nonce, anchor: anchor)
         })
     }
@@ -277,7 +277,7 @@ public actor LocalForm {
         guard let keys = keyholes?.keys, let pub = try keys.publicKey() else { throw LoginBillingError(code: "no_key") }
         let before = try await client.recovery(key: pub)
         // 1.71: already parent and this key's account is the kept sign-in: as before, no sheet.
-        if before.role == .parent, let s = keptSignin(), let kept = try keys.privateKey(provider: s.provider, subject: s.subject), Keyholes.publicKey(of: kept) == pub { return before.result }
+        if before.role == .parent, let s = try keptSignin(), let kept = try keys.privateKey(provider: s.provider, subject: s.subject), Keyholes.publicKey(of: kept) == pub { return before.result }
         let nonce = localNonce(prefix: "lbk1-recover", id: Keyholes.newNonce())
         let own = try await identify(provider, nonce: nonce)
         guard let key = try keys.privateKey(provider: provider, subject: own.subject),
@@ -313,7 +313,7 @@ public actor LocalForm {
     /// The sheet and the check of its token; writes nothing.
     /// 1.58: with appleWeb, "apple" signs in through the system browser and a loopback return (the audience is the Services ID alone); else the seam's sheet.
     private func identify(_ provider: String, nonce: String) async throws -> (token: String, subject: String) {
-        guard provider == "apple" || provider == "google" else { throw LoginBillingError(code: "bad_request") }
+        guard provider == "apple" || provider == "google" else { throw LoginBillingError(code: "provider_unsupported") }
         guard provider == "apple", let web = rules.appleWeb else {
             let token = try await seams.identity(provider, nonce)
             return (token, try await verify(token, provider: provider, nonce: nonce).sub)
@@ -339,15 +339,16 @@ public actor LocalForm {
     }
 
     private func keep(_ provider: String, _ subject: String, except: LocalServer? = nil) throws {
-        let had = keptSignin()
+        let had = try keptSignin()
         let changed = had?.provider != provider || had?.subject != subject
         if changed { try store.delete(Self.paidAccount) }
         try store.write(Self.signinAccount, JSONEncoder().encode(Signin(provider: provider, subject: subject)))
         if changed { dropRequests(except: except) }
     }
 
-    private func keptSignin() -> Signin? {
-        (try? store.read(Self.signinAccount)).flatMap { try? JSONDecoder().decode(Signin.self, from: $0) }
+    /// nil when none is kept or it does not decode; a store that cannot be read throws, so it is never taken for signed out.
+    private func keptSignin() throws -> Signin? {
+        try store.read(Self.signinAccount).flatMap { try? JSONDecoder().decode(Signin.self, from: $0) }
     }
 
     private func verify(_ token: String, provider: String, nonce: String, audiences: [String]? = nil) async throws -> (sub: String, iat: Date) {
@@ -355,7 +356,7 @@ public actor LocalForm {
     }
 
     /// Provider and subject kept on this device, nil when signed out.
-    var signedIn: (provider: String, subject: String)? { keptSignin().map { ($0.provider, $0.subject) } }
+    var signedIn: (provider: String, subject: String)? { get throws { try keptSignin().map { ($0.provider, $0.subject) } } }
 
     /// Ends every open request and discards any reply still being checked (1.38, L3).
     /// [except]: the request whose reply is being settled (it holds its own lock: finishing it here would deadlock, and it ends by its own taken).
@@ -376,7 +377,7 @@ public actor LocalForm {
     /// 1.60: `code` is the join link for `parentAppId` (the app that will answer; else this app's own id) with the QR's fields and the hello, and names this app's id for the return link.
     /// 1.62: `wantingAppId` is the app id the return link opens (the code's w; else this app's own id); one that does not fit an app id is bad_request, before any sheet. The QR stays this app's.
     public func makeRequest(provider: String, handOver: Bool = false, parentAppId: String? = nil, wantingAppId: String? = nil) async throws -> LocalRequest {
-        guard provider == "apple" || provider == "google" else { throw LoginBillingError(code: "bad_request") }
+        guard provider == "apple" || provider == "google" else { throw LoginBillingError(code: "provider_unsupported") }
         if let wantingAppId, !LocalQR.appIdFits(Substring(wantingAppId)) { throw LoginBillingError(code: "bad_request") }
         let all = seams.addresses()
         guard !all.isEmpty else { throw LoginBillingError(code: "unreachable_same_wifi") }
@@ -505,15 +506,15 @@ public actor LocalForm {
     }
 
     /// 1.48 11.10: whether this device is signed in, with which provider, and the account's hash; nil when no sign-in is kept.
-    public func keptSignIn() -> LocalSignIn? {
-        guard let s = keptSignin(), !s.provider.isEmpty, !s.subject.isEmpty else { return nil }
+    public func keptSignIn() throws -> LocalSignIn? {
+        guard let s = try keptSignin(), !s.provider.isEmpty, !s.subject.isEmpty else { return nil }
         return LocalSignIn(provider: s.provider, account: DeviceKeys.accountHash(provider: s.provider, subject: s.subject))
     }
 
     /// The kept reply checked again against now; nil when none is kept, no sign-in is kept (1.40), or its period has ended.
     public func paidUntil() -> LocalPaid? {
         // 1.40: a paid record never pays without its sign-in (1.31: a sign-out whose paid-record delete failed still leaves the device unpaid).
-        guard let own = keptSignin() else { return nil }
+        guard let own = try? keptSignin() else { return nil }
         if isFree(own.provider, own.subject) { return Self.free } // 1.43: before any paid record is read
         guard let data = try? store.read(Self.paidAccount), let kept = try? JSONDecoder().decode(Kept.self, from: data) else { return nil }
         return try? evaluate(kept, now: seams.now())
@@ -586,7 +587,7 @@ public actor LocalForm {
         guard let provider = Self.provider(of: t) else { throw LoginBillingError(code: "request_invalid") }
         let sub = try await verify(t, provider: provider, nonce: tokenNonce ?? localNonce(prefix: "lbl2", id: id)).sub
         // 1.44 F7: no sign-in is signin_required (no sheet opens here); another provider's or subject's is other_account.
-        guard let me = signedIn else { throw LoginBillingError(code: "signin_required") }
+        guard let me = try signedIn else { throw LoginBillingError(code: "signin_required") }
         guard me.provider == provider, me.subject == sub else { throw LoginBillingError(code: "other_account") }
         // 1.47/1.48: a parent phone whose kept key belongs to its own sign-in's account signs the wanting device's key after the confirm; a hello whose k is no point (or has no known role) is no request.
         // Any other phone (no keyholes, a child, no key of this account) ignores k and r beyond the hash.
@@ -600,7 +601,7 @@ public actor LocalForm {
         guard await confirm(r.flatMap(KeyholeRole.init(rawValue:))) else { return nil }
 
         // 1.48: the sign-in is read again after the confirm: signed out meanwhile, or another account, sends nothing.
-        guard let still = signedIn else { throw LoginBillingError(code: "signin_required") }
+        guard let still = try signedIn else { throw LoginBillingError(code: "signin_required") }
         guard still.provider == provider, still.subject == sub else { throw LoginBillingError(code: "other_account") }
 
         let now = seams.now()
@@ -670,14 +671,14 @@ public actor LocalForm {
         guard b.appId == kh.appId else { throw LoginBillingError(code: "wrong_app") } // 1.59: another app's link is never answered
         let sub = try await verify(b.token, provider: b.provider, nonce: b.nonce).sub
         // 1.44 F7: no sheet opens here; no sign-in is signin_required, another provider's or subject's is other_account.
-        guard let me = signedIn else { throw LoginBillingError(code: "signin_required") }
+        guard let me = try signedIn else { throw LoginBillingError(code: "signin_required") }
         guard me.provider == b.provider, me.subject == sub else { throw LoginBillingError(code: "other_account") }
         guard (try? kh.keys.privateKey(provider: b.provider, subject: sub)) != nil else { throw LoginBillingError(code: "no_key") }
 
         guard await confirm() else { return .declined }
 
         // As answer: the sign-in and the key are read again after the confirm.
-        guard let still = signedIn else { throw LoginBillingError(code: "signin_required") }
+        guard let still = try signedIn else { throw LoginBillingError(code: "signin_required") }
         guard still.provider == b.provider, still.subject == sub else { throw LoginBillingError(code: "other_account") }
         guard let key = try? kh.keys.privateKey(provider: b.provider, subject: sub) else { throw LoginBillingError(code: "no_key") }
         try await admit(try Keyholes.signAdd(appId: kh.appId, key: b.key, role: .child, issued: Int64(seams.now().timeIntervalSince1970 * 1000), signer: key), b.consent)

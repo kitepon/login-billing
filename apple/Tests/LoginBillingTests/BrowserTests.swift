@@ -103,7 +103,7 @@ enum BW {
         #expect(p.k == phone.pub && p.t == BW.clock && Keyholes.verify(key: p.k, text: text, signature: p.s))
         // the phone keeps nothing from it
         #expect(await phone.form.paidUntil() == nil)
-        #expect(await phone.form.keptSignIn()?.provider == provider)
+        #expect(try await phone.form.keptSignIn()?.provider == provider)
     }
 
     @Test func answerRoutesABrowsersQrWithRoleChildInBothOverloads() async throws {

@@ -8,7 +8,7 @@ import Testing
         LocalQR(id: Binding.b64u(Data(repeating: 1, count: 16)), key: Data(repeating: 7, count: 16), addresses: [address], port: 47123, hash: nil).encoded()
     }
 
-    @Test func passesALocalFormQr() { #expect(scannerAccepts(local("192.168.1.20"))) }
+    @Test func passesALocalFormQr() { #expect(scannerAccepts(local("192.168.1.20")) && !isTeamQR(local("192.168.1.20"))) }
 
     @Test func stillIgnoresOtherCodes() {
         #expect(!scannerAccepts("https://example.com/lbq4:"))

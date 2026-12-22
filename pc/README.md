@@ -8,7 +8,7 @@ Contract 1.72 section 13. Windows x64, MIT, Windows SDK only. It answers one que
 | `LB_CH_STEAM = 2` | Steam (full app + free demo app) | `steam_api64.dll` is loaded at run time; no Valve file is in this repository or in the zip |
 | `LB_CH_MSSTORE = 3` | Microsoft Store | `Windows.Services.Store` (C++/WinRT), the dialogs bound to your window |
 
-Files: `include/login_billing_pc.h` (C99 ABI), `include/login_billing_pc.hpp` (C++ RAII), `python/login_billing_pc.py` (Python 3.12+, ctypes, stdlib only), `login_billing_pc.dll` + `.lib`. Check the zip's SHA-256 (release notes) before you use it; never copy its logic into the product.
+Files: `include/login_billing_pc.h` (C99 ABI), `include/login_billing_pc.hpp` (C++ RAII), `python/login_billing_pc.py` (Python 3.12+, ctypes, stdlib only), `login_billing_pc.dll` + `.lib`, `vectors/pc-standalone/*.json` (test vectors with a test-only public key and tokens, never a shipping key), this `README.md` and `LICENSE`. Check the zip's SHA-256 (release notes) before you use it; never copy its logic into the product.
 
 ```cpp
 login_billing_pc::Client lb(cfg);          // cfg: app_id, channel, trial_days (0 = 14), public keys, activate_url …

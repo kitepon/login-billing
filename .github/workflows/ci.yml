@@ -76,6 +76,11 @@ jobs:
         with:
           name: login-billing-pc-win64
           path: pc/out/login-billing-pc-win64-*.zip
+      # the desktop part's self-check on real Windows: its CNG key and DPAPI file run only here
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet run --project desktop/tests -warnaserror
   prune-absorbed-branches:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest

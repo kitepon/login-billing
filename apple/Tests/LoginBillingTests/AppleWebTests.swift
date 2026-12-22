@@ -88,7 +88,7 @@ enum AW {
         #expect(q["client_id"] == AW.services && q["redirect_uri"] == AW.returnURL.absoluteString && (q["nonce"] ?? "").count >= 16)
         let t = AW.target(q)
         #expect(t.port > 0 && q["state"] == String(t.path.dropFirst()) + "." + String(t.port))
-        let kept = await local.signedIn
+        let kept = try await local.signedIn
         #expect(kept?.provider == "apple" && kept?.subject == "iphone-sub")
     }
 
@@ -102,7 +102,7 @@ enum AW {
         let waiting = Task { try await request.awaitPaid() }
         #expect(try await phone.answer(qr: request.qr, confirm: { true }) == .sent)
         #expect(try await waiting.value == LocalPaid(productId: "monthly", until: LF.goodUntil, store: "apple"))
-        #expect(await wanting.signedIn?.provider == "apple")
+        #expect(try await wanting.signedIn?.provider == "apple")
     }
 
     @Test func anotherAppleSubjectEndsTheOpenRequest() async throws {
@@ -114,14 +114,14 @@ enum AW {
         sub.value = "apple-other"
         try await wanting.signInLocal("apple")
         #expect(await LF.code { _ = try await waiting.value } == "request_gone")
-        #expect(await wanting.signedIn?.subject == "apple-other")
+        #expect(try await wanting.signedIn?.subject == "apple-other")
     }
 
     @Test func withoutAppleWebTheNativeSheetStaysAndTheBrowserIsNeverOpened() async throws {
         let opened = Locked(0), sheets = Locked(0)
         let local = LF.device(browser: { _ in opened.value += 1 }, sheet: { _ in sheets.value += 1 })
         try await local.signInLocal("apple")
-        let kept = await local.signedIn
+        let kept = try await local.signedIn
         #expect(opened.value == 0 && sheets.value == 1 && kept?.provider == "apple")
         // and with it, Google still signs in by its own sheet
         let web = LF.device(audiences: AW.audiences, appleWeb: AW.rules, browser: { _ in opened.value += 1 }, sheet: { _ in sheets.value += 1 })
@@ -218,7 +218,7 @@ enum AW {
         try await local.signInLocal("apple")
         #expect(statuses.value == ["other state 404", "other path 404", "text/plain 400", "no length HTTP/1.1 400 Bad Request", "too long HTTP/1.1 400 Bad Request", "put HTTP/1.1 404 Not Found",
                                    "get another state 404", "get id_token no state 404", "get id_token another state 404", "get error no state 404", "get no query 404", "post no state 404", "after a stalled body 200"])
-        #expect(await local.signedIn?.provider == "apple")
+        #expect(try await local.signedIn?.provider == "apple")
         #expect(shown.value.contains("The sign-in ended. Return to the app.") && !shown.value.contains("Apple:"))
     }
 
@@ -230,7 +230,7 @@ enum AW {
             #expect((response as! HTTPURLResponse).statusCode == 200)
         })
         try await local.signInLocal("apple")
-        #expect(await local.signedIn?.provider == "apple")
+        #expect(try await local.signedIn?.provider == "apple")
     }
 
     @Test func theErrorPageShowsAppleSCodeEscaped() async throws {

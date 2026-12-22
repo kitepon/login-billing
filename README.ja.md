@@ -94,7 +94,8 @@ const keyholes = createKeyholes({
 });
 
 // keys/start、keys/accept、keys/admit、keys/me、keys/leave などに `handle` をつなぐ（パスは受け取ったまま。接頭辞も署名の対象）
-const response = await keyholes.handle({ method, path, headers, body });
+// （チームのサーバーは teams.handle にも url と tls を渡します。origin が https のとき、team/key は TLS で来た要求にだけ答えます。）
+const response = await keyholes.handle({ method, path, headers, body, url, tls });
 // 自前のルートでは、呼び出したのは誰か
 const { entry, key, role } = await keyholes.verify({ method, path, headers, body });
 ```
@@ -143,11 +144,24 @@ val answered = local.answer(activity, scannedText) { askThePerson() }        // 
 |---|---|---|
 | サーバー / ブラウザ（TypeScript、Node >= 22、workerd） | `kitepon-login-billing-X.Y.Z.tgz` | `npm install https://github.com/kitepon/login-billing/releases/download/vX.Y.Z/kitepon-login-billing-X.Y.Z.tgz`。`@kitepon/login-billing/server`、`/web`、`/window-broker` を import |
 | iOS 17、macOS 14（Swift） | タグ `vX.Y.Z` | Swift Package Manager で `https://github.com/kitepon/login-billing` の正確なバージョン `X.Y.Z` |
-| Android（Kotlin、minSdk 26） | `login-billing-core-X.Y.Z.jar`、`login-billing-android-X.Y.Z.aar` | アセットをローカル依存として追加 |
+| Android（Kotlin、minSdk 26） | `login-billing-core-X.Y.Z.jar`、`login-billing-android-X.Y.Z.aar` | アセットをローカル依存として追加し、下の Maven 依存も追加 |
 | .NET Android（net10.0-android） | `Kitepon.LoginBilling.Android.X.Y.Z.nupkg` | ローカル NuGet フィード。[導入ガイド](docs/integration.md)を参照 |
 | Windows / Linux（.NET 10） | `Kitepon.LoginBilling.Desktop.X.Y.Z.nupkg` | 同じパッケージソースのマッピングを使うローカルフィード |
 | Windows x64 の単体 PC アプリ（パターン 5） | `login-billing-pc-win64-X.Y.Z.zip` | `login_billing_pc.dll` と C・C++・Python のラッパー。[pc/README.md](pc/README.md)を参照 |
 | 静的ページ | `apple-return-X.Y.Z.html` | Apple の戻りページ。`https://login-billing.kitepon.dev/apple-return` で配信 |
+
+ローカルの jar と AAR には依存の一覧が含まれないため、これらを使う Android アプリは次を自分で追加します。
+```kotlin
+implementation("androidx.credentials:credentials:1.6.0")
+implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
+implementation("com.google.android.libraries.identity.googleid:googleid:1.2.1")
+implementation("com.android.billingclient:billing-ktx:9.1.0")
+implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+implementation("androidx.browser:browser:1.10.0")
+implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
+implementation("org.jetbrains.kotlin:kotlin-stdlib:2.4.21")
+```
 
 ```sh
 # リリースノートの SHA-256 とダウンロードしたファイルを照合する

@@ -21,16 +21,16 @@ class LoopbackLimitsTest {
 
     @Test fun aMalformedPercentSequenceIsNotTheReturnAndTheWaitGoesOn() = runBlocking {
         val ret = LoopbackReturn()
-        val waiting = async(Dispatchers.IO) { ret.await(20_000) }
+        val waiting = async(Dispatchers.IO) { ret.await(20_000, "x") }
         val path = URI(ret.address).path
-        raw(ret, "$path?x=%zz").use { assertTrue(it.getInputStream().readBytes().decodeToString().startsWith("HTTP/1.1 404 ")) }
-        raw(ret, "$path?result=R-1").use { assertTrue(it.getInputStream().readBytes().decodeToString().startsWith("HTTP/1.1 200 ")) }
-        assertEquals(mapOf("result" to "R-1"), waiting.await())
+        raw(ret, "$path?x=%zz&state=x").use { assertTrue(it.getInputStream().readBytes().decodeToString().startsWith("HTTP/1.1 404 ")) }
+        raw(ret, "$path?code=R-1&state=x").use { assertTrue(it.getInputStream().readBytes().decodeToString().startsWith("HTTP/1.1 200 ")) }
+        assertEquals(mapOf("code" to "R-1", "state" to "x"), waiting.await())
     }
 
     @Test fun aConnectionThatDripsBytesHoldsTheListenerFor5SecondsAtMost() = runBlocking {
         val ret = LoopbackReturn()
-        val waiting = async(Dispatchers.IO) { ret.await(30_000) }
+        val waiting = async(Dispatchers.IO) { ret.await(30_000, "x") }
         val port = URI(ret.address).port
         val start = System.nanoTime()
         val drip = Thread {
@@ -41,8 +41,8 @@ class LoopbackLimitsTest {
             } catch (_: java.io.IOException) {}
         }.apply { isDaemon = true; start() }
         Thread.sleep(500) // the dripper is first in line
-        raw(ret, URI(ret.address).path + "?result=R-2").use { assertTrue(it.getInputStream().readBytes().decodeToString().startsWith("HTTP/1.1 200 ")) }
-        assertEquals(mapOf("result" to "R-2"), waiting.await())
+        raw(ret, URI(ret.address).path + "?code=R-2&state=x").use { assertTrue(it.getInputStream().readBytes().decodeToString().startsWith("HTTP/1.1 200 ")) }
+        assertEquals(mapOf("code" to "R-2", "state" to "x"), waiting.await())
         val seconds = (System.nanoTime() - start) / 1_000_000_000
         assertTrue("the real return waited $seconds s behind a dripping connection", seconds < 9)
         drip.interrupt()

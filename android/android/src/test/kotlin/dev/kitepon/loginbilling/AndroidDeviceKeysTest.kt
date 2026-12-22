@@ -93,6 +93,13 @@ class AndroidDeviceKeysTest {
         }
     }
 
+    @Test fun aFileFailureIsKeyStoreUnavailable() {
+        soft.create()
+        File(base, "login_billing/keyhole_account").mkdirs() // a folder where the file belongs
+        for (call in listOf<() -> Any?>({ keys().current() }, { keys().keyFor("google", "sub-1") }))
+            assertEquals("key_store_unavailable", try { call(); "none" } catch (e: dev.kitepon.loginbilling.core.LoginBillingException) { e.code })
+    }
+
     @Test fun deleteKeyRemovesTheKeyAndTheAccountRecord() {
         val k = keys()
         k.keyFor("google", "sub-1")

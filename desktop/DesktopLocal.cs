@@ -17,7 +17,7 @@ namespace Kitepon.LoginBilling.Desktop;
 /// without it "client_secret is missing." Product configuration like the ids (Google treats an installed app's secret as non-confidential); never logged.
 /// <paramref name="FreeAccounts"/> (1.43): lowercase hex SHA-256 of provider + ":" + subject; a signed-in account listed here counts as paid with no purchase and no reply (store "free", no end).
 /// <paramref name="AppleServicesId"/>, <paramref name="AppleReturnUrl"/> (1.46): the product's Apple Services ID (it must be among <paramref name="Audiences"/>) and the https address of the library's static return page registered on it;
-/// with them this device signs in with Apple itself (Apple's web sign-in); without them "apple" is not offered here (NotSupportedException). A part built with an Apple Services ID that is not among the audiences, or with a return address that is not https, throws an ArgumentException.
+/// with them this device signs in with Apple itself (Apple's web sign-in); without them "apple" is not offered here (provider_unsupported). A part built with an Apple Services ID that is not among the audiences, or with a return address that is not https, throws an ArgumentException.
 /// <paramref name="AppId"/> (1.49): the product's app id for the QR's join link (https://login-billing.kitepon.dev/join/&lt;AppId&gt;); null takes the keyholes' app id; neither gives the bare lbq4 text.
 /// </summary>
 public sealed record LocalConfig(IReadOnlyList<string> Audiences, string GoogleClientId, AppleRules? Apple = null, PlayRules? Play = null, int GoogleDays = 31, string? GoogleClientSecret = null, IReadOnlyList<string>? FreeAccounts = null,
@@ -71,8 +71,8 @@ public sealed record LocalReply(string Id, string Store, string? Jws = null, str
 /// <summary>Where the local form keeps its record (provider, subject and the accepted reply).</summary>
 public static class LocalStore
 {
-    /// <summary>The usual place, beside the app's store file: %LOCALAPPDATA%\app\login-billing\local, or $XDG_DATA_HOME (~/.local/share)/app/login-billing/local. Sealed with DPAPI on Windows, a 0600 file elsewhere.</summary>
-    public static IPassStore ForApp(string app) => new FilePassStore(Path.Combine(Path.GetDirectoryName(FilePassStore.ForApp(app).FullPath)!, "local"));
+    /// <summary>The usual place: %LOCALAPPDATA%\app\login-billing\local, or $XDG_DATA_HOME (~/.local/share)/app/login-billing/local. Sealed with DPAPI on Windows, a 0600 file elsewhere.</summary>
+    public static IPassStore ForApp(string app) => new FilePassStore(Path.Combine(FilePassStore.AppFolder(app), "local"));
 }
 
 /// <summary>
@@ -91,7 +91,7 @@ public static class LocalStore
 /// }
 /// </code>
 /// </example>
-/// A failed try (the phone answers another account, a product the configuration does not name ...) ends that request with its code; make a new one. Not tested on Windows:
+/// A failed try (the phone answers another account, a product the configuration does not name ...) ends that request with its code; make a new one. On Windows
 /// the firewall's first prompt is the person's step, and a network marked Public keeps the phone out (unreachable_same_wifi on the phone).
 /// </summary>
 public sealed class DesktopLocal
@@ -161,13 +161,13 @@ public sealed class DesktopLocal
 
     /// <summary>
     /// Signs this device in with Google (the system browser or <paramref name="openBrowser"/>, a loopback address of this machine, PKCE S256, scope openid, no client secret) or, 1.46, with Apple
-    /// (Apple's web sign-in through the library's return page, see <see cref="AppleTokenAsync"/>; only when <see cref="LocalConfig.AppleServicesId"/> is configured, else NotSupportedException)
+    /// (Apple's web sign-in through the library's return page, see <see cref="AppleTokenAsync"/>; only when <see cref="LocalConfig.AppleServicesId"/> is configured, else provider_unsupported)
     /// and keeps provider and subject; when that is another provider or subject than the kept one, every open request ends (request_gone) and its reply is never written (1.38).
     /// Failures: signin_cancelled, signin_failed (Detail: the provider's error word), return_not_received, unreachable, request_invalid (the token did not check).
     /// </summary>
     public async Task SignInLocalAsync(string provider, Func<Uri, Task>? openBrowser = null, CancellationToken ct = default)
     {
-        if (provider is not ("google" or "apple")) throw new ArgumentException("provider", nameof(provider));
+        if (provider is not ("google" or "apple")) throw new LoginBillingException("provider_unsupported");
         if (provider == "apple") NeedApple();
         var nonce = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16));
         var (_, claims) = provider == "google" ? await GoogleTokenAsync(nonce, openBrowser, ct).ConfigureAwait(false) : await AppleTokenAsync(nonce, openBrowser, ct).ConfigureAwait(false);
@@ -226,19 +226,19 @@ public sealed class DesktopLocal
 
     private void NeedApple()
     {
-        if (config.AppleServicesId is null) throw new NotSupportedException("Apple sign-in is not configured: give LocalConfig.AppleServicesId and AppleReturnUrl.");
+        if (config.AppleServicesId is null) throw new LoginBillingException("provider_unsupported");
     }
 
     /// <summary>
     /// Makes a request (a new QR): a random id and one-time key; it signs in itself first (1.46: Google or Apple, the browser each try, no earlier <see cref="SignInLocalAsync"/> needed) with a token whose nonce is bound to the id, its hash in the QR and the token itself in the hello;
-    /// when that provider or subject is not the kept one, accepting the reply replaces the kept sign-in (1.38). "apple" without <see cref="LocalConfig.AppleServicesId"/>: NotSupportedException.
+    /// when that provider or subject is not the kept one, accepting the reply replaces the kept sign-in (1.38). "apple" without <see cref="LocalConfig.AppleServicesId"/>: provider_unsupported.
     /// Listens on this device's private addresses. No private address: unreachable_same_wifi at once ("put both on the same network (the same LAN), marked as a private network").
     /// </summary>
     /// <param name="parentAppId">1.60: the app id the join code is addressed to (the app that will answer); null takes this device's own app id (config, else the keyholes'); with neither, <see cref="LocalRequest.Code"/> is null.</param>
     /// <param name="wantingAppId">1.62: the app id the return link opens (the code's w); null takes this device's own app id. One that does not fit an app id (1 to 128 of A-Z a-z 0-9 . _ -) is an ArgumentException, before any sign-in. The QR stays this device's own app.</param>
     public async Task<LocalRequest> MakeRequestAsync(string provider, Func<Uri, Task>? openBrowser = null, CancellationToken ct = default, string? parentAppId = null, string? wantingAppId = null)
     {
-        if (provider is not ("google" or "apple")) throw new ArgumentException("provider", nameof(provider));
+        if (provider is not ("google" or "apple")) throw new LoginBillingException("provider_unsupported");
         if (wantingAppId is not null && !LocalWire.AppIdFits(wantingAppId)) throw new ArgumentException("wantingAppId", nameof(wantingAppId));
         if (provider == "apple") NeedApple();
         var addresses = Addresses();
@@ -361,21 +361,22 @@ public sealed class DesktopLocal
 
     private void KeepAdd(LocalRequest request, LocalReply reply, DateTimeOffset now, bool ptChecked)
     {
+        if (keyholeSetup is not { } k || reply.Add is not { } add || request.KeyPub is not { } pub) return;
         try
         {
-            if (keyholeSetup is not { } k || reply.Add is not { } add || request.KeyPub is not { } pub || add.Key != pub || add.Role != request.KeyRole || !Keyholes.VerifyAdd(k.AppId, add)) return;
+            if (add.Key != pub || add.Role != request.KeyRole || !Keyholes.VerifyAdd(k.AppId, add)) return;
             if (!ptChecked)
             {
                 if (reply.Pt is not { } pt) return;
                 if (LocalProofs.VerifyIdentityToken(pt, request.Provider, CachedKeys(request.Provider), config.Audiences, Keyholes.AddNonce(reply.Id, add.Signer), now).Sub != request.OwnSub) return;
             }
-            request.Add = add;
-            // 1.71: a reply whose add counts joins this device: the request's own sign-in is kept in the same step (under the gate; same account keeps its accepted reply, another starts empty).
-            var kept = Kept();
-            if (kept?["provider"]?.GetValue<string>() != request.Provider || kept["sub"]?.GetValue<string>() != request.OwnSub)
-                Keep(request.Provider, request.OwnSub, null, null);
         }
-        catch (Exception) { }
+        catch (Exception) { return; } // a bad add or its pt is no add; a store failure below is reported
+        // 1.71: a reply whose add counts joins this device: the request's own sign-in is kept in the same step (under the gate; same account keeps its accepted reply, another starts empty).
+        var kept = Kept();
+        if (kept?["provider"]?.GetValue<string>() != request.Provider || kept["sub"]?.GetValue<string>() != request.OwnSub)
+            Keep(request.Provider, request.OwnSub, null, null);
+        request.Add = add;
     }
 
     private static readonly LocalPaid FreePaid = new("", null, "free");
@@ -450,7 +451,7 @@ public sealed class DesktopLocal
     {
         var o = new JsonObject { ["provider"] = provider, ["sub"] = sub, ["reply"] = reply?.DeepClone() };
         if (iat is not null) o["iat"] = iat;
-        lock (gate) store.Write(new StoredPass(o.ToJsonString(), "local", null));
+        lock (gate) store.Write(new StoredPass(o.ToJsonString(), "local"));
     }
 
     /// <summary>The Google flow for desktop apps: the system browser, 127.0.0.1 loopback return, PKCE S256, scope openid, no client secret; the id_token is checked against Google's keys.</summary>
@@ -496,7 +497,7 @@ public sealed class DesktopLocal
     /// </summary>
     private async Task<(string Token, IdentityClaims Claims)> AppleTokenAsync(string nonce, Func<Uri, Task>? openBrowser, CancellationToken ct)
     {
-        var services = config.AppleServicesId ?? throw new NotSupportedException("Apple sign-in is not configured: give LocalConfig.AppleServicesId and AppleReturnUrl.");
+        var services = config.AppleServicesId!; // NeedApple ran first
         using var ret = new LoopbackReturn();
         var state = ret.Address[(ret.Address.LastIndexOf('/') + 1)..] + "." + new Uri(ret.Address).Port;
         var url = new Uri(AppleAuthUrl + "?" + string.Join("&", new Dictionary<string, string>
