@@ -8,101 +8,103 @@
 <link rel="icon" href="data:,">
 <style>
   :root {
-    --bg: #f6f7fb; --card: #ffffff; --ink: #171a21; --muted: #5a6475; --line: #e2e6ef;
-    --accent: #2563eb; --ok: #0f766e; --ok-bg: #ecfdf5; --ng: #b91c1c; --ng-bg: #fef2f2;
-    --warn: #b45309; --warn-bg: #fffbeb; --apple: #111827; --google-bd: #d1d5db;
-    --team: #6d28d9; --team-bg: #f5f3ff;
+    --bg: #F8F5EF; --surface: #F2EDE3; --card: #FFFEF9; --ink: #111B35; --ink-soft: #4A5568; --muted: #4A5568; --line: rgba(17, 27, 53, 0.12); --orange-action: #C65300; --orange-deep: #A84400; --orange-soft: #FBE5D2;
+    --accent: #2149AA; --ok: #1E6B45; --ok-bg: #E9F4EC; --ng: #A6261F; --ng-bg: #FBEAE7;
+    --warn: #A84400; --warn-bg: #FBE5D2; --apple: #111B35; --google-bd: #CFC8B8;
+    --team: #16357D; --team-bg: #E3E9F7;
   }
   * { box-sizing: border-box; }
+  button, input { font-family: inherit; }
   html { overflow-wrap: anywhere; }
-  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif; background: var(--bg); color: var(--ink); line-height: 1.58; }
-  header { background: linear-gradient(135deg, #0f172a, #1d4ed8); color: #fff; padding: 28px 20px; }
+  body { margin: 0; font-family: "Manrope", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "IPAPGothic", system-ui, sans-serif; background: var(--bg); color: var(--ink); line-height: 1.58; }
+  header { background: linear-gradient(135deg, #071229 0%, #111B35 100%); border-bottom: 1px solid rgba(239, 141, 50, 0.35); color: #FFFEF9; padding: 28px 20px; }
   .wrap { max-width: 1020px; margin: 0 auto; padding: 20px; }
   header .wrap { padding: 0; }
   .badge { display: inline-block; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,.16); letter-spacing: .04em; }
   h1 { margin: 10px 0 6px; font-size: 25px; }
-  header p { margin: 0; color: #dbeafe; font-size: 14px; }
+  header p { margin: 0; color: #DDE5F6; font-size: 14px; }
   .top-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
-  .top-links a { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 6px 12px; border-radius: 999px; background: rgba(255,255,255,.14); color: #fff; text-decoration: none; font-size: 12.5px; font-weight: 600; border: 1px solid rgba(255,255,255,.22); }
-  .top-links a:hover { background: rgba(255,255,255,.24); }
-  footer a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); text-decoration: none; }
-  footer a:hover { text-decoration: underline; }
-  section { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; margin-bottom: 18px; box-shadow: 0 2px 10px rgba(15,23,42,.04); }
+  .top-links a { display: inline-flex; align-items: center; min-height: 44px; color: #FFFEF9; font-size: 13px; font-weight: 600; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  .top-links a:hover { color: #FBE5D2; }
+  .brand { display: inline-flex; align-items: center; min-height: 44px; }
+  .brand img { height: 28px; width: auto; mix-blend-mode: lighten; border-radius: 4px; }
+  footer a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; margin-bottom: 18px; box-shadow: 0 2px 10px rgba(17,27,53,.04); }
   h2 { margin: 0 0 12px; font-size: 18px; }
   .lead { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
   .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
   .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 14px; }
   .grid-4 > *, .grid-3 > *, .sim-area > * { min-width: 0; max-width: 100%; }
-  .card-sm { border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: #fbfcff; }
+  .card-sm { border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: #FFFEF9; }
   .card-sm h3 { margin: 4px 0 6px; font-size: 15px; }
   .card-sm p { margin: 0; font-size: 13px; color: var(--muted); }
   .products { margin-top: 8px !important; font-size: 12px !important; color: var(--ink) !important; font-weight: 600; }
   .pill { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; margin-bottom: 6px; }
-  .pill.p1 { background: #dbeafe; color: #1d4ed8; }
-  .pill.p2 { background: #e0f2fe; color: #0369a1; }
+  .pill.p1 { background: #DDE5F6; color: #2149AA; }
+  .pill.p2 { background: #E4E0D6; color: #111B35; }
   .pill.p3 { background: var(--warn-bg); color: var(--warn); }
-  .pill.p4 { background: var(--team-bg); color: var(--team); }
-  .pill.p5 { background: #dcfce7; color: #166534; }
+  .pill.p4 { background: #D3DDF3; color: #16357D; }
+  .pill.p5 { background: #E9F4EC; color: #1E6B45; }
   .pill.ok { background: var(--ok-bg); color: var(--ok); }
   .pill.ng { background: var(--ng-bg); color: var(--ng); }
   .pill.warn { background: var(--warn-bg); color: var(--warn); }
 
   /* Interactive simulator */
   .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-  .tab { border: 1px solid var(--line); background: #fff; color: var(--ink); min-height: 44px; padding: 8px 13px; border-radius: 999px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .tab { border: 1px solid var(--line); background: #FFFEF9; color: var(--ink); min-height: 44px; padding: 8px 13px; border-radius: 999px; font-size: 13px; font-weight: 600; cursor: pointer; }
   .lead label { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; margin-right: 12px; }
   .lead input[type=radio] { width: 20px; height: 20px; margin: 0; }
   .table-wrap { overflow-x: auto; max-width: 100%; }
   .btn, .tab { overflow-wrap: anywhere; line-height: 1.3; }
-  button:focus-visible, a:focus-visible, input:focus-visible, .tab:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
+  button:focus-visible, a:focus-visible, input:focus-visible, .tab:focus-visible { outline: 3px solid #C65300; outline-offset: 2px; }
   #screen:focus { outline: 2px dashed var(--accent); outline-offset: -2px; }
   .input-mock input { width: 100%; min-width: 44px; min-height: 44px; border: 0; background: transparent; font: inherit; color: var(--ink); padding: 0; }
-  .lang-note { background: #eff6ff; border-color: #bfdbfe; }
+  .lang-note { background: #E3E9F7; border-color: #BFCDEA; }
   .lang-note h2 { margin-top: 0; }
   .lang-note ul { margin: 6px 0 0; padding-left: 20px; font-size: 13.5px; }
   .lang-note li { margin-bottom: 6px; }
   .lang-note .links { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 10px; font-size: 13px; }
   .lang-note .links a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); }
-  .tab.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .tab.active { background: var(--ink); color: #FFFEF9; border-color: var(--ink); }
   .sim-area { display: grid; grid-template-columns: minmax(min(100%, 275px), 330px) 1fr; gap: 20px; align-items: start; }
   @media (max-width: 740px) { .sim-area { grid-template-columns: 1fr; } }
-  .phone { border: 6px solid #1f2937; border-radius: 30px; background: #fff; overflow: hidden; box-shadow: 0 10px 26px rgba(15,23,42,.12); }
-  .notch { background: #1f2937; color: #e5e7eb; font-size: 11px; text-align: center; padding: 6px 10px; font-weight: 600; }
+  .phone { border: 6px solid #1B2745; border-radius: 30px; background: #FFFEF9; overflow: hidden; box-shadow: 0 10px 26px rgba(17,27,53,.12); }
+  .notch { background: #1B2745; color: #E8E4DA; font-size: 11px; text-align: center; padding: 6px 10px; font-weight: 600; }
   .screen { padding: 20px 16px; min-height: 380px; display: flex; flex-direction: column; gap: 11px; }
   .app-title { font-size: 19px; font-weight: 800; text-align: center; margin: 2px 0 0; }
   .screen-sub { font-size: 12px; color: var(--muted); text-align: center; margin: 0; }
   .btn { width: 100%; min-height: 44px; border-radius: 12px; padding: 12px 14px; font-size: 13.5px; font-weight: 700; cursor: pointer; border: 1px solid transparent; transition: transform .06s; }
   .btn:active { transform: scale(.98); }
-  .btn.apple { background: var(--apple); color: #fff; }
-  .btn.google { background: #fff; color: #111827; border-color: var(--google-bd); }
-  .btn.child { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
-  .btn.parent { background: var(--accent); color: #fff; border-color: var(--accent); }
-  .btn.team { background: var(--team); color: #fff; }
-  .btn.team-sub { background: var(--team-bg); color: var(--team); border-color: #ddd6fe; }
+  .btn.apple { background: var(--apple); color: #FFFEF9; }
+  .btn.google { background: #FFFEF9; color: #111B35; border-color: var(--google-bd); }
+  .btn.child { background: #E3E9F7; color: #2149AA; border-color: #BFCDEA; }
+  .btn.parent { background: var(--accent); color: #FFFEF9; border-color: var(--accent); }
+  .btn.team { background: var(--team); color: #FFFEF9; }
+  .btn.team-sub { background: var(--team-bg); color: var(--team); border-color: #C5D1EE; }
   .btn.ghost { background: transparent; color: var(--muted); border-color: var(--line); font-weight: 600; font-size: 12.5px; padding: 9px; }
-  .btn.done { background: var(--ok); color: #fff; }
+  .btn.done { background: var(--ok); color: #FFFEF9; }
   .divider { text-align: center; font-size: 11px; color: var(--muted); position: relative; margin: 2px 0; }
   .divider::before, .divider::after { content: ""; position: absolute; top: 50%; width: 28%; height: 1px; background: var(--line); }
   .divider::before { left: 0; } .divider::after { right: 0; }
-  .hint { font-size: 11.5px; color: var(--muted); background: #f8fafc; border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; }
-  .qr-box { width: 128px; height: 128px; margin: 4px auto; border: 2px solid var(--ink); border-radius: 10px; display: grid; place-items: center; background: repeating-conic-gradient(#111827 0% 25%, #fff 0% 50%) 50% / 18px 18px; }
-  .qr-inner { background: #fff; padding: 4px 8px; border-radius: 6px; font-size: 11px; font-weight: 800; }
-  .toggle-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink); background: #f8fafc; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); }
-  .input-mock { border: 1px solid var(--google-bd); border-radius: 10px; padding: 9px 11px; font-size: 13px; color: var(--muted); background: #f9fafb; }
-  .explain { background: #f8fafc; border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  .hint { font-size: 11.5px; color: var(--muted); background: #F2EDE3; border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; }
+  .qr-box { width: 128px; height: 128px; margin: 4px auto; border: 2px solid var(--ink); border-radius: 10px; display: grid; place-items: center; background: repeating-conic-gradient(#111B35 0% 25%, #FFFEF9 0% 50%) 50% / 18px 18px; }
+  .qr-inner { background: #FFFEF9; padding: 4px 8px; border-radius: 6px; font-size: 11px; font-weight: 800; }
+  .toggle-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink); background: #F2EDE3; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); }
+  .input-mock { border: 1px solid var(--google-bd); border-radius: 10px; padding: 9px 11px; font-size: 13px; color: var(--muted); background: #F2EDE3; }
+  .explain { background: #F2EDE3; border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
   .explain h3 { margin: 0 0 8px; font-size: 15px; }
   .explain ul { margin: 6px 0 0; padding-left: 18px; font-size: 13.5px; }
   .explain li { margin-bottom: 6px; }
-  .api { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: #eef2ff; color: #3730a3; padding: 1px 5px; border-radius: 4px; }
+  .api { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: #E3E9F7; color: #2149AA; padding: 1px 5px; border-radius: 4px; }
 
   .cmp { border-radius: 12px; padding: 14px; border: 1px solid var(--line); font-size: 13.5px; }
-  .cmp.ng { background: var(--ng-bg); border-color: #fecaca; }
-  .cmp.ok { background: var(--ok-bg); border-color: #a7f3d0; }
-  .cmp.warn { background: var(--warn-bg); border-color: #fde68a; }
+  .cmp.ng { background: var(--ng-bg); border-color: #EFC2BC; }
+  .cmp.ok { background: var(--ok-bg); border-color: #B9DCC6; }
+  .cmp.warn { background: var(--warn-bg); border-color: #F1C9A6; }
   .cmp h3 { margin: 0 0 6px; font-size: 14.5px; }
   table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
   th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { background: #f8fafc; font-size: 12.5px; color: var(--muted); }
+  th { background: #F2EDE3; font-size: 12.5px; color: var(--muted); }
   footer { text-align: center; color: var(--muted); font-size: 12px; padding: 8px 0 28px; }
   @media (max-width: 380px) {
     header { padding: 16px 8px; }
@@ -119,6 +121,7 @@
 <body>
 <header>
   <div class="wrap">
+    <a class="brand" href="https://kitepon.dev/" rel="noopener"><img src="/assets/kitepon-dev-on-night.png" alt="kitepon.dev" width="93" height="28"></a>
     <span class="badge">login-billing 契約 1.76（11.12 画面配置・1層目は2択と脚注・2層目は子の参加だけ・引き継ぎと昇格は設定だけ ＋ 11.13 機種変更・必須3要件）</span>
     <h1>全5パターン画面配置・機種変更ガイド：親は一層、子は二層</h1>
     <p>全製品で迷わない・二度ログインさせない・機種変更と課金時免責を必ず揃えるための共通ルール</p>
@@ -238,17 +241,17 @@
   </section>
 
   <section>
-    <h2>4. やってはいけない NG 配置（実際に起きた問題）</h2>
+    <h2>4. 避けるべき NG 配置（契約 1.73・1.76）</h2>
     <div class="grid-3">
       <div class="cmp ng">
-        <span class="pill ng">NG ① 結（Android）で起きた問題</span>
-        <h3>事前ログインで玄関を塞ぐ／二重ログイン</h3>
-        1層目に Apple / Google のサインインボタンを置く、または <span class="api">signInLocal</span> / <span class="api">KeptSignIn()</span> を購入や子参加ボタンの前に要求する配置（契約 1.73：ブロッキング NG）。子参加時に <span class="api">SignInLocal</span> → <span class="api">MakeRequest</span> の二度ログインになるのも同じ。
+        <span class="pill ng">NG ① 入口での事前サインイン強制（契約 1.73）</span>
+        <h3>購入・子参加の前にサインインを要求する</h3>
+        1層目に Apple / Google のサインインボタンを置いたり、購入や子参加ボタンの前に <span class="api">signInLocal</span> / <span class="api">KeptSignIn()</span> を必須にしたりする配置は契約 1.73 に違反します。子参加時に <span class="api">SignInLocal</span> から <span class="api">MakeRequest</span> への二重サインインを発生させる設計も同様です。
       </div>
       <div class="cmp ng">
-        <span class="pill ng">NG ② BellTeam Apple版で起きた問題</span>
-        <h3>Apple 版の1層目に Google ボタンを置く</h3>
-        iPhone/iPad/Mac は Google Play で課金も親承認もできない。Google で使うのは「Android 親の子として参加するとき」だけなので、2層目の子参加画面へ移す。
+        <span class="pill ng">NG ② 課金非対応ストアのボタンを1層目に置く（契約 1.76）</span>
+        <h3>Apple 版の1層目に Google サインインを配置する</h3>
+        iPhone・iPad・Mac は Google Play での課金や親承認を行えません。Google アカウントを使う場面は Android 親へ子端末として参加する時のみのため、導線は2層目の子参加画面へ配置します。
       </div>
       <div class="cmp ng">
         <span class="pill ng">NG ③ クロスOS締め出し</span>
@@ -367,7 +370,7 @@ function renderInner() {
       <div class="app-title">アプリ名</div>
       <p class="screen-sub">1層目：メインのログオン画面</p>
       <button class="btn parent" onclick="goParent()">${d.parentLabel}</button>
-      <div class="hint" style="background:var(--ok-bg);border-color:#a7f3d0;color:var(--ok);text-align:center;font-size:11px">初回1か月無料（ストアに無料期間があるときだけ、ここに1行）</div>
+      <div class="hint" style="background:var(--ok-bg);border-color:#B9DCC6;color:var(--ok);text-align:center;font-size:11px">初回1か月無料（ストアに無料期間があるときだけ、ここに1行）</div>
       ${d.hasChild ? `
         <div class="divider">すでに別端末でお使いの方</div>
         <button class="btn child" onclick="goLayer2()">別の端末から参加する（子として使う）</button>
@@ -467,7 +470,7 @@ function renderInner() {
     sc.innerHTML = `
       <div class="app-title">別の端末を追加</div>
       <p class="screen-sub">この親の最初のサインイン（${bindName()}）</p>
-      <div class="hint" style="background:var(--ok-bg);border-color:#a7f3d0;color:var(--ok)">サインインしました。いままでの鍵がそのまま ${bindName()} のアカウントに結び付きました（鍵・エントリ・データは変わりません）。</div>
+      <div class="hint" style="background:var(--ok-bg);border-color:#B9DCC6;color:var(--ok)">サインインしました。いままでの鍵がそのまま ${bindName()} のアカウントに結び付きました（鍵・エントリ・データは変わりません）。</div>
       <div class="qr-box"><div class="qr-inner">読み取り</div></div>
       <div class="hint">カメラがない端末では、子の参加コードをここへ貼り付けます（契約 1.70）。</div>
       <div class="input-mock"><input type="text" aria-label="子の参加コード" placeholder="子の参加コードを貼り付け" autocomplete="off"></div>
@@ -486,7 +489,7 @@ function renderInner() {
     sc.innerHTML = `
       <div class="app-title">利用開始（親）</div>
       <p class="screen-sub">1層で完了しました（サインインなし）</p>
-      <div class="hint" style="background:var(--ok-bg);border-color:#a7f3d0;color:var(--ok)">
+      <div class="hint" style="background:var(--ok-bg);border-color:#B9DCC6;color:var(--ok)">
         <b>${d.store}</b> の購読を確認し、この端末を<b>親</b>として開始しました。<br>
         Apple / Google のサインインは、あとで設定から別の端末を追加するときに初めて行います。
       </div>
@@ -529,7 +532,7 @@ function renderInner() {
       <p class="screen-sub">${pName} で1回サインイン済み</p>
       <div class="qr-box"><div class="qr-inner">QR</div></div>
       <div class="hint">親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。</div>
-      <div class="hint">カメラがないときや同じスマホで使うときは、この参加コードをコピーして親のアプリに貼り付けてください。<br><code style="user-select:all">https://login-billing.kitepon.dev/join/…#lbc1:…</code> <button class="btn ghost" onclick="navigator.clipboard&&navigator.clipboard.writeText('(join code)')">コピー</button></div>
+      <div class="hint">カメラがないときや同じスマホで使うときは、この参加コードをコピーして親のアプリに貼り付けてください。<br><code style="user-select:all">https://login-billing.kitepon.dev/join/…#lbc1:…</code></div>
       <button class="btn ghost" onclick="copyCode(this)">コピー</button>
       <button class="btn done" onclick="goJoined()">親スマホで読み取り・承認をシミュレート</button>
       <button class="btn ghost" onclick="goLayer2()">← 選び直す</button>
@@ -548,7 +551,7 @@ function renderInner() {
     sc.innerHTML = `
       <div class="app-title">参加完了（子）</div>
       <p class="screen-sub">同じエントリへ合流しました</p>
-      <div class="hint" style="background:var(--ok-bg);border-color:#a7f3d0;color:var(--ok)">
+      <div class="hint" style="background:var(--ok-bg);border-color:#B9DCC6;color:var(--ok)">
         親端末の承認を受け取り、<b>同じアカウントの子端末</b>として利用できるようになりました。
       </div>
       <button class="btn ghost" onclick="reset()">最初の画面へ戻る</button>
@@ -639,7 +642,7 @@ function renderTeam(sc, ex) {
     sc.innerHTML = `
       <div class="app-title">チーム利用開始</div>
       <p class="screen-sub">共有データセットへ接続しました</p>
-      <div class="hint" style="background:var(--ok-bg);border-color:#a7f3d0;color:var(--ok)">
+      <div class="hint" style="background:var(--ok-bg);border-color:#B9DCC6;color:var(--ok)">
         端末の公開鍵がチームへ登録され、暗号化された共有データを安全に読み書きできます。
       </div>
       <button class="btn ghost" onclick="reset()">入口へ戻る</button>
@@ -659,8 +662,8 @@ function pcSet(k, v) { state.pc = Object.assign({ ch: 'direct', st: 'trial' }, s
 function renderPc(sc, ex) {
   const p = Object.assign({ ch: 'direct', st: 'trial' }, state.pc);
   const chBtns = Object.keys(PC).map(k => '<button class="btn ' + (k === p.ch ? 'parent' : 'ghost') + '" aria-pressed="' + (k === p.ch) + '" ' + (k === p.ch ? 'disabled ' : '') + 'onclick="pcSet(\'ch\',\'' + k + '\')">' + PC[k] + '</button>').join('');
-  const stLine = p.st === 'owned' ? '<div class="hint" style="background:var(--ok-bg);border-color:#a7f3d0;color:var(--ok)"><b>購入済み</b>：フル機能。ネットワークも時計も使わずに確認できます。</div>'
-    : p.st === 'expired' ? '<div class="hint" style="background:var(--warn-bg);border-color:#fde68a;color:var(--warn)"><b>体験期間が終わりました</b>：購入するまで製品の機能は止まりますが、<b>利用者のデータは消しません</b>。</div>'
+  const stLine = p.st === 'owned' ? '<div class="hint" style="background:var(--ok-bg);border-color:#B9DCC6;color:var(--ok)"><b>購入済み</b>：フル機能。ネットワークも時計も使わずに確認できます。</div>'
+    : p.st === 'expired' ? '<div class="hint" style="background:var(--warn-bg);border-color:#F1C9A6;color:var(--warn)"><b>体験期間が終わりました</b>：購入するまで製品の機能は止まりますが、<b>利用者のデータは消しません</b>。</div>'
     : '<div class="hint"><b>体験版</b>：あと 14 日（この PC で数えています。<span class="api">check</span> はネットワークを使いません）。</div>';
   let actions = '';
   if (p.st !== 'owned') {
@@ -724,7 +727,7 @@ function renderBillingWarn(sc, ex) {
     sc.innerHTML = `
       <div class="app-title">購入完了</div>
       <p class="screen-sub">続いて、設定で予備の子端末を登録できます</p>
-      <div class="hint" style="background:var(--ok-bg);border-color:#a7f3d0;color:var(--ok)">
+      <div class="hint" style="background:var(--ok-bg);border-color:#B9DCC6;color:var(--ok)">
         購入が完了しました。万が一の紛失・故障に備えて、設定から別のスマホやPC・ブラウザを子端末として登録しておくと安心です。
       </div>
       <button class="btn ghost" onclick="reset()">最初の画面へ戻る</button>
@@ -794,7 +797,7 @@ function renderRecover(sc, ex) {
     sc.innerHTML = `
       <div class="app-title">親へ昇格しました</div>
       <p class="screen-sub">同じエントリ・他の子端末を維持</p>
-      <div class="hint" style="background:var(--ok-bg);border-color:#a7f3d0;color:var(--ok)">
+      <div class="hint" style="background:var(--ok-bg);border-color:#B9DCC6;color:var(--ok)">
         旧親の鍵穴を削除し、この端末が親になりました。続けて新しいスマホの参加コード／QR を承認して迎え入れられます。
       </div>
       <button class="btn ghost" onclick="reset()">最初へ戻る</button>

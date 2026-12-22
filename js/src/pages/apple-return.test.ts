@@ -72,7 +72,8 @@ test("1.49 site files: the association files name each product's app and its /jo
   assert.match(site("_headers"), /^\/\.well-known\/apple-app-site-association\n  Content-Type: application\/json\n$/);
   assert.equal(site("_redirects"), "/join/* /join/ 200\n");
   const join = site("join/index.html");
-  assert.doesNotMatch(join, /<(?:script|form|input|img|svg|canvas|iframe)\b|https?:\/\//i);
+  assert.doesNotMatch(join, /<(?:script|form|input|svg|canvas|iframe)\b|https?:\/\/(?!kitepon\.dev\/")/i);
+  assert.deepEqual(join.match(/<img\b[^>]*>/g), ['<img src="/assets/kitepon-dev-on-night.png" alt="kitepon.dev" width="93" height="28">']); // the wordmark is the site's own file
   assert.deepEqual(join.match(/<link\b[^>]*>/g) ?? [], ['<link rel="icon" href="data:,">']); // no request: the icon is empty data
   assert.deepEqual([...join.matchAll(/<h2>([^<]+)<\/h2>/g)].map((m) => m[1]), [
     "ブラウザでこのページが開いたとき",
@@ -90,9 +91,20 @@ test("the root page and the 404 page are static: no program, no form, no request
   const site = (p: string) => readFileSync(new URL("../../../pages/" + p, import.meta.url), "utf8");
   for (const p of ["index.html", "404.html"]) {
     const html = site(p);
-    assert.doesNotMatch(html, /<(?:script|form|input|img|svg|canvas|iframe)\b/i, p);
-    assert.match(html, /content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"/, p);
+    assert.doesNotMatch(html, /<(?:script|form|input|svg|canvas|iframe)\b/i, p);
+    assert.deepEqual(html.match(/<img\b[^>]*>/g), ['<img src="/assets/kitepon-dev-on-night.png" alt="kitepon.dev" width="93" height="28">'], p);
+    assert.match(html, /content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"/, p);
     assert.deepEqual(html.match(/<link\b[^>]*>/g), ['<link rel="icon" href="data:,">'], p);
-    assert.deepEqual([...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1]).filter((h) => h !== "data:,"), ["/screen-placement/", "https://github.com/kitepon/login-billing"], p);
+    assert.deepEqual([...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1]).filter((h) => h !== "data:,"), ["https://kitepon.dev/", "/screen-placement/", "https://github.com/kitepon/login-billing"], p);
+  }
+});
+
+test("the wordmark is a file of the site and the brand pages carry no off-brand Tailwind colour", () => {
+  const site = (p: string) => readFileSync(new URL("../../../pages/" + p, import.meta.url));
+  assert.equal(site("assets/kitepon-dev-on-night.png").subarray(1, 4).toString(), "PNG");
+  for (const p of ["index.html", "404.html", "join/index.html", "screen-placement/index.html"]) {
+    const html = site(p).toString("utf8");
+    assert.doesNotMatch(html, /#(?:0f172a|1d4ed8|2563eb|6d28d9|3730a3|0f766e|f6f7fb|f8fafc)\b/i, p);
+    assert.doesNotMatch(html, /fonts\.googleapis|fonts\.gstatic|"Inter"/i, p);
   }
 });
