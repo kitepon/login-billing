@@ -11,6 +11,7 @@ Fixes (performance and concurrency):
 - Android and JVM: the loopback socket closes as soon as the Auth Tab ends; the Google token exchange and the key store reads and signatures of suspend calls run on the IO dispatcher.
 - Account switch (Swift, Kotlin, .NET Android, desktop, browser): the leave of the library's keyholes client no longer waits for the server; it is signed with the old key and sent in the background (10 s at most, no `time_off` retry), and `leave` returns before the server answers (desktop `LeaveAsync` answers `Delivered` then). The browser sends it with `keepalive: true`.
 - Local form (Kotlin): the reply's connection tries the address that answered the hello first.
+- PC core: `steam_api64.dll` is loaded only when the program already loaded it or from the program's own folder, never from the current directory or `PATH`.
 - PC core: activation no longer holds the handle's lock during the network call; an activation overtaken by a later clear or activation saves nothing.
 
 Behaviour changes:
