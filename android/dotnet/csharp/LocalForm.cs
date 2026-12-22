@@ -16,7 +16,7 @@ public sealed record LocalAppleWeb(string ServicesId, string ReturnUrl);
 /// <summary>What the product names: its Google client ids (the web client id given to <see cref="LocalForm"/> must be one), the store rules it uses, the days a Play proof counts from its token (31), and the accounts outside billing (1.43): each the lowercase hex SHA-256 of "provider:subject" (hashes, never raw subjects); a signed-in account listed counts as paid with no purchase (store "free"); and the Apple web sign-in (1.46) that lets "apple" be chosen here.</summary>
 /// <param name="AppId">1.49: the product's app id for the QR's join link (https://login-billing.kitepon.dev/join/&lt;AppId&gt;); null takes the keyholes' app id.</param>
 public sealed record LocalConfig(IReadOnlyList<string> Audiences, LocalAppleRules? Apple = null, LocalPlayRules? Play = null, int GoogleDays = 31, IReadOnlyList<string>? FreeAccounts = null, LocalAppleWeb? AppleWeb = null, string? AppId = null);
-/// <summary>The keyholes of the QR exchange (contract 1.47): the product's app id (as its server is configured with it) and this device's role, "parent" (signed in with its own store's provider) or "child". The device key is the one <see cref="Keyholes"/> keeps under the same storage name.</summary>
+/// <summary>The keyholes of the QR exchange (contract 1.47): the product's app id (as its server is configured with it); it takes no role (0.22.0: the hello asks for child, and a hand-over is asked per request). The device key is the one <see cref="Keyholes"/> keeps under the same storage name.</summary>
 public sealed record LocalKeyholes(string AppId);
 
 /// <summary>Paid until <paramref name="Until"/> (null for a one-time purchase), in <paramref name="Store"/> ("apple" or "google"; "free" with an empty product id for a listed account, 1.43).</summary>
@@ -107,7 +107,7 @@ public sealed class LocalRequest : IDisposable
 
 /// <summary>
 /// The local form for a .NET Android app: this device as the wanting device (sign in, show a QR, take the phone's reply) and as the authenticating
-/// phone (answer a QR), with its own Play purchases. Answers arrive on the main thread. Apple sign-in needs <see cref="LocalConfig.AppleWeb"/> (1.46); this phone answers with Google only.
+/// phone (answer a QR), with its own Play purchases. Answers arrive on the main thread. Apple sign-in needs <see cref="LocalConfig.AppleWeb"/> (1.46); as the authenticating phone it answers by the provider of its own sign-in (0.31.7): Google with the Play proof and a Google token, Apple with none and an Apple web token.
 /// </summary>
 /// <param name="serverClientId">The Google web client id the tokens are made for; it must be in <paramref name="config"/>'s audiences.</param>
 /// <param name="storageName">The folder and key alias of what the device keeps ([a-z0-9_]{1,40}); null for the default.</param>
@@ -124,7 +124,7 @@ public sealed class LocalForm(Context context, string serverClientId, LocalConfi
     /// <summary>A product duty: call in the activity's OnCreate (before it starts), so the library can ask for local network access where Android requires it.</summary>
     public void RegisterLocalNetwork(Activity activity) => lf.RegisterLocalNetwork(activity);
 
-    /// <summary>Google sign-in by Credential Manager, or Apple's web sign-in in a Custom Tab when <see cref="LocalConfig.AppleWeb"/> is given (else "apple" is provider_unsupported); keeps provider and subject.</summary>
+    /// <summary>Google sign-in by Credential Manager, or Apple's web sign-in when <see cref="LocalConfig.AppleWeb"/> is given (1.76: Chrome's Auth Tab first, the Custom Tab only where there is no Auth Tab) (else "apple" is provider_unsupported); keeps provider and subject.</summary>
     public Task SignInLocalAsync(Activity activity, string provider = "google") => Calls.Call(cb => lf.SignInLocal(activity, provider, cb));
 
     /// <summary>Recovers the same entry after checking the account bound to the original device key.</summary>

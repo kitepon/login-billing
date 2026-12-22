@@ -53,6 +53,16 @@
   .lead label { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; margin-right: 12px; }
   .lead input[type=radio] { width: 20px; height: 20px; margin: 0; }
   .table-wrap { overflow-x: auto; max-width: 100%; }
+  .btn, .tab { overflow-wrap: anywhere; line-height: 1.3; }
+  button:focus-visible, a:focus-visible, input:focus-visible, .tab:focus-visible { outline: 3px solid #f59e0b; outline-offset: 2px; }
+  #screen:focus { outline: 2px dashed var(--accent); outline-offset: -2px; }
+  .input-mock input { width: 100%; min-width: 44px; min-height: 44px; border: 0; background: transparent; font: inherit; color: var(--ink); padding: 0; }
+  .lang-note { background: #eff6ff; border-color: #bfdbfe; }
+  .lang-note h2 { margin-top: 0; }
+  .lang-note ul { margin: 6px 0 0; padding-left: 20px; font-size: 13.5px; }
+  .lang-note li { margin-bottom: 6px; }
+  .lang-note .links { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 10px; font-size: 13px; }
+  .lang-note .links a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); }
   .tab.active { background: var(--ink); color: #fff; border-color: var(--ink); }
   .sim-area { display: grid; grid-template-columns: minmax(min(100%, 275px), 330px) 1fr; gap: 20px; align-items: start; }
   @media (max-width: 740px) { .sim-area { grid-template-columns: 1fr; } }
@@ -94,6 +104,16 @@
   th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
   th { background: #f8fafc; font-size: 12.5px; color: var(--muted); }
   footer { text-align: center; color: var(--muted); font-size: 12px; padding: 8px 0 28px; }
+  @media (max-width: 380px) {
+    header { padding: 16px 8px; }
+    .wrap { padding: 8px; }
+    section { padding: 10px; }
+    .phone { border-width: 3px; border-radius: 18px; }
+    .screen { padding: 8px; min-height: 0; }
+    .qr-box { width: min(96px, 100%); height: auto; aspect-ratio: 1; }
+    .screen > * { min-width: 0; max-width: 100%; }
+    h1 { font-size: 20px; }
+  }
 </style>
 </head>
 <body>
@@ -111,6 +131,24 @@
 </header>
 
 <main class="wrap">
+  <section class="lang-note" lang="en" aria-labelledby="en-h">
+    <h2 id="en-h">English summary</h2>
+    <p class="lead">The rules below are fixed in the login-billing contract (1.76). The simulator and the checklists are in Japanese; this is the short English form.</p>
+    <ul>
+      <li><b>Five patterns:</b> 1 hosted + server billing; 2 user-hosted + app billing; 3 hosted + phone-only billing; 4 hosted + team billing; 5 standalone PC, one-time purchase (Steam, Microsoft Store or direct <code>lbp5</code> license, no account, no server data).</li>
+      <li><b>Parent: one layer.</b> Layer 1 has two buttons only, "start or resume on this device" (store check, then the store's own purchase sheet in one tap, no app modal or checkbox) and "join from another device". No Apple or Google sign-in button. A footnote of at most two lines sits below both buttons.</li>
+      <li><b>Child: two layers.</b> Layer 2 offers Apple and Google, then a QR with a copyable join code.</li>
+      <li><b>Settings only:</b> the parent's first sign-in ("Add another device", Apple or Google, or paste a join code), the QR parent hand-over, lost-parent recovery and the backup-device advice.</li>
+    </ul>
+    <nav class="links" aria-label="English links">
+      <a href="https://github.com/kitepon/login-billing" rel="noopener">GitHub repository</a>
+      <a href="https://github.com/kitepon/login-billing#readme" rel="noopener">README</a>
+      <a href="https://github.com/kitepon/login-billing/blob/main/docs/screen-placement.md" rel="noopener">docs/screen-placement.md</a>
+      <a href="https://github.com/kitepon/login-billing/blob/main/docs/integration.md" rel="noopener">docs/integration.md</a>
+      <a href="https://github.com/kitepon/login-billing/blob/main/docs/team.md" rel="noopener">docs/team.md</a>
+    </nav>
+  </section>
+
   <section>
     <h2>1. 製品の5パターン一覧</h2>
     <div class="grid-4">
@@ -153,19 +191,20 @@
     <p class="lead">1層目の脚注（2行まで）は製品のパターンに合わせます：
       <label><input type="radio" name="pat" checked onchange="state.pattern=1;render()"> パターン 1（運営ホスト：Approval Box など）</label>
       <label><input type="radio" name="pat" onchange="state.pattern=2;render()"> パターン 2（ユーザー設置：BellTeam）</label></p>
-    <div class="tabs" id="tabs">
-      <button class="tab active" data-dev="ios">パターン 1・2（運営ホスト / ユーザー無償設置）：iPhone・iPad・Mac</button>
-      <button class="tab" data-dev="android">パターン 1・2（運営ホスト / ユーザー無償設置）：Android</button>
-      <button class="tab" data-dev="web">パターン 1・2（運営ホスト / ユーザー無償設置）：Web・Windows・Linux</button>
-      <button class="tab" data-dev="parentOnly">パターン 3（運営ホスト・親スマホ専用）：MMOAuction</button>
-      <button class="tab" data-dev="team">パターン 4（運営ホスト・チーム単位課金）：MMOBank</button>
-      <button class="tab" data-dev="billingWarn">必須 ①：1層目の脚注（パターン別）</button>
-      <button class="tab" data-dev="recover">必須 ③：子から親へ昇格（親紛失時）</button>
+    <div class="tabs" id="tabs" role="tablist" aria-label="画面モックの種類">
+      <button class="tab active" role="tab" aria-selected="true" data-dev="ios">パターン 1・2（運営ホスト / ユーザー無償設置）：iPhone・iPad・Mac</button>
+      <button class="tab" role="tab" aria-selected="false" tabindex="-1" data-dev="android">パターン 1・2（運営ホスト / ユーザー無償設置）：Android</button>
+      <button class="tab" role="tab" aria-selected="false" tabindex="-1" data-dev="web">パターン 1・2（運営ホスト / ユーザー無償設置）：Web・Windows・Linux</button>
+      <button class="tab" role="tab" aria-selected="false" tabindex="-1" data-dev="parentOnly">パターン 3（運営ホスト・親スマホ専用）：MMOAuction</button>
+      <button class="tab" role="tab" aria-selected="false" tabindex="-1" data-dev="team">パターン 4（運営ホスト・チーム単位課金）：MMOBank</button>
+      <button class="tab" role="tab" aria-selected="false" tabindex="-1" data-dev="pc">パターン 5（単体PC・買い切り）：直販・Steam・Microsoft Store</button>
+      <button class="tab" role="tab" aria-selected="false" tabindex="-1" data-dev="billingWarn">必須 ①：1層目の脚注（パターン別）</button>
+      <button class="tab" role="tab" aria-selected="false" tabindex="-1" data-dev="recover">必須 ③：子から親へ昇格（親紛失時）</button>
     </div>
     <div class="sim-area">
       <div class="phone">
         <div class="notch" id="notch">iPhone / iPad / Mac</div>
-        <div class="screen" id="screen"></div>
+        <div class="screen" id="screen" role="tabpanel" tabindex="-1" aria-live="polite" aria-label="画面モック"></div>
       </div>
       <div class="explain" id="explain"></div>
     </div>
@@ -291,18 +330,33 @@ const DEV = {
   android: { notch: 'パターン 1・2（運営ホスト / ユーザー無償設置）：Android', parentVendor: 'google', parentLabel: 'この端末で始める・再開', store: 'Google Play', hasParent: true, hasChild: true, mode: 'std' },
   web: { notch: 'パターン 1・2（運営ホスト / ユーザー無償設置）：Web・PC', parentVendor: null, parentLabel: null, store: null, hasParent: false, hasChild: true, mode: 'std' },
   parentOnly: { notch: 'パターン 3（運営ホスト・親スマホ専用）：MMOAuction', parentVendor: 'apple', parentLabel: 'この端末で始める・再開', store: '自OSストア', hasParent: true, hasChild: false, mode: 'std' },
+  pc: { notch: 'パターン 5：単体PC・買い切り（直販・Steam・Microsoft Store）', mode: 'pc' },
   team: { notch: 'パターン 4（運営ホスト・チーム単位課金）：MMOBank', parentVendor: null, parentLabel: null, store: '代表スマホのストア', hasParent: false, hasChild: false, mode: 'team' },
   billingWarn: { notch: '必須 ①：1層目の脚注・免責（パターン別）', mode: 'billingWarn' },
   recover: { notch: '必須 ③：子端末から親へ昇格（親紛失時）', mode: 'recover' },
 };
 
+// Re-rendering replaces the focused button; give focus to the screen so a keyboard user keeps their place.
 function render() {
+  const sc = document.getElementById('screen');
+  const had = sc.contains(document.activeElement);
+  renderInner();
+  if (had) sc.focus({ preventScroll: true });
+}
+function bindName() { return state.bindProvider === 'apple' ? 'Apple' : 'Google'; }
+function copyCode(btn) {
+  const t = document.querySelector('#screen code').textContent;
+  const done = () => { btn.textContent = 'コピーしました ✓'; setTimeout(() => { btn.textContent = 'コピー'; }, 2500); };
+  if (navigator.clipboard) navigator.clipboard.writeText(t).then(done, done); else done();
+}
+function renderInner() {
   const d = DEV[state.dev];
   document.getElementById('notch').textContent = d.notch;
   const sc = document.getElementById('screen');
   const ex = document.getElementById('explain');
 
   if (d.mode === 'team') { renderTeam(sc, ex); return; }
+  if (d.mode === 'pc') { renderPc(sc, ex); return; }
   if (d.mode === 'billingWarn') { renderBillingWarn(sc, ex); return; }
   if (d.mode === 'recover') { renderRecover(sc, ex); return; }
 
@@ -352,7 +406,7 @@ function render() {
       <div class="app-title">設定</div>
       <p class="screen-sub">端末とサブスクの管理（1層目には置きません）</p>
       <button class="btn child" onclick="state.step='bindSignIn';render()">別の端末を追加する（子のQRを読む）</button>
-      <button class="btn ghost" onclick="void 0">他の端末のサインアウト・購読の管理</button>
+      <button class="btn ghost" onclick="state.step='manage';render()">他の端末のサインアウト・購読の管理</button>
       <button class="btn ghost" onclick="state.step='parentDone';render()">← 戻る</button>
     `;
     ex.innerHTML = `
@@ -363,12 +417,61 @@ function render() {
         <li>登録済みの<b>子端末</b>では、旧親が動くときの親の引き継ぎ（<span class="api">makeRequest(provider, handOver = true)</span> の QR／コード）、親の紛失時の昇格（<span class="api">recoverParent</span>、iPhone / iPad / Mac / Android のみ）、端末の退出。<b>1層目にも2層目にも置きません。</b></li>
       </ul>
     `;
+  } else if (state.step === 'manage') {
+    sc.innerHTML = `
+      <div class="app-title">他の端末の管理</div>
+      <p class="screen-sub">設定（親端末）</p>
+      <div class="hint">登録済みの端末： この端末（親）／子端末 1 台（模擬）</div>
+      <button class="btn ghost" onclick="state.step='manageDone';render()">他の端末をサインアウトする（親だけ）</button>
+      <button class="btn ghost" onclick="state.step='manageStore';render()">${d.store} の購読管理を開く</button>
+      <button class="btn ghost" onclick="state.step='settings';render()">← 設定へ戻る</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill p2">設定だけにある管理（契約 1.75）</span>
+      <h3>ポイント</h3>
+      <ul>
+        <li>他の端末のサインアウトは親だけが行えます（サーバーは親からの要求だけを受けます）。</li>
+        <li>購読の確認・解約は、ストア自身の管理画面へ渡します（アプリ内で課金状態を持ちません）。</li>
+      </ul>
+    `;
+  } else if (state.step === 'manageDone' || state.step === 'manageStore') {
+    sc.innerHTML = `
+      <div class="app-title">${state.step === 'manageDone' ? '他の端末をサインアウトしました' : d.store + ' の購読管理'}</div>
+      <p class="screen-sub">${state.step === 'manageDone' ? '子端末の鍵穴を削除しました（模擬）' : 'ここから先はストアの画面です（模擬）'}</p>
+      <button class="btn ghost" onclick="state.step='manage';render()">← 戻る</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill ok">模擬の結果画面</span>
+      <h3>ポイント</h3>
+      <ul>
+        <li>${state.step === 'manageDone' ? '親が <span class="api">keys/remove</span> 相当の要求で子の鍵穴を消します。個人情報はサーバーにありません。' : '購読の状態はストアが持ち、アプリとサーバーは持ちません。'}</li>
+      </ul>
+    `;
   } else if (state.step === 'bindSignIn') {
     sc.innerHTML = `
       <div class="app-title">別の端末を追加</div>
-      <p class="screen-sub">この親の最初のサインイン（${d.parentVendor === 'apple' ? 'Apple' : 'Google'}）</p>
-      <div class="hint" style="background:var(--ok-bg);border-color:#a7f3d0;color:var(--ok)">サインインしました。いままでの鍵がそのまま ${d.parentVendor === 'apple' ? 'Apple' : 'Google'} のアカウントに結び付きました（鍵・エントリ・データは変わりません）。</div>
+      <p class="screen-sub">この親の最初のサインイン：Apple か Google を選ぶ</p>
+      <button class="btn apple" onclick="state.bindProvider='apple';state.step='bindDone';render()">Apple でサインイン</button>
+      <button class="btn google" onclick="state.bindProvider='google';state.step='bindDone';render()">Google でサインイン</button>
+      <button class="btn ghost" onclick="state.step='settings';render()">← 設定へ戻る</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill p2">最初のサインイン（契約 11.12）</span>
+      <h3>ポイント</h3>
+      <ul>
+        <li>親の最初のサインインは<b>端末の OS で決めず</b>、Apple と Google の両方を並べます（Android の親が Apple を、Apple の親が Google を選ぶ場合もあるため）。</li>
+        <li>選んだあと、子のQRの読み取り、またはカメラのない端末では子の参加コードの貼り付けで承認します。</li>
+      </ul>
+    `;
+  } else if (state.step === 'bindDone') {
+    sc.innerHTML = `
+      <div class="app-title">別の端末を追加</div>
+      <p class="screen-sub">この親の最初のサインイン（${bindName()}）</p>
+      <div class="hint" style="background:var(--ok-bg);border-color:#a7f3d0;color:var(--ok)">サインインしました。いままでの鍵がそのまま ${bindName()} のアカウントに結び付きました（鍵・エントリ・データは変わりません）。</div>
       <div class="qr-box"><div class="qr-inner">読み取り</div></div>
+      <div class="hint">カメラがない端末では、子の参加コードをここへ貼り付けます（契約 1.70）。</div>
+      <div class="input-mock"><input type="text" aria-label="子の参加コード" placeholder="子の参加コードを貼り付け" autocomplete="off"></div>
+      <button class="btn done" onclick="state.step='parentDone';render()">読み取り／コードで承認（模擬）</button>
       <button class="btn ghost" onclick="state.step='parentDone';render()">← 戻る</button>
     `;
     ex.innerHTML = `
@@ -427,6 +530,7 @@ function render() {
       <div class="qr-box"><div class="qr-inner">QR</div></div>
       <div class="hint">親となる端末（課金操作をするカメラのあるスマートフォンがお勧め）のカメラでQRコードを読んでください。</div>
       <div class="hint">カメラがないときや同じスマホで使うときは、この参加コードをコピーして親のアプリに貼り付けてください。<br><code style="user-select:all">https://login-billing.kitepon.dev/join/…#lbc1:…</code> <button class="btn ghost" onclick="navigator.clipboard&&navigator.clipboard.writeText('(join code)')">コピー</button></div>
+      <button class="btn ghost" onclick="copyCode(this)">コピー</button>
       <button class="btn done" onclick="goJoined()">親スマホで読み取り・承認をシミュレート</button>
       <button class="btn ghost" onclick="goLayer2()">← 選び直す</button>
     `;
@@ -550,6 +654,34 @@ function renderTeam(sc, ex) {
   }
 }
 
+const PC = { direct: '直販（自社ページ・DLsite・BOOTH）', steam: 'Steam', msstore: 'Microsoft Store' };
+function pcSet(k, v) { state.pc = Object.assign({ ch: 'direct', st: 'trial' }, state.pc, { [k]: v }); if (k === 'ch') state.pc.st = 'trial'; render(); }
+function renderPc(sc, ex) {
+  const p = Object.assign({ ch: 'direct', st: 'trial' }, state.pc);
+  const chBtns = Object.keys(PC).map(k => '<button class="btn ' + (k === p.ch ? 'parent' : 'ghost') + '" aria-pressed="' + (k === p.ch) + '" ' + (k === p.ch ? 'disabled ' : '') + 'onclick="pcSet(\'ch\',\'' + k + '\')">' + PC[k] + '</button>').join('');
+  const stLine = p.st === 'owned' ? '<div class="hint" style="background:var(--ok-bg);border-color:#a7f3d0;color:var(--ok)"><b>購入済み</b>：フル機能。ネットワークも時計も使わずに確認できます。</div>'
+    : p.st === 'expired' ? '<div class="hint" style="background:var(--warn-bg);border-color:#fde68a;color:var(--warn)"><b>体験期間が終わりました</b>：購入するまで製品の機能は止まりますが、<b>利用者のデータは消しません</b>。</div>'
+    : '<div class="hint"><b>体験版</b>：あと 14 日（この PC で数えています。<span class="api">check</span> はネットワークを使いません）。</div>';
+  let actions = '';
+  if (p.st !== 'owned') {
+    if (p.ch === 'direct') actions = '<div class="hint" style="font-size:11px">購入の前と設定に、個人情報を持たないこと、注文番号で新しい PC にライセンスを戻せることを書きます。</div><button class="btn done" onclick="pcSet(\'st\',\'owned\')">購入ページを開く（外部ページ・模擬）</button><div class="input-mock"><input type="text" aria-label="ライセンスまたは注文番号" placeholder="ライセンス（lbp5…）または注文番号" autocomplete="off"></div><button class="btn child" onclick="pcSet(\'st\',\'owned\')">認証する（<span class="api">activate</span>・模擬）</button>';
+    else if (p.ch === 'steam') actions = '<button class="btn done" onclick="pcSet(\'st\',\'owned\')">Steam で購入する（Steam の画面・模擬）</button><div class="hint" style="font-size:11px">Steam 版は自前の更新機能も、外部の購入リンクも、シリアル欄も持ちません。</div>';
+    else actions = '<button class="btn done" onclick="pcSet(\'st\',\'owned\')">Microsoft Store で購入する（購入ダイアログ・模擬）</button><div class="hint" style="font-size:11px">Store 版は自前の更新機能も、外部の購入リンクも、シリアル欄も持ちません。</div>';
+    actions += '<button class="btn ghost" onclick="pcSet(\'st\',\'' + (p.st === 'expired' ? 'trial' : 'expired') + '\')">' + (p.st === 'expired' ? '体験中の画面に戻る' : '14 日を過ぎた場合を見る') + '</button>';
+  } else actions = '<button class="btn ghost" onclick="pcSet(\'st\',\'trial\')">最初の状態に戻す</button>';
+  sc.innerHTML = '<div class="app-title">アプリ名（PC）</div><p class="screen-sub">パターン 5：アカウントなし・サーバーなし</p><div class="tabs" role="group" aria-label="販売チャネル" style="flex-direction:column;margin:0">' + chBtns + '</div>' + stLine + actions;
+  ex.innerHTML = `
+      <span class="pill p5">パターン 5：単体PC・買い切り（契約 1.72〜1.76 の §13）</span>
+      <h3>ポイント</h3>
+      <ul>
+        <li>親子の QR も、1層目・2層目もありません。製品が <span class="api">check</span> の答え（<span class="api">owned</span> / <span class="api">trial</span> / <span class="api">expired</span>）を見て画面を出します。</li>
+        <li><b>直販</b>：14 日の体験を PC の中で数え、そのあと署名つきの <span class="api">lbp5</span> ライセンス（文字で入力、またはシリアル・注文番号で取得）で解放します。<b>Steam / Microsoft Store</b>：購入は各ストアの画面で、アプリには更新機能・外部購入リンク・シリアル欄を置きません。</li>
+        <li><span class="api">activate</span> が失敗しても、体験状態もライセンスも消しません。体験が終わっても利用者のデータは消しません（契約 13.6）。</li>
+        <li>サーバーに利用者の情報はありません。送るのは <span class="api">activate</span> の注文コードとアプリ ID だけです。</li>
+      </ul>
+    `;
+}
+
 function renderBillingWarn(sc, ex) {
   const p2 = state.pattern === 2;
   if (state.step === 'l1') {
@@ -558,7 +690,7 @@ function renderBillingWarn(sc, ex) {
       <p class="screen-sub">1層目：ボタンの下の脚注（2行まで）</p>
       <button class="btn parent" onclick="state.step='bought';render()">この端末で始める・再開</button>
       <div class="divider">すでに別端末でお使いの方</div>
-      <button class="btn child" onclick="void 0">他の端末から参加する</button>
+      <button class="btn child" onclick="state.step='joinInfo';render()">他の端末から参加する</button>
       <div class="hint" style="font-size:10.5px;margin-top:10px">${footnote()}</div>
     `;
     ex.innerHTML = `
@@ -572,6 +704,20 @@ function renderBillingWarn(sc, ex) {
           : '<li><b>パターン 1</b>：運営サーバーに個人を特定できる情報を持たない方針のため、すべての端末を失うとサーバー上のデータは復旧できない、と正確に書きます。</li>'}
         <li><b>子端末の登録のお勧めは購入のあと、設定で</b>案内します（購入前の壁にしない）。</li>
         <li>機種変更の案内（旧親があるうちは QR で親を引き継ぐ）は設定にあります。</li>
+      </ul>
+    `;
+  } else if (state.step === 'joinInfo') {
+    sc.innerHTML = `
+      <div class="app-title">別の端末から参加する</div>
+      <p class="screen-sub">ここから2層目へ進みます</p>
+      <div class="hint">2層目は子の参加だけです：Apple か Google を選び、QR と参加コードを出して、親のスマホで読み取ります。この脚注の確認用タブでは、先へは進みません。</div>
+      <button class="btn ghost" onclick="reset()">← 1層目へ戻る</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill p2">1層目から2層目へ</span>
+      <h3>ポイント</h3>
+      <ul>
+        <li>押しても何も起きないボタンは置きません。実際の製品では、このボタンが2層目（Apple・Google・戻る）を開きます。</li>
       </ul>
     `;
   } else {
@@ -616,6 +762,7 @@ function renderRecover(sc, ex) {
       <p class="screen-sub">この子端末が新しい親になります（設定から）</p>
       <div class="qr-box"><div class="qr-inner">QR</div></div>
       <div class="hint">旧親の端末の設定で「別の端末を追加」を開き、このQRを読み取る（または下のコードを貼り付ける）と承認できます。<br><code style="user-select:all">https://login-billing.kitepon.dev/join/…#lbc1:…</code></div>
+      <button class="btn ghost" onclick="copyCode(this)">コピー</button>
       <button class="btn ghost" onclick="reset()">← 設定へ戻る</button>
     `;
     ex.innerHTML = `
@@ -666,15 +813,25 @@ function goLayer2() { state.step = 'l2'; render(); }
 function goQr(p) { state.provider = p; state.step = 'qr'; render(); }
 function goJoined() { state.step = 'joined'; render(); }
 function goTeam(sub) { state.step = sub === 'create' ? 'teamCreate' : sub === 'join' ? 'teamJoin' : sub === 'recover' ? 'teamRecover' : 'teamDone'; render(); }
-function reset() { state.step = 'l1'; state.provider = null; render(); }
+function reset() { state.step = 'l1'; state.provider = null; state.pc = null; render(); }
 
-document.getElementById('tabs').addEventListener('click', (e) => {
-  const b = e.target.closest('.tab');
-  if (!b) return;
-  document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
-  b.classList.add('active');
+function selectTab(b) {
+  document.querySelectorAll('.tab').forEach(x => { const on = x === b; x.classList.toggle('active', on); x.setAttribute('aria-selected', on); x.tabIndex = on ? 0 : -1; });
   state.dev = b.dataset.dev;
   reset();
+}
+document.getElementById('tabs').addEventListener('click', (e) => {
+  const b = e.target.closest('.tab');
+  if (b) selectTab(b);
+});
+document.getElementById('tabs').addEventListener('keydown', (e) => {
+  const tabs = [...document.querySelectorAll('.tab')];
+  const i = tabs.indexOf(document.activeElement);
+  if (i < 0 || !['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
+  e.preventDefault();
+  const n = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+  tabs[n].focus();
+  selectTab(tabs[n]);
 });
 render();
 </script>

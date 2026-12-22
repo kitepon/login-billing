@@ -78,6 +78,8 @@ The [live guide](https://login-billing.kitepon.dev/screen-placement/) shows ever
 | **4. Hosted + team billing** | The operator hosts it | One representative phone pays for the team | [Team model](docs/team.md): invite page and QR, not the personal parent/child QR |
 | **5. Standalone PC, one-time purchase** | None: no server, no account | The user pays once, through Steam, the Microsoft Store or direct (`lbp5` license) | `pc/` (`login_billing_pc`, contract 1.72 to 1.76 section 13); no parent/child QR and no store of ours: Patterns 1 to 4 bill only through the App Store and Google Play |
 
+**.NET scope:** the .NET parts (Android and desktop) cover Patterns 1 to 3 (local form and keyholes). The team model of Pattern 4 has a client in the web part, Swift and Kotlin/Android only; there is no .NET `TeamClient`. Pattern 5 is the `pc/` DLL, not a .NET package.
+
 ## Quick start
 Server (TypeScript; Node >= 22 or workerd). The server knows a device only by its own key:
 ```ts
@@ -124,7 +126,7 @@ Every call, option and flow is in the [integration guide](docs/integration.md).
 
 ## Screen placement and device replacement
 
-<p align="center"><a href="https://login-billing.kitepon.dev/screen-placement/"><img src="https://raw.githubusercontent.com/kitepon/login-billing/main/.github/simulator-layer1.png" width="100%" alt="The interactive screen placement simulator: Layer 1, the device's own parent vendor button beside the join-from-another-device button"></a></p>
+<p align="center"><a href="https://login-billing.kitepon.dev/screen-placement/"><img src="https://raw.githubusercontent.com/kitepon/login-billing/main/.github/simulator-layer1.png" width="100%" alt="The interactive screen placement simulator, contract 1.76: Layer 1 is two buttons, start or resume on this device and join from another device, with no Apple or Google sign-in button and a short footnote below both"></a></p>
 
 Where the sign-in buttons go is part of the contract, because a wrong layout makes people sign in twice or hides the way to join. The short form (full text: [docs/screen-placement.md](docs/screen-placement.md), live demo: https://login-billing.kitepon.dev/screen-placement/):
 - **Parent: one layer, no sign-in to start, one tap to the store's purchase sheet (1.73, 1.74, 1.75).** On a phone or tablet, Layer 1 is a pure two-choice screen: "start or resume on this device" (it reads the store first, then opens the App Store / Google Play purchase sheet **directly**, with no app modal or consent checkbox in between, and starts with an unbound device key, `ensureUnboundKey()`) beside "join from another device". **No Apple or Google sign-in button stands on Layer 1.** The parent signs in for the first time later, in Settings, when it adds another device: that sign-in binds the same key in place. Show a spinner during store and network work and put every error beside the button pressed. A footnote of at most two lines strictly **below both buttons**, never between them (zero-personal-information policy, accurate to your pattern, plus Terms and Privacy links) is all the disclaimer Layer 1 carries. Layer 2 is pure child joining (Apple, Google, Back): **no hand-over toggle, checkbox, link or button on Layer 1 or Layer 2**; a replacement phone joins as a child first, and the hand-over and the lost-parent recovery live only in Settings. If your product offers a store introductory free period, announce it in one line directly under the start button, matching the store's offer exactly.
@@ -142,6 +144,7 @@ Each release on [GitHub Releases](https://github.com/kitepon/login-billing/relea
 | Android (Kotlin, minSdk 26) | `login-billing-core-X.Y.Z.jar`, `login-billing-android-X.Y.Z.aar` | add the assets as local dependencies |
 | .NET Android (net10.0-android) | `Kitepon.LoginBilling.Android.X.Y.Z.nupkg` | local NuGet feed; see the [integration guide](docs/integration.md) |
 | Windows / Linux (.NET 10) | `Kitepon.LoginBilling.Desktop.X.Y.Z.nupkg` | local NuGet feed with the same package source mapping |
+| Windows x64 standalone PC app (Pattern 5) | `login-billing-pc-win64-X.Y.Z.zip` | `login_billing_pc.dll` with C, C++ and Python wrappers; see [pc/README.md](pc/README.md) |
 | Static pages | `apple-return-X.Y.Z.html` | the Apple return page, served at `https://login-billing.kitepon.dev/apple-return` |
 
 ```sh
