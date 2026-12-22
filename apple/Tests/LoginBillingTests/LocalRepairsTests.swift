@@ -10,8 +10,9 @@ final class StubbornStore: PassStore, @unchecked Sendable {
     let inner = InMemoryPassStore()
     let failDeletes = Locked<Set<String>>([])
     let failReads = Locked<Set<String>>([])
+    let failAllReads = Locked(false)
     func read(_ account: String) throws -> Data? {
-        if failReads.value.contains(account) { throw LoginBillingError(code: "keychain", status: -25308) }
+        if failAllReads.value || failReads.value.contains(account) { throw LoginBillingError(code: "keychain", status: -25308) }
         return try inner.read(account)
     }
     func write(_ account: String, _ data: Data) throws { try inner.write(account, data) }

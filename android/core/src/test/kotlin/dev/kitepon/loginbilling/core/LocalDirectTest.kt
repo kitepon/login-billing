@@ -209,6 +209,13 @@ class LocalDirectTest {
         assertEquals("provider_unsupported", failure { f.signInLocal("apple") }.code)
         assertEquals("provider_unsupported", failure { f.makeRequest("apple") }.code)
         assertEquals("provider_unsupported", failure { f.signInLocal("samsung") }.code)
+        assertEquals("provider_unsupported", failure { f.makeRequest("samsung") }.code)
+    }
+
+    @Test fun googleWithoutATokenSourceIsProviderUnsupported() = blocking {
+        val f = LocalForm(config(), null, null, MemoryPassStore(), jwks, loopback, TestClock(now0), pollMs = 20)
+        assertEquals("provider_unsupported", failure { f.signInLocal("google") }.code)
+        assertEquals("provider_unsupported", failure { f.makeRequest("google") }.code)
     }
 
     // 1.46: signInLocal("apple") keeps apple and the subject; the same account again keeps what was paid for, another ends the open request.

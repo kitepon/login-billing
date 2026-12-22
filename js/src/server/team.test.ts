@@ -1290,6 +1290,7 @@ test("team/key on an https origin answers only over TLS: the proxy's x-forwarded
   assert.equal(await ask({ url: plain }, "https, http"), 200);
   assert.equal(await ask({}), 200);
   assert.deepEqual(await ask({ url: plain }), no);
+  assert.deepEqual(await ask({ url: "/team/key" }), no);
   assert.deepEqual(await ask({ url: secure, tls: true }, "http"), no);
   assert.deepEqual(await ask({}, " HTTP , https"), no);
 });

@@ -592,7 +592,7 @@ public actor LocalForm {
         // 1.47/1.48: a parent phone whose kept key belongs to its own sign-in's account signs the wanting device's key after the confirm; a hello whose k is no point (or has no known role) is no request.
         // Any other phone (no keyholes, a child, no key of this account) ignores k and r beyond the hash.
         var signer: (keyholes: LocalKeyholes, key: String, role: KeyholeRole)?
-        if let kh = keyholes, (try? kh.keys.privateKey(provider: provider, subject: sub)) != nil, let k { // 1.49: any phone of this account signs; the server takes it only from the parent
+        if let kh = keyholes, try kh.keys.privateKey(provider: provider, subject: sub) != nil, let k { // 1.49: any phone of this account signs; the server takes it only from the parent
             guard let point = Binding.fromCanonicalB64u(k), point.count == 65, (try? P256.Signing.PublicKey(x963Representation: point)) != nil,
                   let role = r.flatMap(KeyholeRole.init(rawValue:)) else { throw LoginBillingError(code: "request_invalid") }
             signer = (kh, k, role)
@@ -608,7 +608,7 @@ public actor LocalForm {
         let own = await seams.purchases().first { (try? verifyAppleTransaction($0.jws, rules: rules.apple, now: now)) != nil }
         var reply = LocalReply(id: id, s: "none")
         // The signer key is the kept key of this account only; none (a key changed meanwhile) signs nothing.
-        if let signer, let key = try? signer.keyholes.keys.privateKey(provider: provider, subject: sub) {
+        if let signer, let key = try signer.keyholes.keys.privateKey(provider: provider, subject: sub) {
             reply.add = try? Keyholes.signAdd(appId: signer.keyholes.appId, key: signer.key, role: signer.role, issued: Int64(now.timeIntervalSince1970 * 1000), signer: key)
         }
         if let own { reply.s = "apple"; reply.jws = own.jws }
@@ -673,14 +673,14 @@ public actor LocalForm {
         // 1.44 F7: no sheet opens here; no sign-in is signin_required, another provider's or subject's is other_account.
         guard let me = try signedIn else { throw LoginBillingError(code: "signin_required") }
         guard me.provider == b.provider, me.subject == sub else { throw LoginBillingError(code: "other_account") }
-        guard (try? kh.keys.privateKey(provider: b.provider, subject: sub)) != nil else { throw LoginBillingError(code: "no_key") }
+        guard try kh.keys.privateKey(provider: b.provider, subject: sub) != nil else { throw LoginBillingError(code: "no_key") }
 
         guard await confirm() else { return .declined }
 
         // As answer: the sign-in and the key are read again after the confirm.
         guard let still = try signedIn else { throw LoginBillingError(code: "signin_required") }
         guard still.provider == b.provider, still.subject == sub else { throw LoginBillingError(code: "other_account") }
-        guard let key = try? kh.keys.privateKey(provider: b.provider, subject: sub) else { throw LoginBillingError(code: "no_key") }
+        guard let key = try kh.keys.privateKey(provider: b.provider, subject: sub) else { throw LoginBillingError(code: "no_key") }
         try await admit(try Keyholes.signAdd(appId: kh.appId, key: b.key, role: .child, issued: Int64(seams.now().timeIntervalSince1970 * 1000), signer: key), b.consent)
         return .sent
     }

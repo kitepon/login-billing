@@ -107,7 +107,7 @@ struct KeyholeVectors {
         #expect(add.signer == own && add.issued == 1795000000000)
         #expect(Keyholes.verifyAdd(appId: Self.appId, add))
         #expect(throws: LoginBillingError(code: "bad_request")) { try Keyholes.signAdd(appId: Self.appId, key: "short", role: .child, keys: keys) }
-        #expect(throws: LoginBillingError(code: "key_missing")) { try Keyholes.signAdd(appId: Self.appId, key: child, role: .child, keys: DeviceKeys(store: InMemoryPassStore())) }
+        #expect(throws: LoginBillingError(code: "not_signed_in")) { try Keyholes.signAdd(appId: Self.appId, key: child, role: .child, keys: DeviceKeys(store: InMemoryPassStore())) }
     }
 
     @Test func garbageKeysAndSignaturesAreRefused() {
@@ -270,7 +270,7 @@ struct KeyholeVectors {
         try keys.deleteKey()
         #expect(try keys.publicKey() == nil)
         #expect(try store.read("keyhole") == nil && store.read("keyhole:" + DeviceKeys.accountHash(provider: "apple", subject: "a")) == nil)
-        #expect(throws: LoginBillingError(code: "key_missing")) { _ = try keys.privateKey() }
+        #expect(throws: LoginBillingError(code: "not_signed_in")) { _ = try keys.privateKey() }
     }
 
     @Test func aDamagedKeyItemIsReplacedForTheSameAccount() async throws {
@@ -312,9 +312,9 @@ struct KeyholeVectors {
         let stub = Stub { _ in .init(body: "{}") }
         let (client, _, _) = try await Self.make(stub)
         let url = stub.baseURL.appendingPathComponent("x")
-        #expect(try Self.parse(try #require(client.header(method: "GET", url: url, body: Data()))).t == Self.clockNow)
+        #expect(try Self.parse(try #require(try client.header(method: "GET", url: url, body: Data()))).t == Self.clockNow)
         client.useServerTime(Self.clockNow + 300_000)
-        #expect(try Self.parse(try #require(client.header(method: "GET", url: url, body: Data()))).t == Self.clockNow + 300_000)
+        #expect(try Self.parse(try #require(try client.header(method: "GET", url: url, body: Data()))).t == Self.clockNow + 300_000)
     }
 
     @Test func startSendsASignedRequestWithTheDocumentedFields() async throws {
@@ -410,16 +410,16 @@ struct KeyholeVectors {
         let stub = Stub { _ in .init(body: "{}") }
         let (client, _, pub) = try await Self.make(stub)
         let url = URL(string: "https://\(stub.host)/api/v1/items?x=1&y=%20z")!
-        let value = try #require(client.header(method: "post", url: url, body: Data(#"{"a":1}"#.utf8)))
+        let value = try #require(try client.header(method: "post", url: url, body: Data(#"{"a":1}"#.utf8)))
         let p = try Self.parse(value)
         #expect(p.k == pub)
         #expect(Self.verified(p, method: "POST", path: "/api/v1/items?x=1&y=%20z", body: #"{"a":1}"#, origin: "https://" + stub.host))
-        #expect(client.header(method: "GET", url: URL(string: "https://\(stub.host)")!, body: Data()) != nil)
+        #expect(try client.header(method: "GET", url: URL(string: "https://\(stub.host)")!, body: Data()) != nil)
         for other in ["https://evil.example/api/v1/items", "http://\(stub.host)/x", "https://\(stub.host):8443/x"] {
-            #expect(client.header(method: "GET", url: URL(string: other)!, body: Data()) == nil)
+            #expect(try client.header(method: "GET", url: URL(string: other)!, body: Data()) == nil)
         }
         let (signedOut, _, _) = try await Self.make(stub, signedIn: false)
-        #expect(signedOut.header(method: "GET", url: url, body: Data()) == nil)
+        #expect(try signedOut.header(method: "GET", url: url, body: Data()) == nil)
     }
 
     @Test func theClientRefusesABadAppIdOrOrigin() throws {
