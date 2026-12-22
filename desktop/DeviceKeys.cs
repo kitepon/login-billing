@@ -207,6 +207,8 @@ public sealed class DeviceKeys(IDeviceKeyStore store)
     private readonly SemaphoreSlim switching = new(1, 1);
     private StoredKey? current;
     private bool loaded;
+    /// <summary>True only inside the leave of an account switch: <see cref="KeyholeClient.LeaveAsync"/> there signs with the old key and does not wait for the server.</summary>
+    internal static readonly AsyncLocal<bool> InSwitch = new();
 
     /// <summary>The usual store of the OS: a CNG key on Windows, a 0600 file elsewhere.</summary>
     public static DeviceKeys ForApp(string app, Action<string>? log = null) =>
@@ -221,7 +223,7 @@ public sealed class DeviceKeys(IDeviceKeyStore store)
     /// <summary>
     /// Sign-in of <paramref name="provider"/>:<paramref name="subject"/> on this device: returns the public key of that account's key, made now when
     /// there is none. When another account's key is kept, <paramref name="leave"/> runs first (the old key is still the signer, normally
-    /// <see cref="KeyholeClient.LeaveAsync"/>); a library failure of it never holds the switch back, then the old key is deleted.
+    /// <see cref="KeyholeClient.LeaveAsync"/>, which here only signs and sends in the background, 10 s at most); a library failure of it never holds the switch back, then the old key is deleted.
     /// </summary>
     public async Task<string> ForAccountAsync(string provider, string subject, Func<Task>? leave = null, CancellationToken ct = default)
     {
@@ -235,8 +237,10 @@ public sealed class DeviceKeys(IDeviceKeyStore store)
             {
                 if (leave is not null)
                 {
+                    InSwitch.Value = true;
                     try { await leave().ConfigureAwait(false); }
                     catch (LoginBillingException) { }
+                    finally { InSwitch.Value = false; }
                 }
                 DeleteKey();
             }

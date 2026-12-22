@@ -32,7 +32,7 @@ function world() {
     return response;
   }) as unknown as typeof fetch;
   const device = (store: KeyStore = new MemoryKeyStore()) => bdev(APP, store, { keysUrl: KEYS, fetch: fakeFetch });
-  return { store, kh, calls, bodies, device };
+  return { store, kh, calls, bodies, device, fetch: fakeFetch };
 }
 
 // ---- the same-tab redirect, played in a fake page (contract 1.67)
@@ -304,6 +304,28 @@ test("makeRequest for another account: the old key leaves the server and is dele
   assert.equal(parseLink(r.qr)!.key, now);
   assert.equal(await dev.forAccount("google", "s2"), now);
   assert.equal(await dev.forAccount("google", "s1"), undefined);
+});
+
+test("0.31.13 F10: another account's leave goes on in the background: a stalled server never holds the new trip, and its answer removes the old keyhole", async () => {
+  const w = world(), sent: RequestInit[] = [];
+  let release = () => {};
+  const gate = new Promise<void>((r) => { release = r; });
+  const dev = bdev(APP, new MemoryKeyStore(), { keysUrl: KEYS, fetch: (async (u: string, init: RequestInit) => { sent.push(init); await gate; return w.fetch(u, init); }) as unknown as typeof fetch });
+  await request(dev, "google", "s1");
+  const old = (await dev.pub())!;
+  await w.store.write({ set: [[old, { entry: "E1", role: "child" }]], delete: [] });
+  await dev.startRequest(OPT("google"));
+  answerWith(dev, "s2");
+  let timer: NodeJS.Timeout | undefined;
+  const finished = await Promise.race([dev.finishRequest(), new Promise((r) => { timer = setTimeout(() => r("held"), 500); })]);
+  clearTimeout(timer);
+  assert.equal(finished, undefined, "the trip waited for the server");
+  assert.deepEqual([sent.length, sent[0]!.keepalive, sent[0]!.body, sent[0]!.signal instanceof AbortSignal], [1, true, "{}", true]);
+  assert.notEqual(await w.store.keyhole(old), undefined);
+  release();
+  for (let i = 0; i < 100 && await w.store.keyhole(old); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(await w.store.keyhole(old), undefined);
+  assert.equal(sent.length, 1);
 });
 
 test("makeRequest for another account goes on when the old key could not leave (not admitted, or the server unreachable)", async () => {

@@ -120,7 +120,7 @@ The same serialization orders member removal, leave and team deletion with keyho
 ### 6a. The browser device (js/src/web)
 | State | Meaning |
 |---|---|
-| LEAVING | The old account's key is being left and deleted; the request goes on with a new key. |
+| LEAVING | The old account's `keys/leave` is signed with its key and that key is deleted; the request goes on with a new key without waiting for the server (0.31.13). |
 | PENDING_TRIP | 1.67: a new key waits in the KeyStore's pending slot while the tab is at the provider (it is not the active key: `pub()`, `me()`, `header()` report none); the non-PII record is in `sessionStorage`. |
 | KEY_TRIP(account) | 1.67: the kept key is used; the tab is at the provider; the record is in `sessionStorage`. |
 | NONE | No kept key (a new profile, cleared site data, Safari's 7-day eviction, or after DELETE). |
@@ -136,9 +136,9 @@ The same serialization orders member removal, leave and team deletion with keyho
 | PENDING_TRIP | back with a wrong or missing `state` (`state_mismatch`), an old record (`sign_in_timeout`), the provider's refusal (`sign_in_cancelled`, `sign_in_failed`) or a bad token (`token_invalid`) | record and pending key removed; the code thrown | NONE |
 | KEY(a) | `startRequest`: the kept key is used, the tab goes to the provider | record only | KEY_TRIP(a) |
 | KEY_TRIP(a) | `finishRequest` and the token's account is a | nothing new written; the QR shown | KEY(a) |
-| KEY_TRIP(a) | `finishRequest` and the token's account is another | LEAVE: `keys/leave` signed with the old key (a failure never holds anything back) | LEAVING |
+| KEY_TRIP(a) | `finishRequest` and the token's account is another | LEAVE: `keys/leave` (body `{}`) signed with the old key while it is in hand (a failure never holds anything back) | LEAVING |
 | KEY_TRIP(a) | Back, or a refused return | record removed; the kept key stays | KEY(a) |
-| LEAVING | the leave answered or failed | DELETE: the old key and its account deleted, any pending key cleared | NONE |
+| LEAVING | at once, no answer awaited | DELETE: the old key and its account deleted, any pending key cleared; the signed leave is then started once with `keepalive: true`, 10 s at most, before the tab navigates (no retry; a failure leaves the keyhole until a parent signs the device out) | NONE |
 | NONE | the same `finishRequest` starts again by itself (`usesKept` false, so it cannot loop): a NEW pending key, the tab goes to the provider again (the nonce is bound to the key) | pending key; record; `finishRequest` answers undefined | PENDING_TRIP |
 | KEY(a) | `deleteKey` (the product's account deletion, after `leave()`) | key and account deleted | NONE |
 | KEY(a) | `me()` and the server knows the key | nothing | ADMITTED |
@@ -219,7 +219,7 @@ The entitlement of one app on one PC through the direct channel. States are deci
 | any | the clock set back | `last_seen_at` is kept; no time is given back | unchanged |
 Guards and what each protects, each with its exit: `storage_error` (the state folder cannot be written when the first state is made; protects against a trial that restarts at every launch; exit: the next call tries again, and nothing was overwritten); a failed `activate` keeps the state (protects an owned or running trial from a server fault; exit: enter the code again, no device count). steam and msstore keep no state of ours: the platform's answer is the state; `store_unavailable` leaves on its own when Steam or the Store answers again.
 
-## 10. The device key's account (contract 11.2, 1.73; Swift `DeviceKeys`, Kotlin `SlotDeviceKeys`)
+## 10. The device key's account (contract 11.2, 1.73; Swift `DeviceKeys`, Kotlin `SlotDeviceKeys`, desktop C# `DeviceKeys`; the browser part is 6a)
 | State | Event | Does | Next |
 |---|---|---|---|
 | NONE (no key) | `ensureUnboundKey` (store-capable part) | makes one key, account text `unbound` | UNBOUND |
@@ -227,6 +227,6 @@ Guards and what each protects, each with its exit: `storage_error` (the state fo
 | UNBOUND | `ensureUnboundKey` | gives the same key | UNBOUND |
 | UNBOUND | first sign-in as any account | the same key's account text becomes the account hash; no `leave`, no new key | BOUND(account) |
 | BOUND(a) | sign-in as `a`, `ensureUnboundKey` | the same key | BOUND(a) |
-| BOUND(a) | sign-in as another account | `leave` (0.31.13: the library's KeyholeClient `leave` signs `keys/leave` with the old key and sends it in the background, 10 s at most, no `time_off` retry; a failure never holds the switch back), the key is deleted, a new key is made | BOUND(b) |
+| BOUND(a) | sign-in as another account | `leave` (0.31.13: the library's KeyholeClient leave, `LeaveAsync` on desktop, signs `keys/leave` with the old key and sends it in the background, 10 s at most, no `time_off` retry; a failure never holds the switch back), the key is deleted, a new key is made | BOUND(b) |
 | any | `deleteKey` | the key goes (nothing kept is no error) | NONE |
 Guards and what each protects, each with its exit: `parent_unsupported` (a key store that cannot be a parent makes no unbound key; protects a Linux or browser key from becoming a parent; exit: it is never asked, the child path is open); `account_changed` (a bound key is never silently rebound to another account; protects the entry of the first account; exit: `switchTo` leaves first); `key_store_unavailable` (the key file or Keystore cannot be read or written; protects the old keyhole from being orphaned by a new key; exit: `deleteKey`, then start again). A stop between the three writes of the Swift bind is safe: before the pointer is written the key is still read as unbound and the next `use` binds it again; after it, the key is bound and `deleteKey` also removes a leftover old item.
