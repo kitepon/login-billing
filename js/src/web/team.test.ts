@@ -424,6 +424,22 @@ test("forget drops this device's key and data keys of one team with no network c
   await b.dev.forget("none");
 });
 
+test("SEC-293: a dataKeys answer overtaken by a wipe or forget is not kept, and answers no version", async () => {
+  const k1 = b64u(new Uint8Array(32).fill(1));
+  for (const end of ["wipeAll", "wipeTeam", "forget"] as const) {
+    const a = device(server({ dk: [{ n: 1, key: k1 }] }));
+    const { team } = await a.dev.create("alice", PW);
+    assert.deepEqual(await a.dev.dataKeys(team), [1]);
+    a.dev.wipe(); // cold start for the overtaken call
+    const running = a.dev.dataKeys(team);
+    if (end === "forget") await a.dev.forget(team);
+    else a.dev.wipe(end === "wipeTeam" ? team : undefined);
+    if (end === "forget") await running.then((v) => assert.deepEqual(v, []), (e) => assert.equal((e as BrowserError).code, "not_member"));
+    else assert.deepEqual(await running, [], end);
+    await assert.rejects(a.dev.seal(team, "c", new Uint8Array(1)), (e: unknown) => (e as BrowserError).code === "no_data_key");
+  }
+});
+
 test("dataKeys, seal, open, reseal and wipe: lbd1 under the current version, kept in memory only and zeroed", async () => {
   const k1 = b64u(new Uint8Array(32).fill(1)), k2 = b64u(new Uint8Array(32).fill(2));
   const a = device(server({ dk: [{ n: 1, key: k1 }] }));

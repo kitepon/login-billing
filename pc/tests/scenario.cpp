@@ -59,6 +59,20 @@ int main(int argc, char **argv) {
   { Client x(direct_cfg(nullptr, true)); with_state("activate with no url", [&](lb_pc_state_t &s) { return x.activate("X", s); }); }
   { Client x(direct_cfg(url, false)); with_state("activate with no keys", [&](lb_pc_state_t &s) { return x.activate(token, s); }); }
 
+  { // SEC-292: the Steam DLL comes from the program's own folder, never from the current directory
+    lb_pc_config_t c = base(LB_CH_STEAM); c.steam_app_id = 480;
+    Client st(c);
+    char exe[MAX_PATH], cwd[MAX_PATH];
+    GetModuleFileNameA(nullptr, exe, MAX_PATH); GetCurrentDirectoryA(MAX_PATH, cwd);
+    std::string dll = mock, app = exe, beside = app.substr(0, app.find_last_of("\\/")) + "\\steam_api64.dll";
+    lb_pc_state_t s{};
+    SetCurrentDirectoryA(dll.substr(0, dll.find_last_of("\\/")).c_str());
+    if (st.check(nullptr, s) != LB_PC_STORE_UNAVAILABLE) { std::fprintf(stderr, "steam dll loaded from the current directory\n"); return 1; }
+    SetCurrentDirectoryA(cwd);
+    if (!CopyFileA(mock, beside.c_str(), TRUE) || st.check(nullptr, s) != LB_PC_OK) { std::fprintf(stderr, "steam dll beside the program not used\n"); return 1; }
+    FreeLibrary(GetModuleHandleA("steam_api64.dll")); DeleteFileA(beside.c_str());
+  }
+
   SetEnvironmentVariableA("LB_MOCK_STEAM", "init_fail");
   LoadLibraryA(mock); // the host app's own steam_api64.dll, already loaded
   {

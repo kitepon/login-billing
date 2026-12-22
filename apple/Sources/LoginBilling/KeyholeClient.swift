@@ -25,7 +25,14 @@ func isLocalNetworkHost(_ rawHost: String) -> Bool {
     return h.count > ".local".count && h.hasSuffix(".local")
 }
 
-/// The signed audience of a server's base URL, for KeyholeClient and TeamClient: https, or (1.76, 11.8) http to a loopback or private-LAN host; else bad_request.
+/// Contract 11.8: the team routes carry secrets, so their plain http is for loopback only.
+func teamAudience(_ origin: URL) throws -> String {
+    let host = (origin.host ?? "").lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    guard origin.scheme?.lowercased() == "https" || ["localhost", "127.0.0.1", "::1"].contains(host) else { throw LoginBillingError(code: "bad_request") }
+    return try serverAudience(origin)
+}
+
+/// The signed audience of a server's base URL, for KeyholeClient (and, through teamAudience, TeamClient): https, or (1.76, 11.8) http to a loopback or private-LAN host; else bad_request.
 func serverAudience(_ origin: URL) throws -> String {
     guard let audience = homeAudience(of: origin), origin.scheme?.lowercased() == "https" || isLocalNetworkHost(origin.host ?? "") else { throw LoginBillingError(code: "bad_request") }
     return audience

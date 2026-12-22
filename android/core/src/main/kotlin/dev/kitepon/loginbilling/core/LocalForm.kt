@@ -236,6 +236,7 @@ class LocalForm(
         val keys = keyholes?.keys ?: throw LoginBillingException("no_key")
         keys.requireStoreCapable()
         val pub = withContext(Dispatchers.IO) { keys.current()?.pub() } ?: throw LoginBillingException("no_key")
+        val seen = synchronized(lock) { epoch } // SEC-293: a sign-out or another account meanwhile ends this recovery
         val before = client.recovery(pub)
         // 1.71: already parent and this key's account is the kept sign-in: as before, no sheet.
         if (before.role == "parent") {
@@ -244,9 +245,13 @@ class LocalForm(
         }
         val (_, claims) = identify(provider, localNonce("lbk1-recover", Binding.b64u(randomBytes(16))))
         if (withContext(Dispatchers.IO) { keys.keptFor(provider, claims.sub)?.pub() } != pub) throw LoginBillingException("other_account")
+        synchronized(lock) { if (epoch != seen) throw LoginBillingException("request_gone") }
         // 1.71: the checked sign-in is kept (also when the server already shows parent: a device promoted before this repair).
         val entry = if (before.role == "parent") before.result() else client.recover(before, pub, provider, claims.sub)
-        synchronized(lock) { if (!isKept(provider, claims.sub)) { endOpen(); setKept(provider, claims.sub) } }
+        synchronized(lock) {
+            if (epoch != seen) throw LoginBillingException("request_gone")
+            if (!isKept(provider, claims.sub)) { endOpen(); setKept(provider, claims.sub) }
+        }
         return entry
     }
 
@@ -320,6 +325,7 @@ class LocalForm(
         try {
             val token = ownToken(provider, localNonce("lbl2", id))
             val sub = withContext(Dispatchers.IO) { verifyIdentityToken(token, provider, jwks.keys(provider), ownAudiences(provider), localNonce("lbl2", id), clock.instant()) }.sub
+            synchronized(lock) { if (epoch != seen) throw LoginBillingException("request_gone") } // before the key is switched
             val own = keyFor(provider, sub)?.pub() // 1.48 K2: the token first, then the key of its account, then the hash that covers both
             // 1.49: the hello asks for child; parent only on the person's choice to hand the parent role to this device
             val open = Open(id, provider, sub, listener, own, (if (handOver) "parent" else "child").takeIf { own != null })

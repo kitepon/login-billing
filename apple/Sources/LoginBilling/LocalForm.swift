@@ -275,6 +275,7 @@ public actor LocalForm {
     /// Recover the same entry with the registered key and a fresh, read-only check of its bound account.
     public func recoverParent(_ provider: String, using client: KeyholeClient) async throws -> KeyholeEntry {
         guard let keys = keyholes?.keys, let pub = try keys.publicKey() else { throw LoginBillingError(code: "no_key") }
+        let started = epoch // SEC-293: a sign-out or another account meanwhile ends this recovery
         let before = try await client.recovery(key: pub)
         // 1.71: already parent and this key's account is the kept sign-in: as before, no sheet.
         if before.role == .parent, let s = try keptSignin(), let kept = try keys.privateKey(provider: s.provider, subject: s.subject), Keyholes.publicKey(of: kept) == pub { return before.result }
@@ -282,8 +283,10 @@ public actor LocalForm {
         let own = try await identify(provider, nonce: nonce)
         guard let key = try keys.privateKey(provider: provider, subject: own.subject),
               Keyholes.publicKey(of: key) == pub else { throw LoginBillingError(code: "other_account") }
+        guard epoch == started else { throw LoginBillingError(code: "request_gone") }
         // 1.71: the checked sign-in is kept (also when the server already shows parent: a device promoted before this repair).
         let entry = before.role == .parent ? before.result : try await client.recover(before, key: pub, provider: provider, subject: own.subject)
+        guard epoch == started else { throw LoginBillingError(code: "request_gone") }
         try keep(provider, own.subject)
         return entry
     }
@@ -389,6 +392,7 @@ public actor LocalForm {
         let started = epoch
         let own = try await identify(provider, nonce: localNonce(prefix: "lbl2", id: id))
         // 1.48: this request's account decides the key (the switch, leave included); the hello carries the key it answers, and a device with no key sends none.
+        guard epoch == started else { throw LoginBillingError(code: "request_gone") } // before the key is switched
         let ownKey = await switchKey(provider, own.subject)
         let ownRole: KeyholeRole? = ownKey == nil ? nil : (handOver ? .parent : .child) // 1.49: child, or parent on the person's choice to hand the role over
         let server = LocalServer(id: id, key: key, hello: LocalHello(t: own.token, k: ownKey, r: ownRole?.rawValue), openWait: seams.openWait)

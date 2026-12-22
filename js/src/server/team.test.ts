@@ -350,6 +350,44 @@ test("recover: a wrong proof is recover_failed; 5 failures lock 15 minutes (Retr
   assert.equal(code, "too_many_attempts");
 });
 
+test("SEC-290: R cannot leave, move out or be admitted out of its team entry; the older device keeps cancel, rekey and recover", async () => {
+  const s = setup();
+  const { bob, inv } = await team3(s);
+  const old = fresh();
+  addOlder(s, bob, old);
+  const thief = await recoverPlan(s, inv, bob);
+  assert.equal((await s.call(thief.d, "keys/accept", { add: addOf(bob.R, thief.d.pub, s.clock.t) })).status, 200);
+  // an outside (non-team) entry with its own parent
+  const outside = fresh();
+  assert.equal((await s.call(outside, "keys/start", { role: "parent" })).status, 200);
+  const keysOf = async () => (await s.store.keys(bob.entry)).map((h) => [h.key, h.role]).sort();
+  const before = await keysOf();
+  const refused = async (d: Dev, route: string, body: unknown) => {
+    const r = await s.call(d, route, body);
+    assert.deepEqual([r.status, r.body.error], [403, "team_entry"], route);
+    assert.deepEqual(await keysOf(), before, route);
+  };
+  await refused(bob.R, "keys/leave", {});
+  await refused(bob.R, "keys/accept", { add: addOf(outside, bob.R.pub, s.clock.t) });
+  await refused(bob.d, "keys/accept", { add: addOf(outside, bob.d.pub, s.clock.t) });
+  await refused(outside, "keys/admit", { add: addOf(outside, bob.R.pub, s.clock.t) });
+  assert.equal((await s.call(bob.R, "keys/accept", {})).status, 400);
+  assert.equal((await s.call(outside, "keys/admit", {})).status, 400);
+  // the older device still cancels, re-keys, and a fresh recovery still finds R
+  const R2 = fresh(), R3 = fresh();
+  const body = (R: Dev) => ({ add: addOf(R, old.pub, s.clock.t), ...secretFields(), v: rid(32), rblob: rid(60) });
+  const c = await s.call(old, "team/cancel-recovery", body(R2));
+  assert.equal(c.status, 200, JSON.stringify(c.body));
+  assert.equal(await s.store.keyhole(thief.d.pub), undefined);
+  const k = body(R3);
+  assert.equal((await s.call(old, "team/rekey", k)).status, 200);
+  assert.equal((await recoverPlan(s, inv, bob, k.kauth)).rec.body.rpub, R3.pub);
+  // a child's leave still removes only itself
+  assert.equal((await s.call(old, "keys/leave")).status, 200);
+  assert.equal(await s.store.keyhole(old.pub), undefined);
+  assert.ok(await s.store.keyhole(R3.pub));
+});
+
 test("cancel: an older device key removes the recovered key, re-keys, and drops the delayed removal; the recovered key cannot cancel", async () => {
   const s = setup();
   const { rep, bob, inv } = await team3(s);

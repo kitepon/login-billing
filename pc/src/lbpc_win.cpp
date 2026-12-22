@@ -186,7 +186,12 @@ typedef int(__cdecl *PInitFlat)(char *);
 
 lb_pc_status_t steam_check(lb_pc_handle_s *h, lb_pc_state_t *out) {
   HMODULE m = GetModuleHandleW(L"steam_api64.dll"); // the game's own copy, when it is already loaded
-  if (!m) m = LoadLibraryW(L"steam_api64.dll");
+  if (!m) { // only <exe folder>\steam_api64.dll (its imports from that folder or System32): never the current directory or PATH
+    std::wstring path(32768, L'\0');
+    path.resize(GetModuleFileNameW(nullptr, &path[0], (DWORD)path.size()));
+    path.erase(path.find_last_of(L'\\') + 1);
+    m = LoadLibraryExW((path + L"steam_api64.dll").c_str(), nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+  }
   if (!m) return LB_PC_STORE_UNAVAILABLE;
   PSubscribed sub = (PSubscribed)GetProcAddress(m, "SteamAPI_ISteamApps_BIsSubscribedApp");
   PApps apps_of = nullptr;

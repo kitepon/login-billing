@@ -44,6 +44,9 @@ internal fun isLocalNetworkHost(rawHost: String): Boolean {
     return h.length > ".local".length && h.endsWith(".local")
 }
 
+/** Contract 11.8: the team routes carry secrets, so their plain http is for loopback only. */
+internal fun isLoopbackHost(rawHost: String): Boolean = rawHost.lowercase().removePrefix("[").removeSuffix("]") in listOf("localhost", "127.0.0.1", "::1")
+
 /** scheme://host:port with the default port filled in, or null when [url] has no usable host. */
 internal fun originOf(url: String): String? {
     val u = try { URI(url) } catch (_: java.net.URISyntaxException) { return null }
