@@ -6,14 +6,16 @@
 
 <p align="center">
   <a href="https://github.com/kitepon/login-billing/actions/workflows/ci.yml"><img src="https://github.com/kitepon/login-billing/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/kitepon/login-billing/releases/latest"><img src="https://img.shields.io/github/v/release/kitepon/login-billing?color=2563eb" alt="Latest release"></a>
+  <a href="https://github.com/kitepon/login-billing/releases/latest"><img src="https://img.shields.io/github/v/release/kitepon/login-billing?color=2149aa" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <a href="https://login-billing.kitepon.dev/screen-placement/"><img src="https://img.shields.io/badge/guide-screen--placement-ef8d32" alt="Live screen placement guide"></a>
+  <a href="https://login-billing.kitepon.dev/screen-placement/"><img src="https://img.shields.io/badge/guide-screen--placement-c65300" alt="Live screen placement guide"></a>
 </p>
 
 [English](README.md) · **日本語**
 
 [画面配置ガイド（公開）](https://login-billing.kitepon.dev/screen-placement/) · [設計の変遷（ブログ記事）](https://kitepon.dev/blog/post/login-billing-oss/) · [Discussions](https://github.com/kitepon/login-billing/discussions) · [導入ガイド（英語）](docs/integration.md) · [セキュリティポリシー](SECURITY.md) · [コントリビュート](CONTRIBUTING.md) · [リリース](https://github.com/kitepon/login-billing/releases) · MIT ライセンス
+
+マルチOS対応のAI開発基盤 [BellTeam](https://bellteam.kitepon.dev/) のゼロPII課金基盤として本番稼働しています。
 
 > **持っていないものは漏れない。**
 >

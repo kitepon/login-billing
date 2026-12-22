@@ -6,14 +6,16 @@
 
 <p align="center">
   <a href="https://github.com/kitepon/login-billing/actions/workflows/ci.yml"><img src="https://github.com/kitepon/login-billing/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/kitepon/login-billing/releases/latest"><img src="https://img.shields.io/github/v/release/kitepon/login-billing?color=2563eb" alt="Latest release"></a>
+  <a href="https://github.com/kitepon/login-billing/releases/latest"><img src="https://img.shields.io/github/v/release/kitepon/login-billing?color=2149aa" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
-  <a href="https://login-billing.kitepon.dev/screen-placement/"><img src="https://img.shields.io/badge/guide-screen--placement-ef8d32" alt="Live screen placement guide"></a>
+  <a href="https://login-billing.kitepon.dev/screen-placement/"><img src="https://img.shields.io/badge/guide-screen--placement-c65300" alt="Live screen placement guide"></a>
 </p>
 
 **English** · [日本語](README.ja.md)
 
 [Screen placement guide (live)](https://login-billing.kitepon.dev/screen-placement/) · [Design story (JA)](https://kitepon.dev/blog/post/login-billing-oss/) · [Discussions](https://github.com/kitepon/login-billing/discussions) · [Integration guide](docs/integration.md) · [Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Releases](https://github.com/kitepon/login-billing/releases) · MIT License
+
+Running in production as the zero-PII multi-OS billing backbone of [BellTeam](https://bellteam.kitepon.dev/).
 
 > **What is not held cannot leak.**
 >

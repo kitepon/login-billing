@@ -1,0 +1,46 @@
+# Changelog
+
+Release dates are the GitHub release dates (UTC). The public contract number is in parentheses. Every release is a development release; the releases page marks which one is accepted. Checksums are in each release's notes. Older entries are summarised from the tags and their pull requests.
+
+## Unreleased (main, no version bump)
+Documentation and static site only, no SDK runtime change (#149 to the current pull request):
+- Contract 1.76 wording across docs, README and the screen-placement page; Pattern 5 (`pc/`) named beside Patterns 1 to 4.
+- New static `/` and `/404.html` pages; the join page tells a browser visitor to open the product's app on the parent device first.
+- Screen-placement simulator: no no-op buttons, a Pattern 5 tab, tab ARIA, a 160 px layout; brand header and palette.
+
+## 0.31.11 (2026-12-19, contract 1.76)
+- Kotlin `WireClient`: the transport path takes the same origin rule as the direct path (https, or http on loopback and private-LAN hosts), so the .NET Android `Keyholes` with a product session no longer throws at construction.
+- `Keyholes` and `LocalForm` constructors throw this library's C# `LoginBillingException` with the Kotlin code; no Kotlin exception reaches the app (#148).
+
+## 0.31.x (2026-12-07 to 2026-12-19)
+- 0.31.10: the .NET Android cookie keyhole transport accepts http on loopback and private-LAN hosts (1.76, 11.8) (#147).
+- 0.31.9: web `TeamDevice.forget(team)` drops the local key and data keys with no server call (#146).
+- 0.31.8: the phone closes the hello connection before the confirm and replies on a new one (#145).
+- 0.31.7: an Apple-signed Android phone answers with `none` and an Apple web token, never a Google token (#144).
+- 0.31.6 and 0.31.5: Apple web sign-in on Android through Chrome's Auth Tab; a failed verification ends the sign-in (1.76) (#141, #143).
+- 0.31.4: keyhole clients take plain http on private-LAN hosts (1.76, 11.8) (#139).
+- 0.31.3: scanners accept the team invite URL (12.2 as amended) (#138).
+- 0.31.2: Android answers with the token's own provider (#137).
+- 0.31.1: unbound parent key and in-place bind at the first sign-in (1.73) (#133).
+- 0.31.0: the standalone PC part `login_billing_pc` (1.72, section 13; Pattern 5) (#132).
+
+## 0.30.x (2026-12-03 to 2026-12-06)
+- 0.30.7 to 0.30.5: Android reply-token fallback to the chooser; Swift declined Google consent is `signin_cancelled`; a joined device keeps its own sign-in (1.71).
+- 0.30.4 to 0.30.2: Windows, Linux, plain JVM and the browser can never be a parent.
+- 0.30.1: repairs for SEC-150, SEC-151 and SEC-152.
+- 0.30.0: the web part's OAuth popups become a same-tab fragment redirect (1.67). The screen-placement guideline (1.68 to 1.70) and its live page were published in the same weeks.
+
+## 0.29.x (2026-11-29)
+- 0.29.0 to 0.29.2: recover a lost parent on an existing device (1.65); legacy parents; replacement codes.
+- 0.29.3 to 0.29.5: recovery ordering, a product HTTPS session for Android .NET keyholes, sanitised Authorization callback errors.
+
+## 0.25.x (2026-11-27)
+- 0.25.0: the join code and the return link; the phone tells three causes apart (1.60, 1.61).
+- 0.25.1 to 0.25.3: a join code of this very phone is a return link at once; `makeRequest` takes `wantingAppId` (1.62).
+
+## 0.20.x (2026-11-23 to 2026-11-24)
+- 0.20.0: the local form, two devices and no server (1.36).
+- 0.20.1 to 0.20.5: desktop Google token request, local-form repairs after audit (1.37 to 1.40, 1.44), phone scanners pass the QR (`lbq4:`).
+
+## 0.1.0 to 0.19.x (2026-11-20 to 2026-11-23)
+Early development releases; see the releases page.
