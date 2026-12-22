@@ -1,12 +1,16 @@
-/// 1.53 (11.12): true for exactly what the library's own scanner accepts: the join link and the bare lbq4 text that LocalQR.parse takes, (1.57) a browser's lbw1 join link, (1.60) the join link of a code (lbc1) or a return (lbr1), and (1.64) the team's lbt1 join link, which the product hands to TeamClient.join, never to answer.
-/// An in-app reader hands every scanned text here first and, when true, to answer; it never matches the library's forms itself.
+/// 1.64, section 12.2: the team's texts: the lbt1 join link or bare lbt1:, and the invite (any URL with the #lbi1: fragment, or bare lbi1:). Hand these to TeamClient.join, never to LocalForm.answer.
+public func isTeamQR(_ text: String) -> Bool {
+    ((text.hasPrefix(LocalQR.joinPrefix) || text.hasPrefix("lbt1:")) && TeamLink.accepts(text)) || (try? TeamInviteLink.parse(text)) != nil // join uses only its configured origin, never the invite URL's
+}
+
+/// 1.53 (11.12): true for exactly what the library's own scanner accepts: the local form's join link and the bare lbq4 text that LocalQR.parse takes, (1.57) a browser's lbw1 join link, (1.60) the join link of a code (lbc1) or a return (lbr1), and the team's texts (isTeamQR).
+/// An in-app reader hands every scanned text here first; when true: isTeamQR -> TeamClient.join, else LocalForm.answer (an lbr1 return link to LocalForm.take). It never matches the library's forms itself.
 public func isLibraryQR(_ text: String) -> Bool { scannerAccepts(text) }
 
-/// What the library's scanner hands on: the local form's lbq4: that LocalQR.parse accepts (1.36), as the join link or bare, the browser's lbw1 join link (1.57), the 1.60 join links lbc1 and lbr1, the 1.64 team link lbt1 (join link or bare), and the section 12.2 invite text lbi1 (any URL with the #lbi1: fragment, or bare). Outside the #if so it is tested on every platform.
+/// What the library's scanner hands on (isLibraryQR). Outside the #if so it is tested on every platform.
 func scannerAccepts(_ payload: String) -> Bool {
-    ((payload.hasPrefix(LocalQR.prefix) || payload.hasPrefix(LocalQR.joinPrefix) || payload.hasPrefix("lbt1:"))
-        && ((try? LocalQR.parse(payload)) != nil || BrowserQR.accepts(payload) || LocalCode.accepts(payload) || LocalReturn.accepts(payload) || TeamLink.accepts(payload)))
-        || (try? TeamInviteLink.parse(payload)) != nil // section 12.2: the team's invite URL (#lbi1:) or bare lbi1:, for TeamClient.join, which uses only its configured origin
+    isTeamQR(payload) || ((payload.hasPrefix(LocalQR.prefix) || payload.hasPrefix(LocalQR.joinPrefix))
+        && ((try? LocalQR.parse(payload)) != nil || BrowserQR.accepts(payload) || LocalCode.accepts(payload) || LocalReturn.accepts(payload)))
 }
 
 // VisionKit's DataScannerViewController does not exist on Mac Catalyst. A Mac never answers a local-form QR (1.44 F8).
@@ -14,7 +18,7 @@ func scannerAccepts(_ payload: String) -> Bool {
 import SwiftUI
 import VisionKit
 
-/// Scans one QR code (the local form's join link or lbq4:) and hands its payload string to onPayload (once). The product routes it to LocalForm.answer (1.44 F8).
+/// Scans one QR code of the library's (isLibraryQR) and hands its payload string to onPayload (once). The product routes it: isTeamQR -> TeamClient.join, else LocalForm.answer (1.44 F8).
 public struct QRScannerView: UIViewControllerRepresentable {
     public let onPayload: @MainActor (String) -> Void
     public init(onPayload: @escaping @MainActor (String) -> Void) { self.onPayload = onPayload }

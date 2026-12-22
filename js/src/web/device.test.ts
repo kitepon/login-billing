@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { createHash, createPublicKey, sign, verify } from "node:crypto";
 import { createKeyholes, MemoryKeyholeStore, KeyholeError } from "../server/index.js";
-import { BrowserDevice, BrowserError, MemoryKeyStore, type BrowserDeviceOptions, type KeyStore, type Provider } from "./index.js";
-import { asked as askedUrl, fakeHost, giveToken, type FakeHost } from "./host.test.js";
+import { BrowserDevice, BrowserError, IndexedDbKeyStore, MemoryKeyStore, type BrowserDeviceOptions, type KeyStore, type Provider } from "./index.js";
+import { asked as askedUrl, fakeHost, fakeIndexedDb, giveToken, type FakeHost } from "./host.test.js";
+import { browserHost } from "./signin.js";
 
 const APP = "dev.example.app";
 const ORIGIN = "https://api.example.com";
@@ -380,14 +381,55 @@ test("1.59: me and leave never follow a redirect (redirect \"error\"); a fetch t
   assert.deepEqual(seen, ["error", "error"]);
 });
 
-test("me and leave with no key kept are no_key; a server refusal is thrown with its code", async () => {
+test("me and leave with no key kept are not_signed_in; a failed fetch is request_failed, a 2xx that says nothing is bad_response; a server refusal is thrown with its code", async () => {
   const w = world();
-  await assert.rejects(w.device().me(), (e: unknown) => e instanceof BrowserError && e.code === "no_key");
-  await assert.rejects(w.device().leave(), (e: unknown) => e instanceof BrowserError && e.code === "no_key");
+  await assert.rejects(w.device().me(), (e: unknown) => e instanceof BrowserError && e.code === "not_signed_in");
+  await assert.rejects(w.device().leave(), (e: unknown) => e instanceof BrowserError && e.code === "not_signed_in");
+  for (const [doFetch, code] of [[async () => { throw new TypeError("offline"); }, "request_failed"], [async () => new Response("{}", { status: 200 }), "bad_response"]] as const) {
+    const bad = bdev(APP, new MemoryKeyStore(), { keysUrl: KEYS, fetch: doFetch as unknown as typeof fetch });
+    await request(bad, "google", "s1");
+    await assert.rejects(bad.me(), (e: unknown) => e instanceof BrowserError && e.code === code);
+  }
   const dev = bdev(APP, new MemoryKeyStore(), { keysUrl: KEYS, fetch: (async () => new Response(JSON.stringify({ error: "time_off", now: 1 }), { status: 401 })) as unknown as typeof fetch });
   await request(dev, "google", "s1");
   await assert.rejects(dev.me(), (e: unknown) => e instanceof BrowserError && e.code === "time_off");
   await assert.rejects(dev.leave(), (e: unknown) => e instanceof BrowserError && e.code === "time_off");
+});
+
+test("IndexedDbKeyStore: database login-billing:<appId>, the active and the pending key apart; a failing IndexedDB is store_failed", async () => {
+  const g = globalThis as unknown as { indexedDB?: unknown };
+  const dbs = fakeIndexedDb();
+  try {
+    const st = new IndexedDbKeyStore(APP), pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+    assert.equal(await st.get(), undefined);
+    await st.putPending(pair);
+    assert.equal(await st.get(), undefined);
+    assert.equal((await st.getPending())!.privateKey, pair.privateKey);
+    await st.put({ pair, account: "a" });
+    await st.deletePending();
+    assert.equal((await st.get())!.account, "a");
+    assert.equal(await st.getPending(), undefined);
+    await st.delete();
+    assert.equal(await st.get(), undefined);
+    assert.deepEqual([...dbs.keys()], ["login-billing:" + APP]);
+    g.indexedDB = { open() { const r: { onerror?: () => void } = {}; queueMicrotask(() => r.onerror?.()); return r; } };
+    await assert.rejects(st.get(), (e: unknown) => e instanceof BrowserError && e.code === "store_failed");
+  } finally { delete g.indexedDB; }
+});
+
+test("browserHost: the page's sessionStorage and location, the address replaced without a new history entry", () => {
+  const g = globalThis as unknown as { window?: unknown };
+  const replaced: unknown[][] = [];
+  const page = { sessionStorage: {}, location: {}, history: { replaceState: (...a: unknown[]) => { replaced.push(a); } } };
+  g.window = page;
+  try {
+    const host = browserHost();
+    assert.equal(host.storage, page.sessionStorage);
+    assert.equal(host.location, page.location);
+    host.replaceUrl("/login?x=1");
+    assert.deepEqual(replaced, [[null, "", "/login?x=1"]]);
+    assert.ok(Math.abs(host.now!() - Date.now()) < 1000);
+  } finally { delete g.window; }
 });
 
 test("the web part imports nothing from node: and reaches the server part only through its public export", () => {

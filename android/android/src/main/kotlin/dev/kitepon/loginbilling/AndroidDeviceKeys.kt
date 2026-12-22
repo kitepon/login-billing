@@ -9,6 +9,7 @@ import dev.kitepon.loginbilling.core.Keyholes
 import dev.kitepon.loginbilling.core.LibraryFiles
 import dev.kitepon.loginbilling.core.LoginBillingException
 import dev.kitepon.loginbilling.core.SlotDeviceKeys
+import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -53,6 +54,13 @@ internal class AndroidEcKeys(private val alias: String) : EcKeyProvider {
     override fun delete() = keyStore().deleteEntry(alias)
 }
 
+/** A Keystore or file failure is key_store_unavailable (contract 1.56). */
+internal fun <T> keystore(block: () -> T): T = try { block() } catch (_: GeneralSecurityException) {
+    throw LoginBillingException("key_store_unavailable")
+} catch (_: IOException) {
+    throw LoginBillingException("key_store_unavailable")
+}
+
 /**
  * Contract 1.47: the device key as an EC P-256 key in the Android Keystore (non-exportable), alias "<storageName>_device_key"; which account it belongs to
  * is a small file beside the library's others under noBackupFilesDir. A key without that file belongs to no known account: signing in as any account leaves it.
@@ -63,23 +71,19 @@ class AndroidDeviceKeys internal constructor(private val files: LibraryFiles, pr
 
     override val storeCapable: Boolean get() = true // the Android part: the one place a key may become a parent
 
-    override fun read(): Slot? = try {
+    override fun read(): Slot? = keystore {
         keys.find()?.let { Slot(files.read(ACCOUNT)?.toString(Charsets.UTF_8).orEmpty(), it) }
-    } catch (_: GeneralSecurityException) {
-        throw LoginBillingException("key_store_unavailable")
     }
 
-    override fun make(account: String): DeviceKey = try {
+    override fun make(account: String): DeviceKey = keystore {
         keys.delete()
         keys.create().also { files.write(ACCOUNT, account.toByteArray(Charsets.UTF_8)) }
-    } catch (_: GeneralSecurityException) {
-        throw LoginBillingException("key_store_unavailable")
     }
 
-    override fun bind(account: String) { files.write(ACCOUNT, account.toByteArray(Charsets.UTF_8)) } // 1.73: the Keystore key stays
+    override fun bind(account: String) = keystore { files.write(ACCOUNT, account.toByteArray(Charsets.UTF_8)) } // 1.73: the Keystore key stays
 
     override fun clear() {
-        try { keys.delete() } catch (_: GeneralSecurityException) { throw LoginBillingException("key_store_unavailable") }
+        keystore { keys.delete() }
         files.delete(ACCOUNT)
     }
 

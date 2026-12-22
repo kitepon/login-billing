@@ -1,5 +1,5 @@
 // A browser as a child (contract 1.57, docs/keyholes.md): one ECDSA P-256 key per account per browser profile, made non-extractable with WebCrypto.
-// The identity token stays in the page and goes only into the QR (or a sealed reply); it is never sent to the product's server. Sign-in is a same-tab redirect (contract 1.67, signin.ts): startX leaves the page, finishX runs when it is back. Nothing is logged and errors carry codes only.
+// The identity token stays in the page and goes only into the QR; it is never sent to the product's server. Sign-in is a same-tab redirect (contract 1.67, signin.ts): startX leaves the page, finishX runs when it is back. Nothing is logged and errors carry codes only.
 import { b64u, BrowserError, fromB64u, randomBytes, sha256, utf8 } from "./codec.js";
 import type { KeyStore, StoredKey } from "./keystore.js";
 import { qrSvg } from "./qr.js";
@@ -43,7 +43,7 @@ export function claims(token: string): Record<string, unknown> | undefined {
   }
 }
 
-/** A product's base URL for its routes (keysUrl, teamUrl): absolute, https, or http only for localhost, 127.0.0.1 and [::1] (as the other parts' wire client); anything else is url_invalid before a key is ever signed for it. */
+/** A product's base URL for its routes (keysUrl, teamUrl): absolute, https, or http only for localhost, 127.0.0.1 and [::1]; anything else is url_invalid before a key is ever signed for it. */
 export function checkBaseUrl(url: string): void {
   let u: URL;
   try { u = new URL(url); } catch { throw new BrowserError("url_invalid"); }
@@ -127,10 +127,12 @@ export class BrowserDevice {
 
   private sign(kept: StoredKey, method: string, url: string, body: Uint8Array): Promise<string> { return signedHeader(this.appId, kept.pair, method, url, body); }
 
-  private async post(route: "me" | "leave", body = "{}", kept?: StoredKey): Promise<Response> {
-    const url = this.options.keysUrl + route;
-    const keyHeader = kept ? await this.sign(kept, "POST", url, utf8(body)) : await this.header("POST", url, body);
-    return this.doFetch(url, { redirect: "error", method: "POST", headers: { "content-type": "application/json", [KEY_HEADER]: keyHeader }, body });
+  private async post(route: "me" | "leave"): Promise<Response> {
+    const url = this.options.keysUrl + route, body = "{}";
+    const kept = await this.store.get();
+    if (!kept) throw new BrowserError("not_signed_in");
+    const keyHeader = await this.sign(kept, "POST", url, utf8(body));
+    try { return await this.doFetch(url, { redirect: "error", method: "POST", headers: { "content-type": "application/json", [KEY_HEADER]: keyHeader }, body }); } catch { throw new BrowserError("request_failed"); }
   }
 
   private host(): RedirectHost { return this.options.redirect ?? browserHost(); }
@@ -154,7 +156,7 @@ export class BrowserDevice {
     const v = (await r.json().catch(() => ({}))) as { entry?: string; role?: Role; error?: string };
     if (r.ok && typeof v.entry === "string" && (v.role === "parent" || v.role === "child")) return { entry: v.entry, role: v.role };
     if (v.error === "not_signed_in") return undefined;
-    throw new BrowserError(typeof v.error === "string" ? v.error : "request_failed");
+    throw new BrowserError(typeof v.error === "string" ? v.error : r.ok ? "bad_response" : "request_failed");
   }
 
   /** keys/leave: the server forgets the kept key. The key stays kept until deleteKey. */

@@ -1,4 +1,4 @@
-// Apple/Google identity-token verification shared by browser recovery and teams. WebCrypto and provider public keys only.
+// Apple/Google identity-token verification for teams. WebCrypto and provider public keys only.
 import { fromB64u, utf8 } from "./crypto.js";
 
 export type Provider = "google" | "apple";
@@ -33,7 +33,7 @@ export function tokenChecker(r: TokenRules, refuse: (code: "token_invalid" | "to
       cache.set(provider, { at: now(), keys });
       return keys;
     } catch (e) {
-      if ((e as { code?: string }).code) throw e;
+      if (typeof (e as { code?: unknown }).code === "string") throw e; // a DOMException's code is a number
       return refuse("token_unavailable");
     }
   }

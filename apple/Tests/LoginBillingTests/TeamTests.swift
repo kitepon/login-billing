@@ -147,7 +147,7 @@ func add(of s: Stub.Seen) throws -> Add { try JSONDecoder().decode(Add.self, fro
             let text = c["text"] as! String
             if c["ok"] as! Bool {
                 #expect(try TeamClient.parseTeamLink(text) == TeamLink(team: c["team"] as! String, q: c["q"] as! String))
-                #expect(isLibraryQR(text) && scannerAccepts(text), "\(text)")
+                #expect(isTeamQR(text) && isLibraryQR(text) && scannerAccepts(text), "\(text)")
             } else {
                 #expect(throws: LoginBillingError(code: "qr_invalid")) { _ = try TeamClient.parseTeamLink(text) }
                 #expect(isLibraryQR(text) == ((try? TeamInviteLink.parse(text)) != nil), "\(text)") // a refused team link may still be a valid invite (section 12.2)
@@ -157,7 +157,7 @@ func add(of s: Stub.Seen) throws -> Add { try JSONDecoder().decode(Add.self, fro
             let text = c["text"] as! String
             if c["ok"] as! Bool { #expect(try TeamClient.parseInvite(text) == TeamInviteLink(team: c["team"] as! String, secret: c["secret"] as! String)) }
             else { #expect(throws: LoginBillingError(code: "invite_invalid")) { _ = try TeamClient.parseInvite(text) } }
-            #expect(isLibraryQR(text) == (c["ok"] as! Bool) && scannerAccepts(text) == (c["ok"] as! Bool), "\(text)") // section 12.2
+            #expect(isTeamQR(text) == (c["ok"] as! Bool) && isLibraryQR(text) == (c["ok"] as! Bool) && scannerAccepts(text) == (c["ok"] as! Bool), "\(text)") // section 12.2
         }
     }
 
@@ -318,7 +318,7 @@ func add(of s: Stub.Seen) throws -> Add { try JSONDecoder().decode(Add.self, fro
         let env = try makeEnv(store: store) { _ in throw URLError(.notConnectedToInternet) }
         await #expect(throws: LoginBillingError(code: "signin_failed")) { _ = try await env.client.create("Alice", proof: .provider(.google, signIn: { _ in throw URLError(.cancelled) })) }
         #expect(store.keys.isEmpty && env.stub.seen.isEmpty)
-        await #expect(throws: LoginBillingError(code: "network")) { _ = try await env.client.join(TV.joinLink, name: "Alice", proof: .password(TV.password)) }
+        await #expect(throws: LoginBillingError(code: "request_failed")) { _ = try await env.client.join(TV.joinLink, name: "Alice", proof: .password(TV.password)) }
         #expect(store.keys.isEmpty)
     }
 
@@ -532,11 +532,11 @@ func add(of s: Stub.Seen) throws -> Add { try JSONDecoder().decode(Add.self, fro
 
     @Test func noKeyIsNoSealAndAVersionNotHeldIsNamed() async throws {
         let env = try Self.env(), c = env.client
-        #expect(throws: LoginBillingError(code: "data_key_missing")) { _ = try c.seal(TV.team, context: "r", plain: Data("x".utf8)) }
+        #expect(throws: LoginBillingError(code: "no_data_key")) { _ = try c.seal(TV.team, context: "r", plain: Data("x".utf8)) }
         try await c.dataKeys(TV.team)
         var raw = try #require(Binding.fromCanonicalB64u(try c.seal(TV.team, context: "r", plain: Data("x".utf8))))
         raw[7] = 9 // version 9 is not held
-        #expect(throws: LoginBillingError(code: "data_key_missing")) { _ = try c.open(TV.team, context: "r", record: Binding.b64u(raw)) }
+        #expect(throws: LoginBillingError(code: "no_data_key")) { _ = try c.open(TV.team, context: "r", record: Binding.b64u(raw)) }
     }
 
     @Test func wipeZeroesEveryKeyAndSealingStops() async throws {
@@ -545,7 +545,7 @@ func add(of s: Stub.Seen) throws -> Add { try JSONDecoder().decode(Add.self, fro
         #expect(env.secrets.value.count == 2 && env.secrets.value.allSatisfy { !$0.isZero })
         c.wipe()
         #expect(env.secrets.value.allSatisfy { $0.isZero })
-        #expect(throws: LoginBillingError(code: "data_key_missing")) { _ = try c.seal(TV.team, context: "r", plain: Data("x".utf8)) }
+        #expect(throws: LoginBillingError(code: "no_data_key")) { _ = try c.seal(TV.team, context: "r", plain: Data("x".utf8)) }
     }
 
     @Test func aSecondFetchZeroesTheFirstOnes() async throws {
@@ -560,7 +560,7 @@ func add(of s: Stub.Seen) throws -> Add { try JSONDecoder().decode(Add.self, fro
         try enrolled(env)
         await #expect(throws: LoginBillingError(code: "bad_response")) { try await env.client.dataKeys(TV.team) }
         #expect(env.secrets.value.allSatisfy { $0.isZero })
-        #expect(throws: LoginBillingError(code: "data_key_missing")) { _ = try env.client.seal(TV.team, context: "r", plain: Data("x".utf8)) }
+        #expect(throws: LoginBillingError(code: "no_data_key")) { _ = try env.client.seal(TV.team, context: "r", plain: Data("x".utf8)) }
     }
 }
 
@@ -679,11 +679,9 @@ func add(of s: Stub.Seen) throws -> Add { try JSONDecoder().decode(Add.self, fro
 
     @MainActor @Test func appleGetsTheNonceUnhashedAndNoScope() async throws {
         let n = Self.expected()
-        let request = AppleSignIn.makeRequest(nonce: n, hashed: TeamSignIn.appleHashed)
+        let request = AppleSignIn.makeRequest(nonce: n)
         #expect(request.nonce == n, "Apple puts into the token what the request carries: the server compares this text")
-        #expect(request.requestedScopes?.isEmpty ?? true)
-        #expect(AppleSignIn.makeRequest(nonce: n).nonce != n, "the default hashes: the proof must not use it")
-    }
+        #expect(request.requestedScopes?.isEmpty ?? true)    }
 
     @Test func googleCarriesTheNonceAsIsAndOpenidOnly() throws {
         let n = Self.expected()

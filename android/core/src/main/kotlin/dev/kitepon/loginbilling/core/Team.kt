@@ -148,9 +148,10 @@ fun parseInvite(text: String): InviteLink =
 /** section 12.2: true for any text [parseInvite] takes (the https URL with a #lbi1: fragment, or bare lbi1:); the product hands it to [TeamClient.join], which uses only its configured origin, never the URL's host. */
 fun isInviteQR(text: String): Boolean = runCatching { parseInvite(text) }.isSuccess
 
-/** True for the team QR the scanners pass: the join link whose fragment is lbt1:team.q (no bare form, as 1.60); the product hands it to [TeamClient], not to answer. */
+/** True for a team QR, which goes to [TeamClient.join], never to answer: the lbt1 join link or bare lbt1: text, and any lbi1 invite [parseInvite] takes. */
 fun isTeamQR(text: String): Boolean =
-    text.startsWith(JOIN_PREFIX) && JOIN_APP_ID.matches(text.removePrefix(JOIN_PREFIX).substringBefore('#')) && runCatching { parseTeamLink(text) }.isSuccess
+    (text.startsWith("lbt1:") || (text.startsWith(JOIN_PREFIX) && JOIN_APP_ID.matches(text.removePrefix(JOIN_PREFIX).substringBefore('#')))) &&
+        runCatching { parseTeamLink(text) }.isSuccess || isInviteQR(text)
 
 /** The encodings, keys and records of docs/team.md. Nothing here logs; a key, a scalar, a password, a signature and a nonce never go into an error. */
 internal object TeamCodec {
@@ -197,14 +198,6 @@ internal object TeamCodec {
 
     /** 12.5: SHA-256("lbt1/slot|" + appId + "|" + team): the team's token on both stores. */
     fun slot(appId: String, team: String): ByteArray = sha256(utf8("lbt1/slot|$appId|$team"))
-
-    /** Apple's appAccountToken: the first 16 bytes of [slot] as a UUID with version 5 and the variant bits set. */
-    fun appleToken(appId: String, team: String): java.util.UUID {
-        val b = slot(appId, team).copyOfRange(0, 16)
-        b[6] = ((b[6].toInt() and 0x0f) or 0x50).toByte(); b[8] = ((b[8].toInt() and 0x3f) or 0x80).toByte()
-        val bb = java.nio.ByteBuffer.wrap(b)
-        return java.util.UUID(bb.long, bb.long)
-    }
 
     fun providerKenc(appId: String, v: String, provider: String, sub: String) = sha256(utf8("lbt1/k|$appId|$v|$provider:$sub"))
 
@@ -307,7 +300,7 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
 
     private fun ByteArray.tr(): ByteArray { trace?.invoke(this); return this }
     private fun bytes(n: Int) = ByteArray(n).also(random::nextBytes)
-    private fun entryOf(a: JsonObject) = a.str("entry")?.takeIf { it.isNotEmpty() } ?: throw LoginBillingException("internal")
+    private fun entryOf(a: JsonObject) = a.str("entry")?.takeIf { it.isNotEmpty() } ?: throw LoginBillingException("bad_response")
     private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
     private class Proved(val kind: String, val kenc: ByteArray, val field: String, val value: String)
@@ -362,7 +355,7 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
         val r = http.request(http.urlOf("team/qr"), "POST", wireJson.encodeToString(JsonObject.serializer(), buildJsonObject { put("team", inv.team); put("invite", inv.secret) }))
         val answer = try { wireJson.parseToJsonElement(r.body) as? JsonObject } catch (_: IllegalArgumentException) { null }
         if (r.status !in 200..299) throw LoginBillingException(errorCodeOf(r.body), r.status)
-        val q = answer?.str("q")?.takeIf { Keyholes.unb64u(it)?.size == 16 } ?: throw LoginBillingException("internal", r.status)
+        val q = answer?.str("q")?.takeIf { Keyholes.unb64u(it)?.size == 16 } ?: throw LoginBillingException("bad_response", r.status)
         return TeamLink(inv.team, q)
     }
 
@@ -388,7 +381,7 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
                         }
                     }, d, n)
                 }
-                if (answer.str("team") != team) throw LoginBillingException("internal")
+                if (answer.str("team") != team) throw LoginBillingException("bad_response")
                 val entry = entryOf(answer)
                 keys.adopt(team, entry, TeamCodec.label(appId, team, entry), hash)
                 TeamMembership(team, entry, answer.str("role"))
@@ -437,19 +430,19 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
             val (field, reference) = authorize(d.pub())
             val body = buildJsonObject { put("team", team); put(field, reference); put("nameHash", hash) }
             val begin = caller.post("team/recover/begin", { body }, d)
-            val v = begin.str("v")?.takeIf { Keyholes.unb64u(it)?.size == 32 } ?: throw LoginBillingException("internal")
+            val v = begin.str("v")?.takeIf { Keyholes.unb64u(it)?.size == 32 } ?: throw LoginBillingException("bad_response")
             if (begin.str("kind") != kindOf(proof)) throw LoginBillingException("recover_failed")
             val proved = prove("recover", team, hash, v, reference, d.pub(), proof)
             var scalar: ByteArray? = null
             try {
                 val answer = caller.post("team/recover", { buildJsonObject { body.forEach { (name, value) -> put(name, value) }; put(proved.field, proved.value) } }, d)
                 val entry = entryOf(answer)
-                val rpub = answer.str("rpub")?.takeIf { Keyholes.isPoint(it) } ?: throw LoginBillingException("internal")
-                val blob = answer.str("rblob")?.let { Keyholes.unb64u(it) }?.takeIf { it.size == 60 } ?: throw LoginBillingException("internal")
+                val rpub = answer.str("rpub")?.takeIf { Keyholes.isPoint(it) } ?: throw LoginBillingException("bad_response")
+                val blob = answer.str("rblob")?.let { Keyholes.unb64u(it) }?.takeIf { it.size == 60 } ?: throw LoginBillingException("bad_response")
                 scalar = (TeamCodec.open(proved.kenc, blob, TeamCodec.rAad(appId, team, rpub))?.takeIf { it.size == 32 } ?: throw LoginBillingException("recover_failed")).tr()
                 val r = TeamCodec.rKey(scalar, rpub)
                 val accepted = caller.post("keys/accept", { buildJsonObject { put("add", addJson(Keyholes.signAdd(appId, r, d.pub(), "child", caller.nowMs()))) } }, d)
-                if (entryOf(accepted) != entry) throw LoginBillingException("internal")
+                if (entryOf(accepted) != entry) throw LoginBillingException("bad_response")
                 keys.adopt(team, entry, TeamCodec.label(appId, team, entry), hash)
                 if (removeOthers) caller.post("keys/others", { JsonObject(emptyMap()) }, r) // R signs it before it is wiped; the device is in already, so a refusal is thrown after the recovery stands
                 TeamMembership(team, entry, null)
@@ -483,7 +476,7 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
         caller.post("team/$route", body, keys.keyOf(team) ?: throw LoginBillingException("not_member"))
 
     private fun <T> decode(a: JsonObject, s: kotlinx.serialization.KSerializer<T>): T =
-        try { wireJson.decodeFromJsonElement(s, a) } catch (_: IllegalArgumentException) { throw LoginBillingException("internal") }
+        try { wireJson.decodeFromJsonElement(s, a) } catch (_: IllegalArgumentException) { throw LoginBillingException("bad_response") }
 
     suspend fun invite(team: String): TeamInvite = decode(call(team, "invite"), TeamInvite.serializer())
 
@@ -491,7 +484,7 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
 
     suspend fun listInvites(team: String): List<InviteInfo> {
         val answer = call(team, "invite/list")
-        return try { (answer["invites"] as JsonArray).map { wireJson.decodeFromJsonElement(InviteInfo.serializer(), it) } } catch (_: Exception) { throw LoginBillingException("internal") }
+        return try { (answer["invites"] as JsonArray).map { wireJson.decodeFromJsonElement(InviteInfo.serializer(), it) } } catch (_: Exception) { throw LoginBillingException("bad_response") }
     }
 
     /** [role]: "administrator", "member" or "representative" (a hand-over). */
@@ -528,7 +521,7 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
                 require(key.size == 32)
             }
             require(fresh.isNotEmpty())
-        } catch (_: Exception) { fresh.values.forEach { it.fill(0) }; throw LoginBillingException("internal") }
+        } catch (_: Exception) { fresh.values.forEach { it.fill(0) }; throw LoginBillingException("bad_response") }
         synchronized(held) { held.put(team, fresh)?.values?.forEach { it.fill(0) } }
         return fresh.keys.sorted()
     }
@@ -571,9 +564,6 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
      * the Android part's `purchase` takes it). A purchase made without it pays no team.
      */
     fun teamToken(team: String): String = Keyholes.b64u(TeamCodec.slot(appId, team))
-
-    /** The same hash as Apple's appAccountToken (a UUID: version 5 and variant bits set). */
-    fun teamAppAccountToken(team: String): java.util.UUID = TeamCodec.appleToken(appId, team)
 
     /**
      * 0.27.2 (12.5): the representative's device, from its own purchases: only a purchase carrying [teamToken] of [team] pays this team; Play gives no expiry on the device, so an auto-renewing one counts as now + 31 days

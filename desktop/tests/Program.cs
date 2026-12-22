@@ -19,10 +19,11 @@ var plain = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false })
         var file = Path.Combine(dir, "pass");
         var fs = new FilePassStore(file);
         Check(fs.Read() is null, "nothing stored yet");
-        fs.Write(new StoredPass("P", "signed", "K"));
-        Check(fs.Read() == new StoredPass("P", "signed", "K"), "round trip");
+        fs.Write(new StoredPass("P", "local"));
+        Check(fs.Read() == new StoredPass("P", "local"), "round trip");
+        if (OperatingSystem.IsWindows()) Check(!Encoding.UTF8.GetString(File.ReadAllBytes(file)).Contains("\"pass\""), "Windows: the file is sealed with DPAPI, not plain JSON");
         if (!OperatingSystem.IsWindows()) Check(File.GetUnixFileMode(file) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "0600");
-        Check(fs.Read()!.ToString() == "StoredPass(signed)", "never printed");
+        Check(fs.Read()!.ToString() == "StoredPass(local)", "never printed");
         File.WriteAllText(file, "not json");
         Check((await Fails(() => Task.FromResult(fs.Read()))).Code == "pass_store_unavailable", "a corrupt file is an error, never empty");
     }
@@ -44,7 +45,7 @@ var plain = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false })
         if (!OperatingSystem.IsWindows())
         {
             var locked = new FilePassStore(Fresh("locked"));
-            locked.Write(new StoredPass("P", "signed", "K"));
+            locked.Write(new StoredPass("P", "local"));
             var folder = Path.GetDirectoryName(Fresh("locked"))!;
             File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
             try { Check((await Fails(() => { locked.Delete(); return Task.CompletedTask; })).Code == "pass_store_unavailable", "a delete that fails for another reason (folder not writable) is pass_store_unavailable"); }
@@ -54,19 +55,29 @@ var plain = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false })
     finally { if (Directory.Exists(top)) Directory.Delete(top, true); }
 }
 
+// The page says signed in only for a return with a code or an id_token and no error.
+foreach (var (query, signedIn) in new[] { ("code=&id_token=x", true), ("error=access_denied", false), ("code=x&error=e", false), ("result=x", false) })
+{
+    using var ret = new LoopbackReturn();
+    var waiting = ret.AwaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None, "S");
+    var page = await plain.GetStringAsync(ret.Address + "?" + query + "&state=S");
+    await waiting;
+    Check(page.Contains("You are signed in.") == signedIn && page.Contains("The sign-in ended.") != signedIn, "the return page for " + query);
+}
+
 // The desktop return as a real browser meets it (t5d): a request with a whole head, the close after the page, a silent spare connection.
 {
     const string head = "\r\nUser-Agent: Mozilla/5.0\r\nAccept: text/html\r\nAccept-Language: ja\r\n\r\n";
     using (var ret = new LoopbackReturn())
     {
         var u = new Uri(ret.Address);
-        var waiting = ret.AwaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
+        var waiting = ret.AwaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None, "S");
         using var hit = new System.Net.Sockets.TcpClient();
         await hit.ConnectAsync(IPAddress.Loopback, u.Port);
         var s = hit.GetStream();
-        await s.WriteAsync(Encoding.ASCII.GetBytes("GET " + u.AbsolutePath + "?result=R-10 HTTP/1.1\r\nHost: " + u.Authority + head));
+        await s.WriteAsync(Encoding.ASCII.GetBytes("GET " + u.AbsolutePath + "?code=R-10&state=S HTTP/1.1\r\nHost: " + u.Authority + head));
         var page = Encoding.UTF8.GetString(await ReadToEnd(s));
-        Check((await waiting)?.GetValueOrDefault("result") == "R-10" && page.StartsWith("HTTP/1.1 200 "), "the return takes a request with a whole head");
+        Check((await waiting)?.GetValueOrDefault("code") == "R-10" && page.StartsWith("HTTP/1.1 200 ") && page.Contains("You are signed in."), "the return takes a request with a whole head; a code is the signed-in page");
         await Task.Delay(200);
         Check(SendsAfterClose(hit), "the return closes without a reset (a reset can take the page from a browser that has not read it yet)");
         Check(page.Contains("<link rel=\"icon\" href=\"data:,\">"), "the page names its icon inline, so the browser asks for nothing more");
@@ -74,13 +85,13 @@ var plain = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false })
     using (var ret = new LoopbackReturn())
     {
         var u = new Uri(ret.Address);
-        var waiting = ret.AwaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
+        var waiting = ret.AwaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None, "S");
         using var spare = new System.Net.Sockets.TcpClient();
         await spare.ConnectAsync(IPAddress.Loopback, u.Port); // a browser's preconnected socket: open, silent
         using var hit = new System.Net.Sockets.TcpClient();
         await hit.ConnectAsync(IPAddress.Loopback, u.Port);
-        await hit.GetStream().WriteAsync(Encoding.ASCII.GetBytes("GET " + u.AbsolutePath + "?result=R-11 HTTP/1.1\r\nHost: " + u.Authority + head));
-        Check((await waiting)?.GetValueOrDefault("result") == "R-11", "a silent connection first is dropped after 5 s and the wait takes the real return");
+        await hit.GetStream().WriteAsync(Encoding.ASCII.GetBytes("GET " + u.AbsolutePath + "?code=R-11&state=S HTTP/1.1\r\nHost: " + u.Authority + head));
+        Check((await waiting)?.GetValueOrDefault("code") == "R-11", "a silent connection first is dropped after 5 s and the wait takes the real return");
     }
 }
 
@@ -88,7 +99,7 @@ var plain = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false })
 {
     using var ret = new LoopbackReturn();
     var u = new Uri(ret.Address);
-    var waiting = ret.AwaitAsync(TimeSpan.FromSeconds(9), CancellationToken.None);
+    var waiting = ret.AwaitAsync(TimeSpan.FromSeconds(9), CancellationToken.None, "S");
     using var drip = new System.Net.Sockets.TcpClient();
     await drip.ConnectAsync(IPAddress.Loopback, u.Port);
     var dripping = Task.Run(async () =>
@@ -98,9 +109,9 @@ var plain = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false })
     await Task.Delay(500);
     using var hit = new System.Net.Sockets.TcpClient();
     await hit.ConnectAsync(IPAddress.Loopback, u.Port);
-    await hit.GetStream().WriteAsync(Encoding.ASCII.GetBytes("GET " + u.AbsolutePath + "?result=R-13 HTTP/1.1\r\nHost: " + u.Authority + "\r\n\r\n"));
+    await hit.GetStream().WriteAsync(Encoding.ASCII.GetBytes("GET " + u.AbsolutePath + "?code=R-13&state=S HTTP/1.1\r\nHost: " + u.Authority + "\r\n\r\n"));
     var clock = System.Diagnostics.Stopwatch.StartNew();
-    Check((await waiting)?.GetValueOrDefault("result") == "R-13" && clock.Elapsed < TimeSpan.FromSeconds(8), "1.34: a connection that drips a byte a second is dropped after 5 s in all; the real return after it is taken");
+    Check((await waiting)?.GetValueOrDefault("code") == "R-13" && clock.Elapsed < TimeSpan.FromSeconds(8), "1.34: a connection that drips a byte a second is dropped after 5 s in all; the real return after it is taken");
     await dripping;
 }
 
@@ -701,9 +712,9 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                 var app63 = "dev.example.wanting";
                 var addJson = good.ToJson();
                 // kind: apple | google | none; the phone's pt is honest for the add; via: "lan" (the phone connects) or "take" (the return link). Code: the error when no outcome was answered.
-                async Task<(LocalOutcome? Out, string? Code, string? Back, LocalRequest Req, DesktopLocal Local)> OutRun(LocalKeyholes? setup, string kind, JsonNode? addNode, LocalConfig? cfg, string via, Func<string, string>? pt = null)
+                async Task<(LocalOutcome? Out, string? Code, string? Back, LocalRequest Req, DesktopLocal Local)> OutRun(LocalKeyholes? setup, string kind, JsonNode? addNode, LocalConfig? cfg, string via, Func<string, string>? pt = null, IPassStore? st = null)
                 {
-                    var local = NewLocal(kh: setup, cfg: (cfg ?? config) with { AppId = app63 });
+                    var local = NewLocal(st, kh: setup, cfg: (cfg ?? config) with { AppId = app63 });
                     var req = await local.MakeRequestAsync("google", OpenBrowser);
                     var (id, key, _, _) = QrOf(req.Qr);
                     var token = (pt ?? Honest(addNode))(id);
@@ -742,6 +753,11 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                 var r5b = await OutRun(kh, "apple", null, noRules, "lan");
                 Check(r5b.Local.KeptSignIn() is null, "1.71 local form: no counted add, nothing kept (1.37)");
                 Check(r5b.Out is { Joined: false, Add: null, Paid: null, Refused: "not_this_app" } && r5b.Back is null, "1.63 local form: a refused proof with no add answers the refusal, not Joined, and the phone hears no taken");
+                foreach (var (kind, via) in new[] { ("none", "lan"), ("apple", "take") })
+                {
+                    var full = await OutRun(kh, kind, addJson, null, via, st: new ReadOnlyStore());
+                    Check(full.Out is null && full.Code == "pass_store_unavailable" && full.Req.Add is null, "1.71 local form (" + kind + ", " + via + "): a join whose sign-in cannot be kept is pass_store_unavailable, not joined");
+                }
                 // No reply taken: it throws, as AwaitPaidAsync does.
                 var bad = await OutRun(kh, "apple", addJson, noRules, "lan", Honest(addJson, "subject-B"));
                 Check(bad.Out is null && bad.Code == "other_account" && bad.Back is null, "1.63 local form: another account's pt is other_account, not an outcome");
@@ -931,8 +947,9 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             glQuiet.ReturnTimeout = TimeSpan.FromMilliseconds(500);
             Check((await Fails(() => glQuiet.SignInLocalAsync("google", async u => await plain.GetAsync(QueryOf(u)["redirect_uri"] + "?code=x&state=wrong")))).Code == "return_not_received", "1.48 local form: a Google return with another state alone is no return (return_not_received)");
             var noApple = new DesktopLocal(config with { AppleServicesId = null, AppleReturnUrl = null }, new MemoryPassStore(), google) { Clock = () => now, Addresses = () => [IPAddress.Loopback] };
-            Check((await Fails2<NotSupportedException>(() => noApple.SignInLocalAsync("apple"))).Message.Contains("not configured") && (await Fails2<NotSupportedException>(() => noApple.MakeRequestAsync("apple", OpenBrowser))).Message.Contains("not configured"),
-                "1.46 local form: Apple without a Services ID configured is NotSupportedException, for SignInLocal and MakeRequest");
+            Check((await Fails(() => noApple.SignInLocalAsync("apple"))).Code == "provider_unsupported" && (await Fails(() => noApple.MakeRequestAsync("apple", OpenBrowser))).Code == "provider_unsupported"
+                && (await Fails(() => noApple.SignInLocalAsync("github"))).Code == "provider_unsupported" && (await Fails(() => noApple.MakeRequestAsync("github", OpenBrowser))).Code == "provider_unsupported",
+                "1.46 local form: Apple without a Services ID and an unknown provider are provider_unsupported, for SignInLocal and MakeRequest");
             nonceOverride = null;
             signSub = "subject-A";
         }
@@ -1062,7 +1079,7 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             shown ??= "";
             Check(statuses.SequenceEqual(["other state 404", "other path 404", "text/plain 400", "no length HTTP/1.1 400 Bad Request", "too long HTTP/1.1 400 Bad Request", "put HTTP/1.1 404 Not Found", "get with another state 404", "get id_token no state 404", "get id_token another state 404", "get error no state 404", "get no query 404", "post no state 404", "after a stalled body 200 in time"]) && local.SignedInProvider == "apple",
                 "1.46, 1.48 local form: a POST of another state or none, to another path, of another type, with no or a too long length, another method, a GET with another state or none, and a body that stops short are not the return; the real one is taken (" + string.Join("; ", statuses) + ")");
-            Check(shown!.Contains("The sign-in ended. Return to the app.") && !shown.Contains("Apple:"), "1.46 local form: the answer page of a good POST is the same page as before");
+            Check(shown!.Contains("You are signed in.") && !shown.Contains("Apple:"), "1.46 local form: the answer page of a good POST is the signed-in page");
 
             // The error code is shown on the page, escaped, and kept nowhere.
             string? errorPage = null;
@@ -1282,15 +1299,15 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
                     Record(new JsonObject { ["s"] = "google" }, nowSec - 60),                                               // no proof
                     Record(new JsonObject { ["s"] = "apple" }, null),                                                       // an apple reply without its jws
                     Record(new JsonObject(), null),                                                                          // no store at all
-                }.Select(pass => { kept.Write(new StoredPass(pass, "local", null)); return Paid(local.PaidUntil); }).ToList();
+                }.Select(pass => { kept.Write(new StoredPass(pass, "local")); return Paid(local.PaidUntil); }).ToList();
                 Check(results.All(r => r == "null"), "1.38 local form: a malformed kept record pays nothing and does not throw (" + string.Join(",", results) + ")");
-                kept.Write(new StoredPass(Record(proof.DeepClone().AsObject(), nowSec - 60), "local", null));
+                kept.Write(new StoredPass(Record(proof.DeepClone().AsObject(), nowSec - 60), "local"));
                 Check(Paid(local.PaidUntil) == "paid", "1.38 local form: a whole kept record still pays (control)");
                 // 1.40: no sign-in kept, no pay (1.31): the same whole proof without provider or subject pays nothing.
                 var signedOut = new[] { "provider", "sub" }.Select(gone =>
                 {
                     var o = JsonNode.Parse(Record(proof.DeepClone().AsObject(), nowSec - 60))!.AsObject(); o.Remove(gone);
-                    kept.Write(new StoredPass(o.ToJsonString(), "local", null)); return Paid(local.PaidUntil);
+                    kept.Write(new StoredPass(o.ToJsonString(), "local")); return Paid(local.PaidUntil);
                 }).ToList();
                 Check(signedOut.All(r => r == "null"), "1.40 local form: a paid record without its sign-in pays nothing (" + string.Join(",", signedOut) + ")");
             }
@@ -1329,16 +1346,16 @@ string Outcome(Func<string> verify) { try { return verify(); } catch (LoginBilli
             // 1.44 F4: PaidUntil never fails: a record that does not parse pays nothing (a new QR then replaces it). 1.56: a device that sells nothing may leave both rules out.
             {
                 var kept = new MemoryPassStore();
-                kept.Write(new StoredPass("this is not json", "local", null));
+                kept.Write(new StoredPass("this is not json", "local"));
                 var local = NewLocal(kept);
                 Check(Paid(local.PaidUntil) == "null" && local.SignedInProvider is null, "1.44 F4 local form: a kept record that is not JSON pays nothing; PaidUntil does not throw");
-                kept.Write(new StoredPass("[1]", "local", null));
+                kept.Write(new StoredPass("[1]", "local"));
                 Check(Paid(local.PaidUntil) == "null" && local.SignedInProvider is null, "1.44 F4 local form: a kept record that is JSON but no object pays nothing");
                 string Built() { try { _ = new DesktopLocal(new LocalConfig(config.Audiences, desktopClient), new MemoryPassStore(), google); return "built"; } catch (Exception e) { return e.GetType().Name; } }
                 Check(Built() == "built", "1.56 local form: a DesktopLocal with neither Apple nor Play is built (a device that sells nothing)");
                 var onlyApple = new MemoryPassStore();
                 var playOnly = new DesktopLocal(config with { Apple = null }, onlyApple, google) { Clock = () => now, Addresses = () => [IPAddress.Loopback] };
-                onlyApple.Write(new StoredPass(new JsonObject { ["provider"] = "apple", ["sub"] = "s", ["reply"] = new JsonObject { ["s"] = "apple", ["jws"] = AppleJws() } }.ToJsonString(), "local", null));
+                onlyApple.Write(new StoredPass(new JsonObject { ["provider"] = "apple", ["sub"] = "s", ["reply"] = new JsonObject { ["s"] = "apple", ["jws"] = AppleJws() } }.ToJsonString(), "local"));
                 Check(Paid(playOnly.PaidUntil) == "null", "1.44 F4 local form: a kept apple reply of a part that has no Apple configured pays nothing (no InvalidOperationException)");
                 using var req = await playOnly.MakeRequestAsync("apple", OpenBrowser);
                 await playOnly.KeysAsync("apple", default);
@@ -1572,6 +1589,31 @@ if (!OperatingSystem.IsWindows())
     finally { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); }
 }
 
+// The real Windows CNG key and its account file (1.56); CI runs this on Windows.
+if (OperatingSystem.IsWindows())
+{
+    var app = "lb-desktop-test-" + Guid.NewGuid().ToString("N");
+    var folder = Path.GetDirectoryName(FilePassStore.AppFolder(app))!;
+    var store = new CngDeviceKeyStore(app);
+    try
+    {
+        Check(store.Read() is null, "Windows CNG: no key yet");
+        var keys = new DeviceKeys(store);
+        var pub = await keys.ForAccountAsync("google", "sub-1");
+        var again = new DeviceKeys(new CngDeviceKeyStore(app));
+        Check(again.Pub == pub, "Windows CNG: the persisted key is found again");
+        Check(Keyholes.Verify(pub, "text", again.With((k, _) => Keyholes.Sign(k, "text"))!), "Windows CNG: the persisted key signs for its pub");
+        Check(await again.ForAccountAsync("google", "sub-2") != pub, "Windows CNG: another account replaces the key");
+        again.DeleteKey();
+        Check(new CngDeviceKeyStore(app).Read() is null, "Windows CNG: DeleteKey removes it");
+    }
+    finally
+    {
+        store.Delete();
+        if (Directory.Exists(folder)) Directory.Delete(folder, true);
+    }
+}
+
 // 1.47 the client against a fake server part: the header's fields and signature, time_off retried once, leave deleting the key without a server.
 {
     var appId = "dev.example.app";
@@ -1641,7 +1683,9 @@ if (!OperatingSystem.IsWindows())
     Check(client.Header("GET", new Uri("https://evil.example/api"), []) is null && client.Header("GET", new Uri("http://api.example.com/api"), []) is null && client.Header("GET", new Uri("https://api.example.com:8443/api"), []) is null && client.Header("GET", new Uri("/api", UriKind.Relative), []) is null, "keyholes client: Header is null for another origin");
     Check(client.Header("GET", new Uri("https://API.example.com:443/ws"), []) is not null, "keyholes client: Header is given for the same origin however it is written");
     Check(new KeyholeClient(baseUri, appId, new DeviceKeys(new MemoryDeviceKeyStore()), fake).Header("GET", own, []) is null, "keyholes client: Header is null while the device has no key");
-    Check((await Fails(() => new KeyholeClient(baseUri, appId, new DeviceKeys(new MemoryDeviceKeyStore()), fake).MeAsync())).Code == "no_key", "keyholes client: a call without a key is no_key");
+    Check((await Fails(() => new KeyholeClient(baseUri, appId, new DeviceKeys(new MemoryDeviceKeyStore()), fake).MeAsync())).Code == "not_signed_in", "keyholes client: a call without a key is not_signed_in");
+    var cut = await Fails(() => new KeyholeClient(baseUri, appId, keys, new FakeTransport(null)).MeAsync());
+    Check(cut.Code == "request_failed", "keyholes client: a failed connection is request_failed");
 
     // time_off: the server's clock is 10 minutes ahead; the client takes the offset and retries once with a new nonce.
     skew = 600_000;
@@ -1760,6 +1804,14 @@ sealed class SlowWriteStore(IPassStore inner, int ms) : IPassStore
     public StoredPass? Read() => inner.Read();
     public void Write(StoredPass p) { Thread.Sleep(ms); inner.Write(p); }
     public void Delete() => inner.Delete();
+}
+
+// A store that reads as empty and cannot be written.
+sealed class ReadOnlyStore : IPassStore
+{
+    public StoredPass? Read() => null;
+    public void Write(StoredPass p) => throw new LoginBillingException("pass_store_unavailable");
+    public void Delete() { }
 }
 
 // A stand-in for the CNG key (1.56): one in-memory key; Fail makes every call throw it.

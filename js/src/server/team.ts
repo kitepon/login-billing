@@ -4,7 +4,7 @@
 import { b64u, fromB64u, randomBytes, sha256, utf8 } from "../crypto.js";
 import { dataKeys, zero, type DataKeys, type DkRec } from "./datakeys.js";
 import { refuse, TeamError } from "./errors.js";
-import { canonical, importPub, KeyholeError, parseBody, readAdd, serializeKeyholes, verifies, type Keyholes, type KeyholeRequest, type KeyholePolicy } from "./keyholes.js";
+import { canonical, headerValue, importPub, KeyholeError, normalOrigin, parseBody, readAdd, serializeKeyholes, verifies, type Keyholes, type KeyholeRequest, type KeyholePolicy } from "./keyholes.js";
 import { tokenChecker, type Provider } from "../identity.js";
 import type { TeamOps, TeamStore } from "./teamstore.js";
 import type { KeyWindow } from "./window.js";
@@ -34,7 +34,7 @@ export type TeamEvent =
 
 export interface TeamsConfig {
   appId: string;
-  /** The server's own origin (as createKeyholes). */
+  /** The server's own origin (as createKeyholes, and the same one). When it is https, team/key answers only a request that came over TLS. */
   origin: string;
   store: TeamStore;
   keyholes: Keyholes;
@@ -109,6 +109,8 @@ export function createTeams(config: TeamsConfig): Teams {
   const random = config.random ?? randomBytes;
   if (!config.rules || !Number.isInteger(config.rules.inactiveDays) || config.rules.inactiveDays < 1) throw new Error("teams: rules.inactiveDays is required (a whole number of days, at least 1; there is no default)");
   const rules = { inviteNeedsPaid: config.rules.inviteNeedsPaid ?? true, rotateDays: config.rules.rotateDays ?? 30, recoveryHoldHours: config.rules.recoveryHoldHours ?? 72, keyCacheSeconds: Math.min(Math.max(config.rules.keyCacheSeconds ?? 0, 0), 600), inactiveDays: config.rules.inactiveDays };
+  const origin = normalOrigin(config.origin, "teams");
+  if (origin !== keyholes.origin) throw new Error("teams: origin must be the keyholes' origin");
   const checkToken = tokenChecker({ audiences: config.audiences, ...(config.fetch ? { fetch: config.fetch } : {}), now }, refuse);
   const holdMs = rules.recoveryHoldHours * HOUR;
 
@@ -532,7 +534,10 @@ export function createTeams(config: TeamsConfig): Teams {
   async function dropMember(team: string, m: MemberRec, type: "member-removed" | "member-left", events: TeamEvent[]) {
     const keys = await store.keys(m.entry);
     const notes = (await list<NoteRec>(`note:${team}:${m.entry}:`)).map(([k]) => k);
-    await store.write({ set: [], delete: keys.map((h) => h.key), remove: ["member:" + m.entry, `name:${team}:${m.nameHash}`, ...notes, ...await replacementIds((r) => r.entry === m.entry)] });
+    const rec = await teamRec(team); // read here: ctxOf may just have written lastActive
+    // the removal and the duty to rotate go in one write, so a rotation that fails is still owed
+    await store.write({ set: [], delete: keys.map((h) => h.key), put: [["team:" + team, { ...rec, dk: { ...rec.dk, rotatePending: true } }]], remove: ["member:" + m.entry, `name:${team}:${m.nameHash}`, ...notes, ...await replacementIds((r) => r.entry === m.entry)] });
+    dkc.drop(team);
     events.push({ type, team, member: m.entry, keys: keys.map((h) => h.key) });
   }
 
@@ -619,6 +624,9 @@ export function createTeams(config: TeamsConfig): Teams {
 
   /** SEC-151: the caller is checked and the keys are read in one step of the queue, so a member removed in between never gets the key the removal rotates to. A due rotation runs inside that step. */
   async function keyRoute(req: KeyholeRequest) {
+    // the answer holds raw data keys: an https server gives them only over TLS
+    const proto = headerValue(req.headers, "x-forwarded-proto")?.split(",")[0]!.trim().toLowerCase();
+    if (origin.startsWith("https:") && proto !== "https" && (proto !== undefined || (req.url !== undefined && req.tls !== true && new URL(req.url).protocol !== "https:"))) refuse("bad_request");
     return membership(async (events) => {
       const c = await ctxOf(req, events);
       const team = c.team.team;
@@ -735,13 +743,13 @@ export function createTeams(config: TeamsConfig): Teams {
         case "role": return json(200, await membership((events) => role(req, body, events)));
         case "remove": {
           const team = await membership((events) => remove(req, body, events));
-          await rotateIfPresent(team);
+          await rotateIfPresent(team).catch(() => undefined); // the removal stands; rotatePending keeps the rotation owed
           return json(200, {});
         }
         case "leave": {
           const result = await membership((events) => leave(req, events));
           if (!result.rotate) return json(200, { deleted: true });
-          await rotateIfPresent(result.rotate);
+          await rotateIfPresent(result.rotate).catch(() => undefined);
           return json(200, {});
         }
         case "delete": return json(200, await membership((events) => deleteRoute(req, events)));

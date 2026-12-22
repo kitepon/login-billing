@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { createECDH, createHash, createPublicKey, pbkdf2Sync, verify as nodeVerify } from "node:crypto";
 import { BrowserError } from "./codec.js";
 import { JOIN } from "./device.js";
-import { asked as askedUrl, fakeHost, giveToken, type FakeHost } from "./host.test.js";
+import { asked as askedUrl, fakeHost, fakeIndexedDb, giveToken, type FakeHost } from "./host.test.js";
 import { InvitePage, IndexedDbTeamKeyStore, MemoryTeamKeyStore, TeamDevice, deriveKeys, gcmOpen, gcmSeal, nameHashOf, normName, openRecord, parseInvite, parseTeamLink, providerKenc, recordVersion, sealRecord, signAdd, tokenNonce, untilText, addText, wrapR, deviceLabel, type StoredTeamKey, type TeamProof } from "./team.js";
 
 type J = Record<string, any>;
@@ -450,7 +450,7 @@ test("dataKeys, seal, open, reseal and wipe: lbd1 under the current version, kep
   for (const s of raw) assert.ok(s.copy.some((x) => x !== 0) && s.view.every((x) => x === 0), "every key buffer is zero after wipe");
   assert.equal(await err(a.dev.seal(team, "rec-1", new Uint8Array(1))), "no_data_key");
   a.srv.dk.list = [{ n: 1, key: "short" }];
-  assert.equal(await err(a.dev.dataKeys(team)), "request_failed");
+  assert.equal(await err(a.dev.dataKeys(team)), "bad_response");
 });
 
 test("verifyUntil: good; a signer that is not a representative key; a bad signature; a tampered until; a high s; none", async () => {
@@ -505,20 +505,7 @@ test("InvitePage: team/qr unsigned now and every 5 minutes, the lbt1 link and it
 });
 
 test("IndexedDbTeamKeyStore: database login-billing-team:<appId>, one record per label, the pending slot is never found", async () => {
-  const dbs = new Map<string, Map<string, unknown>>();
-  const request = (tx: J, f: () => unknown) => { const r: J = {}; queueMicrotask(() => { r.result = f(); queueMicrotask(() => tx.oncomplete?.()); }); return r; };
-  (globalThis as J).indexedDB = {
-    open(name: string) {
-      const r: J = {};
-      queueMicrotask(() => {
-        const fresh = !dbs.has(name), s = dbs.get(name) ?? dbs.set(name, new Map()).get(name)!;
-        r.result = { createObjectStore() {}, close() {}, transaction() { const tx: J = {}; tx.objectStore = () => ({ get: (k: string) => request(tx, () => s.get(k)), put: (v: unknown, k: string) => request(tx, () => { s.set(k, v); }), delete: (k: string) => request(tx, () => { s.delete(k); }), getAll: () => request(tx, () => [...s.values()]) }); return tx; } };
-        if (fresh) r.onupgradeneeded?.();
-        r.onsuccess?.();
-      });
-      return r;
-    },
-  };
+  const dbs = fakeIndexedDb();
   try {
     const st = new IndexedDbTeamKeyStore(APP), pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
     await st.put("pending", { pair, team: "t1", entry: "", nameHash: "h" });

@@ -76,6 +76,11 @@ internal suspend fun ownOf(held: List<Held>, acknowledge: suspend (String) -> Un
         if (!h.acknowledged) try { acknowledge(h.own.purchaseToken) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }.map { it.own }
 
+/** Play reports a refused acknowledge in its result, not by throwing. */
+internal fun checkAcknowledged(result: BillingResult) {
+    if (result.responseCode != BillingClient.BillingResponseCode.OK) throw LoginBillingException("billing_unavailable")
+}
+
 /** The storage name of the local form's own folder and key alias (1.36). */
 const val DEFAULT_LOCAL_STORAGE = "login_billing_local"
 
@@ -236,7 +241,7 @@ class AndroidLocal(
     }
 
     private suspend fun acknowledge(token: String) {
-        client.acknowledgePurchase(AcknowledgePurchaseParams.newBuilder().setPurchaseToken(token).build())
+        checkAcknowledged(client.acknowledgePurchase(AcknowledgePurchaseParams.newBuilder().setPurchaseToken(token).build()))
     }
 
     suspend fun productDetails(productIds: List<String>, subscription: Boolean): List<ProductDetails> {
@@ -273,7 +278,7 @@ class AndroidLocal(
     }
 
     /**
-     * Opens the Play purchase screen with no account mark. Answers the paid purchase of [productDetails], acknowledged;
+     * Opens the Play purchase screen with no account mark. Answers the paid purchase of [productDetails], acknowledged (a failed acknowledge is tried again by the next call);
      * null when nothing was bought yet (cancelled, or pending: ownPurchases() has it once it completes).
      * A subscription needs an offer; without [offerToken] the first offer is used.
      */

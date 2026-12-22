@@ -6,7 +6,6 @@ import dev.kitepon.loginbilling.core.Keyholes
 import dev.kitepon.loginbilling.core.LibraryFiles
 import dev.kitepon.loginbilling.core.LoginBillingException
 import dev.kitepon.loginbilling.core.TeamKeys
-import java.security.GeneralSecurityException
 import java.security.SecureRandom
 
 /** Contract 1.64 (docs/team.md): the alias of a team device key, per storage name; the Keystore cannot rename a key, so the alias is random and the membership's label is kept in the library's own file. */
@@ -28,7 +27,6 @@ class AndroidTeamKeys internal constructor(private val files: LibraryFiles, priv
         if (Keyholes.unb64u(team)?.size != 16) throw LoginBillingException("bad_request")
         return "lbt1_t_$team"
     }
-    private fun <T> keystore(block: () -> T): T = try { block() } catch (_: GeneralSecurityException) { throw LoginBillingException("key_store_unavailable") }
 
     @Synchronized override fun makePending(): DeviceKey = keystore {
         dropPending()
@@ -54,7 +52,7 @@ class AndroidTeamKeys internal constructor(private val files: LibraryFiles, priv
 
     @Synchronized override fun keyOf(team: String): DeviceKey? = keystore { lines(fileOf(team))?.getOrNull(1)?.let { keysOf(it).find() } }
 
-    @Synchronized override fun nameHashOf(team: String): String? = lines(fileOf(team))?.getOrNull(2)
+    @Synchronized override fun nameHashOf(team: String): String? = keystore { lines(fileOf(team))?.getOrNull(2) }
 
     @Synchronized override fun delete(team: String) = keystore {
         val file = fileOf(team)

@@ -33,7 +33,7 @@ while (Console.ReadLine() is { } line)
     }
     catch (HttpRequestException)
     {
-        Console.WriteLine(JsonSerializer.Serialize(new Result(0, "", "unreachable")));
+        Console.WriteLine(JsonSerializer.Serialize(new Result(0, "", "request_failed")));
     }
 }
 

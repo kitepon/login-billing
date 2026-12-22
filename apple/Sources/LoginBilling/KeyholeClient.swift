@@ -25,6 +25,12 @@ func isLocalNetworkHost(_ rawHost: String) -> Bool {
     return h.count > ".local".count && h.hasSuffix(".local")
 }
 
+/// The signed audience of a server's base URL, for KeyholeClient and TeamClient: https, or (1.76, 11.8) http to a loopback or private-LAN host; else bad_request.
+func serverAudience(_ origin: URL) throws -> String {
+    guard let audience = homeAudience(of: origin), origin.scheme?.lowercased() == "https" || isLocalNetworkHost(origin.host ?? "") else { throw LoginBillingError(code: "bad_request") }
+    return audience
+}
+
 /// What the server answers to keys/start, keys/accept: the entry (b64u) and the caller's role.
 public struct KeyholeEntry: Decodable, Equatable, Sendable {
     public let entry: String
@@ -76,7 +82,7 @@ public final class KeyholeClient: @unchecked Sendable {
 
     init(origin: URL, appId: String, keys: DeviceKeys, session: URLSession?, clock: @escaping @Sendable () -> Int64) throws {
         try Keyholes.validate(appId: appId)
-        guard let audience = homeAudience(of: origin), origin.scheme?.lowercased() == "https" || isLocalNetworkHost(origin.host ?? "") else { throw LoginBillingError(code: "bad_request") }
+        let audience = try serverAudience(origin)
         self.base = origin; self.audience = audience; self.appId = appId; self.keys = keys; self.clock = clock
         self.session = session ?? URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
     }
@@ -166,14 +172,14 @@ public final class KeyholeClient: @unchecked Sendable {
         let bytes = try JSONEncoder().encode(body), url = base.appending(path: route)
         for attempt in 0..<2 {
             let value = try signing.map { try header(method: "POST", url: url, body: bytes, key: $0()) } ?? header(method: "POST", url: url, body: bytes)
-            guard let value else { throw LoginBillingError(code: "key_missing") }
+            guard let value else { throw LoginBillingError(code: "not_signed_in") }
             var request = URLRequest(url: url)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue(value, forHTTPHeaderField: "Login-Billing-Key")
             request.httpBody = bytes
             let data: Data, response: URLResponse
-            do { (data, response) = try await session.data(for: request) } catch { throw LoginBillingError(code: "network") }
+            do { (data, response) = try await session.data(for: request) } catch { throw LoginBillingError(code: "request_failed") }
             guard let http = response as? HTTPURLResponse else { throw LoginBillingError(code: "bad_response") }
             if (200..<300).contains(http.statusCode) {
                 do { return try JSONDecoder().decode(R.self, from: data) } catch { throw LoginBillingError(code: "bad_response", status: http.statusCode) }

@@ -53,7 +53,7 @@ internal sealed class Wire
         // The exception text can carry the URL; only the code leaves.
         try { response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception) { throw new LoginBillingException("unreachable"); }
+        catch (Exception) { throw new LoginBillingException("request_failed"); }
         using (response)
         {
             var status = (int)response.StatusCode;

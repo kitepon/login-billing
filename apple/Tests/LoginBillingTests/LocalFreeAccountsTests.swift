@@ -33,7 +33,7 @@ private let free = LocalPaid(productId: "", until: nil, store: "free")
         let device = LF.device(freeAccounts: [hash("google", "acct-1")], jwks: { _ in other.jwks })
         let code = await LF.code { try await device.signInLocal("google") }
         #expect(code != nil && !code!.hasPrefix("other:"))
-        #expect(await device.signedIn == nil)
+        #expect(try await device.signedIn == nil)
         #expect(await device.paidUntil() == nil)
     }
 }

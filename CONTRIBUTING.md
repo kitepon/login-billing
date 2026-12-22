@@ -19,11 +19,11 @@ Open an issue with the release tag, the part, the platform, what you expected an
 - **.NET Android:** `android/dotnet/build.sh` (dotnet 10 with the android workload): facade tests, the `.nupkg`, and a Release build of the sample with R8 warnings on.
 - **Desktop .NET:** `desktop/build.sh`.
 - **Standalone PC (`pc/`, Pattern 5; Windows):** `pwsh pc/build.ps1; pwsh pc/tests/run.ps1` (CI builds the zip `login-billing-pc-win64-X.Y.Z.zip`); the portable core also builds on Linux: `gcc -shared -fPIC -o libpc_core.so pc/src/lbpc_core.c && python pc/tests/core_vectors.py ./libpc_core.so`.
-- **Swift:** `swift test` on a Mac (no signing).
+- **Swift:** `swift test` on a Mac (no signing). The real-Keychain test (`KeychainPassStoreTests`) skips there: it needs a signed test host and is run by hand.
 
 The team model (Pattern 4) has a client in the web part, Swift and Kotlin/Android only; .NET (Android and desktop) covers Patterns 1 to 3, with no `TeamClient`.
 
-CI runs the JS and Kotlin suites (and the `pc/` build) on every pull request. Say in the pull request which other parts you ran.
+CI runs the JS and Kotlin suites, the `pc/` build and, in the same Windows job, the desktop self-check (`dotnet run --project desktop/tests -warnaserror`) on every pull request. Say in the pull request which other parts you ran.
 
 ## Releases
 Releases are cut by the maintainer: one tag per release, the artifacts and their SHA-256 in the release notes. Products pin a release by tag and checksum. Improvements are batched into one release rather than shipped piecemeal.

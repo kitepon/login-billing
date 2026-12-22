@@ -10,7 +10,8 @@ export const zero = (b: Uint8Array) => b.fill(0);
 
 export interface DataKeys { current: number; keys: Map<number, Uint8Array> }
 export interface DkItem { n: number; keyName: string; blob: string; created: number }
-export interface DkRec { current: number; items: DkItem[] }
+/** `rotatePending`: a member was removed and the key is not rotated yet; it is due at once, and the old key is never used again as current. */
+export interface DkRec { current: number; items: DkItem[]; rotatePending?: boolean }
 
 export interface DataKeyConfig {
   appId: string;
@@ -47,7 +48,7 @@ export function dataKeys(o: DataKeyConfig) {
       return { n, keyName, blob: b64u(await win.wrap(keyName, dk, dkAad(id, n))), created: now() };
     } finally { zero(dk); }
   }
-  const due = (dk: DkRec) => { const newest = dk.items.find((i) => i.n === dk.current); return !!newest && now() - newest.created > o.rotateDays * DAY; };
+  const due = (dk: DkRec) => { const newest = dk.items.find((i) => i.n === dk.current); return !!dk.rotatePending || (!!newest && now() - newest.created > o.rotateDays * DAY); };
 
   async function load(id: string): Promise<DataKeys> {
     const dk = (await o.read(id)) ?? o.missing();

@@ -1,5 +1,5 @@
 // The browser signs in itself on the product's web page (contract 1.67, docs/keyholes.md): the same tab goes to Google or Apple and comes back with the identity token in the URL fragment. No popup, no Apple JS, no Google Identity Services.
-// The token (which only the QR or a sealed reply carries) is read from the fragment, the fragment is removed from the address before anything else, and the one record kept across the trip (sessionStorage) holds no personal data and is removed at the return.
+// The token (which only the QR carries) is read from the fragment, the fragment is removed from the address before anything else, and the one record kept across the trip (sessionStorage) holds no personal data and is removed at the return.
 // Nothing is logged and errors carry codes only.
 import { b64u, BrowserError, randomBytes } from "./codec.js";
 import type { Provider } from "./device.js";

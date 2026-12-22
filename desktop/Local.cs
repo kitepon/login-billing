@@ -102,7 +102,7 @@ public static class LocalProofs
     }
 
     // Malformed input surfaces as one of these from base64, JSON, the node accessors and the crypto classes; 1.38: NullReferenceException is a claim or part that is missing or null.
-    internal static bool IsBadInput(Exception e) => e is FormatException or JsonException or InvalidOperationException or InvalidCastException or ArgumentException or CryptographicException or NullReferenceException;
+    internal static bool IsBadInput(Exception e) => e is FormatException or JsonException or InvalidOperationException or InvalidCastException or ArgumentException or CryptographicException or NullReferenceException or PlatformNotSupportedException; // Windows CNG refuses an off-curve point with the last one
 
     private static AppleTransaction Apple(string jws, AppleRules rules, DateTimeOffset now)
     {

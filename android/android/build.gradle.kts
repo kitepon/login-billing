@@ -1,4 +1,4 @@
-version = "0.31.11"
+version = "0.31.12"
 
 plugins {
     alias(libs.plugins.android.library)
@@ -15,6 +15,7 @@ android {
 dependencies {
     api(project(":core"))
     implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services.auth) // Credential Manager needs it below Android 14
     implementation(libs.googleid)
     api(libs.billing.ktx)
     implementation(libs.code.scanner)

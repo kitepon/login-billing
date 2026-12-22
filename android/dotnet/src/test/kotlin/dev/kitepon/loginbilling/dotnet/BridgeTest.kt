@@ -20,6 +20,11 @@ class BridgeTest {
 
     private fun run(block: suspend () -> String?) = Seen().also { Bridge(scope).run(it, block) }.answers
 
+    @Test fun theScannerRuleTakesNoTeamText() {
+        val ids = "EREREREREREREREREREREQ.IiIiIiIiIiIiIiIiIiIiIg"
+        assertEquals(false, DotnetQr.isLibraryQR("lbt1:$ids") || DotnetQr.isLibraryQR("lbi1:$ids"))
+    }
+
     @Test fun resultCrossesOnce() = assertEquals(listOf("result:{}"), run { "{}" })
 
     @Test fun nullCrossesAsNull() = assertEquals(listOf("result:null"), run { null })

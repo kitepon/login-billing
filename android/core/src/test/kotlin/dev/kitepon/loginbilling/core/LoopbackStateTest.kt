@@ -60,12 +60,12 @@ class LoopbackStateTest {
         assertTrue(firstAnswer, firstAnswer.startsWith("HTTP/1.1 404 "))
     }
 
-    // With no state awaited, a plain GET is the return.
-    @Test fun aReturnThatAwaitsNoStateTakesAPlainGet() = runBlocking {
+    @Test fun anErrorReturnIsNotShownAsSignedIn() = runBlocking {
         val ret = LoopbackReturn()
-        val waiting = async(Dispatchers.IO) { ret.await(20_000) }
-        assertTrue(get(ret, "?result=R-1").startsWith("HTTP/1.1 200 "))
-        assertEquals(mapOf("result" to "R-1"), waiting.await())
+        val waiting = async(Dispatchers.IO) { ret.await(20_000, "s") }
+        val page = get(ret, "?error=access_denied&code=c&state=s")
+        assertTrue(page, page.startsWith("HTTP/1.1 200 ") && "You are signed in" !in page)
+        assertEquals("access_denied", waiting.await()!!["error"])
     }
 
     // 1.48: the QR's id, one-time key and hash are read only in their canonical spelling (a spare bit set is another text for the same bytes).

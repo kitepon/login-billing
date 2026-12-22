@@ -26,7 +26,7 @@ export function keyWindow(o: { keys: Record<string, Uint8Array>; current: string
     async wrap(name, data, aad) { check(aad, data); return aeadSeal(find(name), aad, data); },
     async unwrap(name, blob, aad) {
       check(aad);
-      try { return await aeadOpen(find(name), aad, blob); } catch (e) { if ((e as { code?: string }).code) throw e; return refuse("window_denied"); }
+      try { return await aeadOpen(find(name), aad, blob); } catch (e) { if (typeof (e as { code?: unknown }).code === "string") throw e; return refuse("window_denied"); }
     },
   };
 }

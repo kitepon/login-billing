@@ -22,3 +22,23 @@ export const asked = (h: FakeHost): URLSearchParams => new URL(h.assigned.at(-1)
 export function giveToken(h: FakeHost, token: string, extra = ""): void {
   h.location.hash = "#id_token=" + token + "&state=" + asked(h).get("state") + extra;
 }
+
+/** A stand-in for IndexedDB (Node has none): databases by name, one object store each. Set as globalThis.indexedDB; the caller deletes it. */
+export function fakeIndexedDb(): Map<string, Map<string, unknown>> {
+  type J = Record<string, any>;
+  const dbs = new Map<string, Map<string, unknown>>();
+  const request = (tx: J, f: () => unknown) => { const r: J = {}; queueMicrotask(() => { r.result = f(); queueMicrotask(() => tx.oncomplete?.()); }); return r; };
+  (globalThis as J).indexedDB = {
+    open(name: string) {
+      const r: J = {};
+      queueMicrotask(() => {
+        const fresh = !dbs.has(name), s = dbs.get(name) ?? dbs.set(name, new Map()).get(name)!;
+        r.result = { createObjectStore() {}, close() {}, transaction() { const tx: J = {}; tx.objectStore = () => ({ get: (k: string) => request(tx, () => s.get(k)), put: (v: unknown, k: string) => request(tx, () => { s.set(k, v); }), delete: (k: string) => request(tx, () => { s.delete(k); }), getAll: () => request(tx, () => [...s.values()]) }); return tx; } };
+        if (fresh) r.onupgradeneeded?.();
+        r.onsuccess?.();
+      });
+      return r;
+    },
+  };
+  return dbs;
+}

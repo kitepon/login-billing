@@ -139,7 +139,7 @@ class WireClient private constructor(baseUrl: String, private val timeoutMs: Int
                 throw LoginBillingException("bad_request")
             } catch (_: IOException) {
                 // The IOException text can name the host; only the code is kept.
-                throw LoginBillingException("unreachable")
+                throw LoginBillingException("request_failed")
             } finally {
                 c?.disconnect()
             }

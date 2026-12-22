@@ -100,7 +100,7 @@ public sealed class KeyholeClient
         var url = new Uri(baseUrl + "/keys/" + route);
         for (var attempt = 0; ; attempt++)
         {
-            var header = Header("POST", url, bytes) ?? throw new LoginBillingException("no_key");
+            var header = Header("POST", url, bytes) ?? throw new LoginBillingException("not_signed_in");
             var sentAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var (status, text) = await wire.Send(url.AbsoluteUri, HttpMethod.Post, json, "application/json", ct, header).ConfigureAwait(false);
             if (status is >= 200 and < 300)

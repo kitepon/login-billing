@@ -29,8 +29,8 @@ class WireClientTest : ServerTest() {
         val url = server.url("/a").toString()
         server.close()
         val e = failure { wire.request(url) }
-        assertEquals("unreachable", e.code)
-        assertEquals("unreachable", e.message)
+        assertEquals("request_failed", e.code)
+        assertEquals("request_failed", e.message)
         assertFalse(e.toString().contains("127.0.0.1"))
     }
 

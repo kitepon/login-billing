@@ -13,11 +13,7 @@ namespace Kitepon.LoginBilling.Desktop;
 internal sealed record QrData(string Id, byte[] Key, IReadOnlyList<IPAddress> Addresses, int Port, string? Hash);
 
 /// <summary>1.60: what a join code carries: the QR's fields (no hash), the hello's token, device key and role, and the wanting app's own app id (null: no return link).</summary>
-internal sealed record CodeData(QrData Qr, string Token, string? DeviceKey, string? Role, string? WantingAppId)
-{
-    internal string IdentityNonce => DeviceKey is { } key && Role is { } role
-        ? LocalWire.CodeIdentityNonce(Qr.Id, key, role) : LocalProofs.Nonce("lbl2", Qr.Id);
-}
+internal sealed record CodeData(QrData Qr, string Token, string? DeviceKey, string? Role, string? WantingAppId);
 
 /// <summary>1.60: what a return link carries: the request id and the sealed reply (nonce, ciphertext, tag).</summary>
 internal sealed record ReturnData(string Id, byte[] Sealed);

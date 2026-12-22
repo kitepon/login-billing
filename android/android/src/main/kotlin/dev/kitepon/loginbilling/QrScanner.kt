@@ -11,7 +11,10 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 object QrScanner {
-    /** Google's code scanner screen, QR only. Returns the raw payload of a local-form code, the join link or the bare "lbq4:" text (1.36, 1.55) (other codes are ignored: the screen opens again), or null when the user closed it. */
+    /**
+     * Google's code scanner screen, QR only. Returns the raw payload of a code [isLibraryQR] takes (other codes are ignored: the screen opens again), or null when the user closed it.
+     * Route it: if [dev.kitepon.loginbilling.core.isTeamQR], to TeamClient.join; else to the local form's answer.
+     */
     suspend fun scan(context: Context): String? {
         while (true) {
             val raw = scanOnce(context) ?: return null
@@ -19,7 +22,7 @@ object QrScanner {
         }
     }
 
-    /** A local-form QR that [parseQr] accepts (the join link or the bare lbq4 text). */
+    /** A local-form or team QR ([isLibraryQR]). */
     internal fun accepts(raw: String): Boolean = isLibraryQR(raw) // 1.53: one rule for the scanner and for a product's own reader
 
     private suspend fun scanOnce(context: Context): String? = suspendCancellableCoroutine { cont ->

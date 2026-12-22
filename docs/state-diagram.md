@@ -1,4 +1,4 @@
-# State diagram (library 0.31.11, contract 1.76)
+# State diagram (library 0.31.12, contract 1.76)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -24,7 +24,7 @@ Part names: JVM = JVM core (`android/core`, also used by android and .NET Androi
 
 | From | Trigger (guard) | Writes / sends | To |
 |---|---|---|---|
-| (none) | `makeRequest(p)`, p not google or apple | `bad_request` (C#: ArgumentException) | (none) |
+| (none) | `makeRequest(p)`, p not google or apple | `provider_unsupported` | (none) |
 | (none) | `makeRequest(..., wantingAppId)` (1.62), the value is no app id | `bad_request` (C#: ArgumentException), before any sheet | (none) |
 | (none) | no private address | `unreachable_same_wifi` | (none) |
 | MAKING | the sheet or its token check fails (Apple's web return: `signin_cancelled`, `signin_failed` with Apple's code shown, never kept) | the listener closed, the error passed up | (none) |
@@ -161,7 +161,7 @@ Guards, in order: `bad_request`; `add_invalid` (role not child, or the add's key
 State 1's request (OPEN) gains one more way to end: `take(text)`. From OPEN: a reply opened under the one-time key by `take` is the same claim as a reply from a connection (one claim per request: `claimed`), so OPEN -> CLAIMED -> TAKEN or REFUSED exactly as a LAN reply; a second reply by either way finds no open request: `request_gone`. `take` guards, in order: `qr_invalid` (not a return link: the shared cases of vectors/code/cases.json), `request_gone` (no open request of that id, closed, or past the 10 minutes), `sealed_invalid` (does not open under the key and `lbl2|id|reply`), then the reply guards of step 6 (a reply that does not parse or names another id: `request_invalid`, `request_gone`). Each protects the request against a reply it did not ask for; each leaves by a new code. The request is in memory only: an ended app is `request_gone`.
 
 ### 7b. The phone's `answer` on a code
-PARSE (`qr_invalid`) -> TOKEN (provider's keys, issuer, audience, expiry, nonce = `lbl2|id`: `request_invalid`, `request_expired`, `other_request`; the token is checked with its own provider's keys and the configured audiences (iOS bundle ids, Services ID); a phone signed in with another provider: `other_account`) -> SAME_ACCOUNT (`signin_required`, `other_account`) -> KEYS (`dk` a point and `r` a role, both or neither: `request_invalid`) -> CONFIRM (role; false: DECLINED, nothing sent) -> RECHECK (`signin_required`, `other_account`) -> STORE -> REPLY (`pt`, add) -> OWN (1.61, 0.25.1: an address of the code is one of this phone's own interface addresses: RETURN_LINK at once with no cause, no connect; no `w`: `qr_invalid`) -> LAN: CONNECT (a failure goes on to LINK) -> HELLO (at most 5 s; none goes on to LINK) -> SEND -> TAKEN (at most 5 s): Taken | NoPurchase; a close with no `taken` after the send: `device_refused`; no `taken` in time: LINK -> RETURN_LINK (`<w>` present) or `unreachable_same_wifi`. The exit of every refusal: the person fixes the cause and the wanting device makes a new code. Nothing is kept on the phone.
+PARSE (`qr_invalid`) -> TOKEN (provider's keys, issuer, audience, expiry, nonce = `lbl2|id`: `request_invalid`, `request_expired`, `other_request`; the token is checked with its own provider's keys and the configured audiences (iOS bundle ids, Services ID); a phone signed in with another provider: `other_account`) -> SAME_ACCOUNT (`signin_required`, `other_account`) -> KEYS (`dk` a point and `r` a role, both or neither: `request_invalid`) -> CONFIRM (role; false: DECLINED, nothing sent) -> RECHECK (`signin_required`, `other_account`) -> STORE -> REPLY (`pt`, add) -> OWN (1.61, 0.25.1: an address of the code is one of this phone's own interface addresses: RETURN_LINK at once with no cause, no connect; no `w`: `qr_invalid`) -> LAN: CONNECT (a failure goes on to LINK) -> HELLO (at most 5 s; none goes on to LINK) -> SEND -> TAKEN (at most 5 s): Taken | NoPurchase; a close with no `taken` after the send: `device_refused`; no `taken` in time: LINK -> RETURN_LINK (`<w>` present) or the LAN's cause as the error (`local_network_denied`, `not_answering`, `unreachable_same_wifi`). The exit of every refusal: the person fixes the cause and the wanting device makes a new code. Nothing is kept on the phone.
 
 For a keyed code, TOKEN first verifies a fresh proof with the nonce for the presented request id, key and role. A missing or mismatched binding exits before confirmation or signing. The wanting device obtains a new bound code while the request remains open, or opens a fresh request.
 
@@ -186,12 +186,22 @@ States of one member entry: NONE (no entry), MEMBER (R parent, devices children)
 | RECOVERING | 30 days pass | the note is swept | MEMBER |
 | RECOVERING | `keys/others` by R (0.27.1: the recovering device asks for it in `recover(..., removeOthers)` before R is wiped) | `pendingOthers` recorded; becomes due at the recovery note's creation time plus `recoveryHoldHours`, even if the removal was requested later. The next team call or `sweep()` at or after that deadline executes it, removing every key but R's and the recovered device's; a device removed gets `not_signed_in` at once | RECOVERING, then MEMBER |
 | MEMBER | `team/rekey` by a device key that is no note's newKey | the parent and the secret replaced | MEMBER |
-| MEMBER | `team/remove` (representative: anyone but itself; administrator: members) or `team/leave` (not the last representative: `last_representative`, exit: `team/role` hand-over) | member, name, every keyhole of the entry deleted in one write; DK rotated | REMOVED |
+| MEMBER | `team/remove` (representative: anyone but itself; administrator: members) or `team/leave` (not the last representative: `last_representative`, exit: `team/role` hand-over) | member, name, every keyhole of the entry deleted and `dk.rotatePending` set in one write; then the DK rotated (a failed rotation still answers 200; table below) | REMOVED |
 | MEMBER | `team/delete` (representative), the last member's `team/leave`, or `sweep()` when `rules.inactiveDays` have passed since both the last signed request and the writable-until date (0.28.1) | the whole team, its entries, invites, notes, counters and wrapped keys deleted in one write; event `team-deleted` | ENDED (nothing is kept) |
 | (none) | `teams.migrate` on the switch day | the team and unclaimed members in one write; the migration date | UNCLAIMED (one state per member) |
 | UNCLAIMED | `team/claim` with a live ticket of this member, a valid add and proof (the ticket spent once) | the entry (R parent, D child), the wrapped secret; event `member-claimed` | MEMBER |
 | UNCLAIMED | `team/claim` refused: `ticket_invalid`, `already_claimed`, `add_invalid`, `token_invalid`, `too_many_attempts` | nothing (a ticket stays usable until it is spent or its 10 minutes end) | UNCLAIMED (exit: a new ticket from the product, or `team/remove`) |
 | MEMBER | `team/role` by the representative | role changed (hand-over: the former representative becomes administrator) | MEMBER |
+The data key after a removal (`rotatePending` is kept in the `team:` record, so it survives a restart):
+| State | Event | Does | Next |
+|---|---|---|---|
+| CURRENT | `team/remove` or `team/leave` (not the last member) | removal and `rotatePending` in one write; rotation tried at once | CURRENT (version n+1), or PENDING when the window fails |
+| PENDING | `team/key`, `withDataKey`, `seal`, `open`, `reseal` | rotates first; window down: `window_unavailable`, the old key is not used | CURRENT, or PENDING |
+| PENDING | `sweep()` | rotates without waiting for `rotateDays` | CURRENT, or PENDING |
+| PENDING | `team/delete`, the last member's `team/leave` | the team and its keys are deleted | ENDED |
+
+PENDING protects against using a removed member's key; exit: the next of those calls once the window answers.
+
 Guards and what each protects, each with its exit: `team_entry` (a team entry takes no other parent and no outside key through keys/accept or keys/admit; exit: join through `team/join`); `not_allowed`, `not_member` (rights; exit: ask a representative); `until_signer`, `until_invalid` (only the representative's device writes the date, never shortened; exit: the representative opens the app); `team_not_paid` (no new invitation while unpaid; exit: the representative renews); the 72 h hold measured from recovery-note creation (a stolen password cannot lock the owner out at once; exit: the hold ends, or an older device cancels). The 5-minute q renewal and the 10-minute q lifetime end by themselves.
 
 ## 9. Standalone PC (contract 1.72 §13; pc/)

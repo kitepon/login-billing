@@ -167,11 +167,14 @@ fun makeQr(id: String, key: ByteArray, addresses: List<String>, port: Int, hash:
 }
 
 /**
- * 1.53 (11.12, 1.55, 1.57, 1.64): true for exactly what the library's own scanners accept: the join link of a browser (lbw1), the join link and the bare lbq4 text, the team's join link (lbt1; a product hands it to the TeamClient, not to answer), and (1.77) any invite text parseInvite takes (lbi1, also for the TeamClient).
- * An in-app reader hands every scanned text here first and, when true, to answer; it never matches the library's forms itself. The scanners use this very function.
+ * 1.53 (11.12): true for exactly what the library's own scanners accept: a local-form payload ([isLocalFormQR]) or a team QR ([isTeamQR]).
+ * An in-app reader routes every scanned text with these, it never matches the library's forms itself: if [isTeamQR], hand it to TeamClient.join; else if this, to LocalForm.answer (an lbr1 return link to LocalForm.take).
  */
-fun isLibraryQR(text: String): Boolean =
-    isBrowserQR(text) || isCodeQR(text) || isReturnQR(text) || isTeamQR(text) || isInviteQR(text) || ((text.startsWith("lbq4:") || text.startsWith(JOIN_PREFIX)) && runCatching { parseQr(text) }.isSuccess)
+fun isLibraryQR(text: String): Boolean = isLocalFormQR(text) || isTeamQR(text)
+
+/** True for exactly the local form's payloads: what LocalForm.answer takes (the join link of a browser lbw1 or of a join code lbc1, and the lbq4 text, bare or as a join link), and the return link lbr1, which goes to LocalForm.take. */
+fun isLocalFormQR(text: String): Boolean =
+    isBrowserQR(text) || isCodeQR(text) || isReturnQR(text) || ((text.startsWith("lbq4:") || text.startsWith(JOIN_PREFIX)) && runCatching { parseQr(text) }.isSuccess)
 
 /** 1.57: true for a browser's join link that [parseBrowserQr] takes (the bare lbw1 text is not one). */
 fun isBrowserQR(text: String): Boolean = text.startsWith(JOIN_PREFIX) && runCatching { parseBrowserQr(text) }.isSuccess
