@@ -74,7 +74,7 @@ internal sealed class LoopbackReturn : IDisposable
     private sealed record Request(int Status, bool Post, string Query);
 
     /// <summary>Reads "GET target HTTP/1.x" or "POST target HTTP/1.x" with its form body. The whole head is read, to its empty line (at most 8 KB): a close with unread bytes resets
-    /// the connection, and a browser that has not read the page yet then shows an error instead of it. Null: not a GET or POST. A POST to another path is 404 and its body is not read.</summary>
+    /// the connection, and a browser that has not read the page yet then shows an error instead of it. Null: not a GET or POST. A POST is read to its Content-Length (at most 16 KiB) before it is judged.</summary>
     private static async Task<Request?> ReadRequest(NetworkStream stream, string path, CancellationToken ct)
     {
         var line = new List<byte>();
@@ -98,8 +98,8 @@ internal sealed class LoopbackReturn : IDisposable
         var parts = headers.Count > 0 ? headers[0].Split(' ') : [];
         if (parts.Length != 3 || !parts[2].StartsWith("HTTP/", StringComparison.Ordinal) || parts[0] is not ("GET" or "POST")) return null;
         var target = parts[1].Split('?', 2);
-        if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(target[0]), Encoding.ASCII.GetBytes(path))) return null;
-        if (parts[0] == "GET") return new Request(0, false, target.Length > 1 ? target[1] : "");
+        var ours = CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(target[0]), Encoding.ASCII.GetBytes(path));
+        if (parts[0] == "GET") return ours ? new Request(0, false, target.Length > 1 ? target[1] : "") : null;
         string? type = null, size = null;
         foreach (var h in headers.Skip(1))
         {
@@ -108,10 +108,12 @@ internal sealed class LoopbackReturn : IDisposable
             if (kv[0].Trim().Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) type = kv[1].Trim();
             else if (kv[0].Trim().Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) size = kv[1].Trim();
         }
-        if (!int.TryParse(size, System.Globalization.NumberStyles.None, null, out var count) || count > MaxForm
-            || !"application/x-www-form-urlencoded".Equals(type?.Split(';')[0].Trim(), StringComparison.OrdinalIgnoreCase)) return new Request(400, true, "");
+        if (!int.TryParse(size, System.Globalization.NumberStyles.None, null, out var count) || count > MaxForm) return ours ? new Request(400, true, "") : null;
+        // The body is read before a refusal too: Windows resets a close with unread bytes, and the sender then never sees the answer.
         var body = new byte[count];
         await stream.ReadExactlyAsync(body, t.Token).ConfigureAwait(false);
+        if (!ours) return null;
+        if (!"application/x-www-form-urlencoded".Equals(type?.Split(';')[0].Trim(), StringComparison.OrdinalIgnoreCase)) return new Request(400, true, "");
         return new Request(0, true, Encoding.UTF8.GetString(body));
     }
 
