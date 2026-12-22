@@ -207,3 +207,63 @@ test("F12: a cached key is not zeroed under a running use; each use's copy is ze
   await assert.rejects(s.sets.withDataKey("a", ({ current, keys }) => { thrown = keys.get(current)!; throw new Error("x"); }));
   assert.ok(!live(thrown!), "zeroed after a throw");
 });
+
+// ---- t5i S2b: a set deleted and made again starts at version 1 once more
+
+test("a cached data key of a deleted set is never used for the set made again (another instance)", async () => {
+  const s = setup();
+  const make = () => createDataSets({ appId: APP, store: s.store, window: s.win, now: () => s.clock.t, keyCacheSeconds: 600 });
+  const a = make(), b = make();
+  await a.seal("u", "c", bytes("old"));
+  await b.seal("u", "c", bytes("old"));
+  await a.deleteSet("u");
+  const first = await a.seal("u", "c", bytes("after"));
+  s.clock.t += 60_000;
+  const second = await b.seal("u", "c", bytes("from b"));
+  assert.equal(text(await a.open("u", "c", second)), "from b");
+  assert.equal(text(await b.open("u", "c", first)), "after");
+  s.clock.t += 700_000;
+  assert.equal(text(await make().open("u", "c", second)), "from b");
+});
+
+test("a load that a delete overtook does not put the deleted set's key over the new set's", async () => {
+  const s = setup();
+  const old = await s.sets.seal("u", "c", bytes("old"));
+  let release = () => {}, reach = () => {}, held = false;
+  const reached = new Promise<void>((r) => { reach = r; }), gate = new Promise<void>((r) => { release = r; });
+  const window = { ...s.win, unwrap: async (n: string, b: Uint8Array, a: string) => { if (!held) { held = true; reach(); await gate; } return s.win.unwrap(n, b, a); } };
+  const sets = createDataSets({ appId: APP, store: s.store, window, now: () => s.clock.t, keyCacheSeconds: 600 });
+  const opening = sets.open("u", "c", old);
+  await reached;
+  await sets.deleteSet("u");
+  const first = await sets.seal("u", "c", bytes("one"));
+  release();
+  await opening;
+  const second = await sets.seal("u", "c", bytes("two"));
+  const fresh = createDataSets({ appId: APP, store: s.store, window: s.win, now: () => s.clock.t });
+  assert.equal(text(await fresh.open("u", "c", first)), "one");
+  assert.equal(text(await fresh.open("u", "c", second)), "two");
+});
+
+test("a set deleted at version 3 and made again: the new set's key is cached, also past a load of the old one still under way", async () => {
+  const s = setup();
+  let unwraps = 0, held: Promise<void> | undefined, reach = () => {};
+  const window = { ...s.win, unwrap: async (n: string, b: Uint8Array, a: string) => { unwraps++; const wait = held; held = undefined; if (wait) { reach(); await wait; } return s.win.unwrap(n, b, a); } };
+  const sets = createDataSets({ appId: APP, store: s.store, window, now: () => s.clock.t, keyCacheSeconds: 600 });
+  await s.sets.seal("u", "c", bytes("old"));
+  await s.sets.rotate("u");
+  await s.sets.rotate("u");
+  let release = () => {};
+  const reached = new Promise<void>((r) => { reach = r; });
+  held = new Promise<void>((r) => { release = r; });
+  const loading = sets.seal("u", "c", bytes("under way")); // loads the set at version 3
+  await reached;
+  await sets.deleteSet("u");
+  assert.equal((await sets.seal("u", "c", bytes("one")))[7], 1);
+  release();
+  await loading;
+  const before = unwraps;
+  const rec = await sets.seal("u", "c", bytes("two"));
+  assert.equal(unwraps, before, "served from the new set's cache entry");
+  assert.equal(text(await s.sets.open("u", "c", rec)), "two");
+});
