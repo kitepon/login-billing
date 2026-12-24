@@ -47,20 +47,19 @@ internal sealed class LoopbackReturn : IDisposable
                 catch (Exception e) when ((e is OperationCanceledException or IOException) && !deadline.IsCancellationRequested) { continue; }
                 if (req is null || req.Status != 0)
                 {
-                    await Respond(stream, req?.Status ?? 404, req?.Status == 400 ? "Bad request." : "Not found.").ConfigureAwait(false);
+                    await Respond(stream, req?.Status ?? 404, req?.Status == 400 ? Page.BadRequest : Page.NotFound, req?.Languages).ConfigureAwait(false);
                     continue;
                 }
                 var p = Parse(req.Query);
                 if (p.GetValueOrDefault("state") != state) // 1.48: every return needs its own state, GET and POST alike
                 {
-                    await Respond(stream, 404, "Not found.").ConfigureAwait(false);
+                    await Respond(stream, 404, Page.NotFound, req.Languages).ConfigureAwait(false);
                     continue;
                 }
                 var signedIn = (!string.IsNullOrEmpty(p.GetValueOrDefault("code")) || !string.IsNullOrEmpty(p.GetValueOrDefault("id_token"))) && string.IsNullOrEmpty(p.GetValueOrDefault("error"));
-                var page = signedIn ? "You are signed in. You can close this window and return to the app." : "The sign-in ended. Return to the app.";
                 // 1.46: Apple's error code is shown on the screen at that moment, and kept nowhere.
-                if (req.Post && p.TryGetValue("error", out var apple)) page += "</p><p>Apple: " + WebUtility.HtmlEncode(apple.Length > 64 ? apple[..64] : apple);
-                await Respond(stream, 200, page).ConfigureAwait(false);
+                var apple = req.Post && p.TryGetValue("error", out var code) && code.Length > 0 ? code[..Math.Min(code.Length, 64)] : null;
+                await Respond(stream, 200, signedIn ? Page.SignedIn : Page.Ended, req.Languages, apple).ConfigureAwait(false);
                 return p;
             }
         }
@@ -71,7 +70,10 @@ internal sealed class LoopbackReturn : IDisposable
     public void Dispose() => listener.Stop();
 
     /// <summary>What <see cref="ReadRequest"/> found: a Status other than 0 is the answer to give (404 or 400); otherwise the request is for our path and Query holds its query string (GET) or its form body (POST).</summary>
-    private sealed record Request(int Status, bool Post, string Query);
+    private sealed record Request(int Status, bool Post, string Query, string Languages);
+
+    /// <summary>The texts of the return page, in the order of GeneratedWords.ReturnPage after the title.</summary>
+    private enum Page { SignedIn, Ended, NotFound, BadRequest }
 
     /// <summary>Reads "GET target HTTP/1.x" or "POST target HTTP/1.x" with its form body. The whole head is read, to its empty line (at most 8 KB): a close with unread bytes resets
     /// the connection, and a browser that has not read the page yet then shows an error instead of it. Null: not a GET or POST. A POST is read to its Content-Length (at most 16 KiB) before it is judged.</summary>
@@ -96,10 +98,12 @@ internal sealed class LoopbackReturn : IDisposable
             length = 0;
         }
         var parts = headers.Count > 0 ? headers[0].Split(' ') : [];
-        if (parts.Length != 3 || !parts[2].StartsWith("HTTP/", StringComparison.Ordinal) || parts[0] is not ("GET" or "POST")) return null;
+        // the header may come on several lines (RFC 9110 5.3); it only picks the page's language
+        var languages = string.Join(",", headers.Skip(1).Select(h => h.Split(':', 2)).Where(kv => kv.Length == 2 && kv[0].Trim().Equals("Accept-Language", StringComparison.OrdinalIgnoreCase)).Select(kv => kv[1].Trim()));
+        if (parts.Length != 3 || !parts[2].StartsWith("HTTP/", StringComparison.Ordinal) || parts[0] is not ("GET" or "POST")) return new Request(404, false, "", languages);
         var target = parts[1].Split('?', 2);
         var ours = CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(target[0]), Encoding.ASCII.GetBytes(path));
-        if (parts[0] == "GET") return ours ? new Request(0, false, target.Length > 1 ? target[1] : "") : null;
+        if (parts[0] == "GET") return ours ? new Request(0, false, target.Length > 1 ? target[1] : "", languages) : new Request(404, false, "", languages);
         string? type = null, size = null;
         foreach (var h in headers.Skip(1))
         {
@@ -108,13 +112,13 @@ internal sealed class LoopbackReturn : IDisposable
             if (kv[0].Trim().Equals("Content-Type", StringComparison.OrdinalIgnoreCase)) type = kv[1].Trim();
             else if (kv[0].Trim().Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) size = kv[1].Trim();
         }
-        if (!int.TryParse(size, System.Globalization.NumberStyles.None, null, out var count) || count > MaxForm) return ours ? new Request(400, true, "") : null;
+        if (!int.TryParse(size, System.Globalization.NumberStyles.None, null, out var count) || count > MaxForm) return new Request(ours ? 400 : 404, true, "", languages);
         // The body is read before a refusal too: Windows resets a close with unread bytes, and the sender then never sees the answer.
         var body = new byte[count];
         await stream.ReadExactlyAsync(body, t.Token).ConfigureAwait(false);
-        if (!ours) return null;
-        if (!"application/x-www-form-urlencoded".Equals(type?.Split(';')[0].Trim(), StringComparison.OrdinalIgnoreCase)) return new Request(400, true, "");
-        return new Request(0, true, Encoding.UTF8.GetString(body));
+        if (!ours) return new Request(404, true, "", languages);
+        if (!"application/x-www-form-urlencoded".Equals(type?.Split(';')[0].Trim(), StringComparison.OrdinalIgnoreCase)) return new Request(400, true, "", languages);
+        return new Request(0, true, Encoding.UTF8.GetString(body), languages);
     }
 
     private static Dictionary<string, string> Parse(string query)
@@ -128,9 +132,13 @@ internal sealed class LoopbackReturn : IDisposable
         return d;
     }
 
-    private static async Task Respond(NetworkStream stream, int status, string text)
+    private static async Task Respond(NetworkStream stream, int status, Page page, string? languages, string? apple = null)
     {
-        var body = Encoding.UTF8.GetBytes("<!doctype html><meta charset=\"utf-8\"><link rel=\"icon\" href=\"data:,\"><title>Sign-in</title><p>" + text + "</p>");
+        var id = Locales.Match(languages);
+        var words = GeneratedWords.ReturnPage[id];
+        var extra = apple is null ? "" : "<p>Apple: " + WebUtility.HtmlEncode(apple) + "</p>";
+        var body = Encoding.UTF8.GetBytes("<!doctype html><html lang=\"" + id + "\" dir=\"ltr\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><link rel=\"icon\" href=\"data:,\"><title>" + words[0] + "</title>" +
+            "<style>body{margin:0;padding:24px;font:18px/1.6 system-ui,sans-serif;background:#F8F5EF;color:#111B35;overflow-wrap:anywhere}p{max-width:30em;margin:0 auto 12px}</style><p>" + words[1 + (int)page] + "</p>" + extra);
         var head = Encoding.ASCII.GetBytes("HTTP/1.1 " + status + (status == 200 ? " OK" : status == 400 ? " Bad Request" : " Not Found") + "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + body.Length +
             "\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
         try

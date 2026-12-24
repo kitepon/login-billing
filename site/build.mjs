@@ -91,6 +91,17 @@ export function render(page, id, catalog) {
   return template.replace(/\{\{(@?)([A-Za-z0-9_.-]+)\}\}/g, (_, attr, key) => (key in special ? special[key] : attr ? escapeAttr(get(key)) : get(key)));
 }
 
+// The join page is one page at /join/ with every locale in it: the link's path is the product's, and no script picks a language.
+const JOIN = ["browser", "link", "qr"];
+export function renderJoin(catalogs) {
+  const sections = (c) => JOIN.map((s) => `<section>\n<h2>${c[`p.${s}.h`]}</h2>\n<p>${c[`p.${s}.body`]}</p>\n</section>\n`).join("");
+  const open = ["ja", "en"].map((id) => `<div lang="${id}" dir="ltr">\n${sections(catalogs[id])}</div>`).join("\n<hr>\n");
+  const others = LOCALES.filter(([id]) => id !== "ja" && id !== "en")
+    .map(([id, name]) => `<details lang="${id}" dir="ltr"><summary>${name}</summary>\n${sections(catalogs[id])}</details>`).join("\n");
+  const special = { TITLE: `${catalogs.ja["p.title"]} / ${catalogs.en["p.title"]}`, OPEN: open, OTHERS: others };
+  return read("site/templates/join.html").replace(/\{\{([A-Z]+)\}\}/g, (_, key) => special[key]);
+}
+
 export function build(out) {
   if (existsSync(out) && readdirSync(out).length && !existsSync(join(out, "_redirects"))) throw new Error(`${out} is not empty and is not a built site`);
   const load = (id) => JSON.parse(read(`site/catalog/${id}.json`));
@@ -98,14 +109,16 @@ export function build(out) {
   // every page is rendered before <out> is touched: a bad catalog writes nothing
   const files = [];
   const urls = [];
+  const catalogs = {};
   for (const [id] of LOCALES) {
-    const catalog = load(id);
+    const catalog = (catalogs[id] = load(id));
     checkCatalog(id, catalog, ja);
     for (const page of PAGES) {
       files.push([url(id, page.path) + "index.html", render(page, id, catalog)]);
       urls.push(ORIGIN + url(id, page.path));
     }
   }
+  files.push(["/join/index.html", renderJoin(catalogs)]);
   files.push(["/sitemap.xml", `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `<url><loc>${u}</loc></url>\n`).join("")}</urlset>\n`]);
   rmSync(out, { recursive: true, force: true });
   cpSync(join(root, "pages"), out, { recursive: true });

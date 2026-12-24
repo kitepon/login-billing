@@ -339,5 +339,12 @@
   "js.recDoneSub": "Cùng một mục, giữ nguyên các thiết bị con khác",
   "js.recDoneHint": "Đã gỡ ổ khóa của thiết bị cha cũ và thiết bị này giờ là thiết bị cha. Tiếp theo, bạn có thể phê duyệt mã tham gia hoặc QR của điện thoại mới để đưa nó vào.",
   "js.backToStart": "Về điểm bắt đầu",
-  "js.recDonePill": "Đã nâng cấp xong → đưa điện thoại mới vào"
+  "js.recDonePill": "Đã nâng cấp xong → đưa điện thoại mới vào",
+  "p.title": "Thêm thiết bị",
+  "p.browser.h": "Nếu trang này mở trong trình duyệt",
+  "p.browser.body": "Khi quét mã QR bằng máy ảnh có sẵn trên điện thoại, trang này có thể mở ra thay vì ứng dụng. Trang này không thể quét mã hay thêm thiết bị. <b>Trước tiên, hãy cài đặt và mở ứng dụng của sản phẩm trên thiết bị chính.</b> Nếu trình duyệt mở ra, hãy mở ứng dụng của sản phẩm trên thiết bị chính, rồi vào <b>Cài đặt → “Thêm thiết bị khác”</b> để quét mã QR hoặc dán mã tham gia.",
+  "p.link.h": "Nếu bạn nhận được liên kết này sau khi được phê duyệt",
+  "p.link.body": "Hãy gửi liên kết này đến thiết bị đã hiển thị mã tham gia và mở trên thiết bị đó. Nếu ứng dụng không mở, hãy dán liên kết vào màn hình đang chờ tham gia trên thiết bị đó.",
+  "p.qr.h": "Nếu bạn có mã QR hoặc mã tham gia ban đầu",
+  "p.qr.body": "Hãy quét mã QR ban đầu bằng máy ảnh của thiết bị chính hoặc dán mã tham gia ban đầu vào ứng dụng trên thiết bị chính."
 }

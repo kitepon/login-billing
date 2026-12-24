@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,">
+<title>{{TITLE}}</title>
+<style>
+:root{--bg:#F8F5EF;--surface:#F2EDE3;--card:#FFFEF9;--ink:#111B35;--ink-soft:#4A5568;--line:rgba(17,27,53,.12);--accent:#2149AA;--orange-action:#C65300;--orange-deep:#A84400;--orange-soft:#FBE5D2}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Manrope","Noto Sans","Noto Sans Devanagari","Noto Sans Tamil","Noto Sans Malayalam","Noto Sans Thai",system-ui,sans-serif;line-height:1.7;overflow-wrap:anywhere}
+header{background:linear-gradient(135deg,#071229 0%,#111B35 100%);border-bottom:1px solid rgba(239,141,50,.35);padding:8px 16px}
+.bar{max-width:34em;margin:0 auto}
+.logo{display:inline-flex;align-items:center;min-height:44px}
+.logo img{height:28px;width:auto;mix-blend-mode:lighten;border-radius:4px}
+header h1{margin:0 0 6px;font-size:1.15rem;color:#FFFEF9}
+main{max-width:34em;margin:0 auto;padding:16px}
+h2{font-size:1.1rem;margin:1.2em 0 .3em}
+a{color:var(--accent);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
+a.link{display:inline-block;padding:12px 0;min-height:44px}
+hr{border:0;border-top:1px solid var(--line);margin:1.5em 0}
+:lang(ja){font-family:"Manrope","Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP","IPAPGothic",system-ui,sans-serif}:lang(zh-Hans){font-family:"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",system-ui,sans-serif}:lang(zh-Hant){font-family:"PingFang TC","Noto Sans CJK TC","Microsoft JhengHei",system-ui,sans-serif}:lang(ko){font-family:"Apple SD Gothic Neo","Noto Sans CJK KR","Malgun Gothic",system-ui,sans-serif}
+details{border-top:1px solid var(--line)}
+summary{min-height:44px;padding:8px 0;cursor:pointer;font-weight:600;color:var(--accent)}
+summary:focus-visible{outline:3px solid #C65300;outline-offset:1px}
+</style></head>
+<body>
+<header><div class="bar"><a class="logo" href="https://kitepon.dev/" rel="noopener"><img src="/assets/kitepon-dev-on-night.png" alt="kitepon.dev" width="93" height="28"></a><h1>login-billing</h1></div></header>
+<main>
+{{OPEN}}
+<hr>
+{{OTHERS}}
+</main></body></html>

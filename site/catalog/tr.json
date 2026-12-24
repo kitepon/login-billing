@@ -339,5 +339,12 @@
   "js.recDoneSub": "Aynı kayıt, diğer çocuk cihazlar korundu",
   "js.recDoneHint": "Eski ebeveynin anahtar deliği kaldırıldı ve bu cihaz artık ebeveyn. Şimdi yeni bir telefonun katılım kodunu veya QR'ını onaylayıp dahil edebilirsiniz.",
   "js.backToStart": "Başa dön",
-  "js.recDonePill": "Yükseltme tamamlandı → yeni telefonu dahil edin"
+  "js.recDonePill": "Yükseltme tamamlandı → yeni telefonu dahil edin",
+  "p.title": "Cihaz ekleme",
+  "p.browser.h": "Bu sayfa tarayıcınızda açıldıysa",
+  "p.browser.body": "Telefonunuzun yerleşik kamerasıyla bir QR kodu taradığınızda uygulama yerine bu sayfa açılabilir. Bu sayfadan kod taranamaz veya cihaz eklenemez. <b>Önce ürünün uygulamasını ana cihaza yükleyip açın.</b> Tarayıcı açıldıysa ana cihazda ürünün uygulamasını açın ve <b>Ayarlar → “Başka bir cihaz ekle”</b> bölümünde QR kodunu tarayın veya katılım kodunu yapıştırın.",
+  "p.link.h": "Bu bağlantıyı onaydan sonra aldıysanız",
+  "p.link.body": "Bu bağlantıyı katılım kodunu gösteren cihaza gönderip orada açın. Uygulama açılmazsa bağlantıyı o cihazda bekleyen katılım ekranına yapıştırın.",
+  "p.qr.h": "Özgün QR kodu veya katılım kodu sizdeyse",
+  "p.qr.body": "Özgün QR kodunu ana cihazın kamerasıyla tarayın ya da özgün katılım kodunu ana cihazdaki uygulamaya yapıştırın."
 }

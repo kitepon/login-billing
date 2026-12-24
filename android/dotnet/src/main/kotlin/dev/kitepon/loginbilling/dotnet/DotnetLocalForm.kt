@@ -221,6 +221,7 @@ object DotnetQr {
 /** 1.61: the library's texts of the codes a phone gives when it cannot reach the wanting device (core [dev.kitepon.loginbilling.core.LocalWords]). */
 object DotnetWords {
     @JvmStatic fun ja(code: String): String? = dev.kitepon.loginbilling.core.LocalWords.ja(code)
+    @JvmStatic fun text(code: String, locale: String): String? = dev.kitepon.loginbilling.core.LocalWords.text(code, locale)
 }
 
 internal fun ProductDetails.json() = buildJsonObject {

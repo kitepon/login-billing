@@ -339,5 +339,12 @@
   "js.recDoneSub": "Stessa registrazione, altri figli mantenuti",
   "js.recDoneHint": "La serratura del vecchio genitore è stata rimossa e questo dispositivo è ora il genitore. Ora puoi approvare il codice o il QR di un nuovo telefono per farlo entrare.",
   "js.backToStart": "Torna all’inizio",
-  "js.recDonePill": "Promozione completata → fai entrare il nuovo telefono"
+  "js.recDonePill": "Promozione completata → fai entrare il nuovo telefono",
+  "p.title": "Aggiungi un dispositivo",
+  "p.browser.h": "Se questa pagina si è aperta nel browser",
+  "p.browser.body": "Scansionando un codice QR con la fotocamera integrata del telefono, può aprirsi questa pagina invece dell’app. Da qui non è possibile scansionare codici né aggiungere dispositivi. <b>Per prima cosa installa l’app del prodotto sul dispositivo principale e aprila.</b> Se si è aperto il browser, apri l’app del prodotto sul dispositivo principale e, in <b>Impostazioni → «Aggiungi un altro dispositivo»</b>, scansiona il codice QR o incolla il codice di collegamento.",
+  "p.link.h": "Se hai ricevuto questo link dopo l’approvazione",
+  "p.link.body": "Invia questo link al dispositivo che mostrava il codice di collegamento e aprilo lì. Se l’app non si apre, incolla il link nella schermata di collegamento in attesa su quel dispositivo.",
+  "p.qr.h": "Se hai il codice QR o il codice di collegamento originale",
+  "p.qr.body": "Scansiona il codice QR originale con la fotocamera del dispositivo principale, oppure incolla il codice di collegamento originale nell’app su quel dispositivo."
 }

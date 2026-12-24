@@ -339,5 +339,12 @@
   "js.recDoneSub": "Ten sam wpis, inne urządzenia zachowane",
   "js.recDoneHint": "Usunięto dziurkę od klucza starego rodzica i to urządzenie jest teraz rodzicem. Możesz teraz zatwierdzić kod dołączenia lub QR nowego telefonu, aby go dodać.",
   "js.backToStart": "Wróć na początek",
-  "js.recDonePill": "Awans zakończony → dodanie nowego telefonu"
+  "js.recDonePill": "Awans zakończony → dodanie nowego telefonu",
+  "p.title": "Dodawanie urządzenia",
+  "p.browser.h": "Jeśli ta strona otworzyła się w przeglądarce",
+  "p.browser.body": "Po zeskanowaniu kodu QR wbudowanym aparatem telefonu może otworzyć się ta strona zamiast aplikacji. Na tej stronie nie można zeskanować kodu ani dodać urządzenia. <b>Najpierw zainstaluj aplikację produktu na urządzeniu nadrzędnym i ją otwórz.</b> Jeśli otworzyła się przeglądarka, uruchom aplikację produktu na urządzeniu nadrzędnym i w sekcji <b>Ustawienia → „Dodaj kolejne urządzenie”</b> zeskanuj kod QR lub wklej kod dołączenia.",
+  "p.link.h": "Jeśli ten link dotarł do Ciebie po zatwierdzeniu",
+  "p.link.body": "Wyślij ten link na urządzenie, które wyświetliło kod dołączenia, i otwórz go tam. Jeśli aplikacja się nie otworzy, wklej link na tym urządzeniu na ekranie oczekiwania na dołączenie.",
+  "p.qr.h": "Jeśli masz pierwotny kod QR lub kod dołączenia",
+  "p.qr.body": "Zeskanuj pierwotny kod QR aparatem urządzenia nadrzędnego albo wklej pierwotny kod dołączenia w aplikacji na tym urządzeniu."
 }

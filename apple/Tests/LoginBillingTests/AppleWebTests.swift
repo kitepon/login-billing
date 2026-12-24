@@ -26,11 +26,13 @@ enum AW {
 
     /// What the library's return page does: POST the fields as a form to 127.0.0.1 (to: another path or a body type, for the cases that are not the return).
     @discardableResult
-    static func post(_ q: [String: String], _ fields: [String: String], type: String = "application/x-www-form-urlencoded", to path: String? = nil) async throws -> (status: Int, page: String) {
+    static func post(_ q: [String: String], _ fields: [String: String], type: String = "application/x-www-form-urlencoded", to path: String? = nil, languages: String = "en") async throws -> (status: Int, page: String) {
         let t = target(q)
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(t.port)\(path ?? t.path)")!)
         request.httpMethod = "POST"
         request.setValue(type, forHTTPHeaderField: "Content-Type")
+        // URLSession would send the Mac's own language otherwise
+        request.setValue(languages, forHTTPHeaderField: "Accept-Language")
         request.httpBody = Data(fields.map { escape($0.key) + "=" + escape($0.value) }.joined(separator: "&").utf8)
         let (data, response) = try await URLSession(configuration: .ephemeral).data(for: request)
         return ((response as! HTTPURLResponse).statusCode, String(decoding: data, as: UTF8.self))
@@ -219,7 +221,7 @@ enum AW {
         #expect(statuses.value == ["other state 404", "other path 404", "text/plain 400", "no length HTTP/1.1 400 Bad Request", "too long HTTP/1.1 400 Bad Request", "put HTTP/1.1 404 Not Found",
                                    "get another state 404", "get id_token no state 404", "get id_token another state 404", "get error no state 404", "get no query 404", "post no state 404", "after a stalled body 200"])
         #expect(try await local.signedIn?.provider == "apple")
-        #expect(shown.value.contains("The sign-in ended. Return to the app.") && !shown.value.contains("Apple:"))
+        #expect(shown.value.contains("You are signed in.") && shown.value.contains("<html lang=\"en\" dir=\"ltr\">") && !shown.value.contains("Apple:"))
     }
 
     @Test func aGetWithTheStateIsTheReturnToo() async throws {
@@ -231,6 +233,16 @@ enum AW {
         })
         try await local.signInLocal("apple")
         #expect(try await local.signedIn?.provider == "apple")
+    }
+
+    @Test func theReturnPageFollowsAcceptLanguage() async throws {
+        let page = Locked("")
+        let local = AW.device({ url in
+            let q = AW.query(url)
+            page.value = try await AW.post(q, ["id_token": AW.token(q), "state": q["state"]!], languages: "xx, fr-CA;q=0.9, en;q=0.8").page
+        })
+        try await local.signInLocal("apple")
+        #expect(page.value.contains("<html lang=\"fr-CA\" dir=\"ltr\">") && page.value.contains(GeneratedWords.returnPage["fr-CA"]![1]))
     }
 
     @Test func theErrorPageShowsAppleSCodeEscaped() async throws {

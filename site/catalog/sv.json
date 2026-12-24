@@ -339,5 +339,12 @@
   "js.recDoneSub": "Samma post, övriga barnenheter behålls",
   "js.recDoneHint": "Den gamla förälderns nyckelhål har tagits bort och den här enheten är nu förälder. Därefter kan du godkänna en ny telefons anslutningskod eller QR för att släppa in den.",
   "js.backToStart": "Tillbaka till början",
-  "js.recDonePill": "Befordran klar → släpp in den nya telefonen"
+  "js.recDonePill": "Befordran klar → släpp in den nya telefonen",
+  "p.title": "Anslut en enhet",
+  "p.browser.h": "Om webbläsaren öppnade den här sidan",
+  "p.browser.body": "När du skannar en QR-kod med telefonens inbyggda kamera kan den här sidan öppnas i stället för appen. Sidan kan varken skanna en kod eller ansluta en enhet. <b>Installera först produktens app på den överordnade enheten och öppna den.</b> Om webbläsaren öppnades i stället för appen öppnar du produktens app på den överordnade enheten och går till <b>Inställningar → “Lägg till en annan enhet”</b>, där du skannar QR-koden eller klistrar in anslutningskoden.",
+  "p.link.h": "Om du fick den här länken efter godkännandet",
+  "p.link.body": "Skicka länken till enheten som visade anslutningskoden och öppna den där. Om appen inte öppnas klistrar du in länken på skärmen som väntar på anslutning på den enheten.",
+  "p.qr.h": "Om du har den ursprungliga QR-koden eller anslutningskoden",
+  "p.qr.body": "Skanna den ursprungliga QR-koden med den överordnade enhetens kamera, eller klistra in den ursprungliga anslutningskoden i appen på den överordnade enheten."
 }

@@ -339,5 +339,12 @@
   "js.recDoneSub": "Stejný záznam, ostatní zařízení zachována",
   "js.recDoneHint": "Klíčová dírka starého rodiče byla odstraněna a toto zařízení je nyní rodičem. Dále můžete schválit kód pro připojení nebo QR nového telefonu a přidat ho.",
   "js.backToStart": "Zpět na začátek",
-  "js.recDonePill": "Povýšení dokončeno → přidání nového telefonu"
+  "js.recDonePill": "Povýšení dokončeno → přidání nového telefonu",
+  "p.title": "Připojení zařízení",
+  "p.browser.h": "Pokud tuto stránku otevřel prohlížeč",
+  "p.browser.body": "Při naskenování QR kódu vestavěným fotoaparátem telefonu se může místo aplikace otevřít tato stránka. Ta neumí kód naskenovat ani připojit zařízení. <b>Nejprve na rodičovské zařízení nainstalujte aplikaci produktu a otevřete ji.</b> Pokud se místo aplikace otevřel prohlížeč, otevřete aplikaci produktu na rodičovském zařízení a v <b>Nastavení → „Přidat další zařízení“</b> naskenujte QR kód nebo vložte připojovací kód.",
+  "p.link.h": "Pokud jste tento odkaz dostali po schválení",
+  "p.link.body": "Pošlete tento odkaz do zařízení, které zobrazilo připojovací kód, a otevřete ho tam. Pokud se aplikace neotevře, vložte odkaz na tomto zařízení na obrazovku čekající na připojení.",
+  "p.qr.h": "Pokud máte původní QR kód nebo připojovací kód",
+  "p.qr.body": "Naskenujte původní QR kód fotoaparátem rodičovského zařízení, nebo vložte původní připojovací kód do aplikace na rodičovském zařízení."
 }

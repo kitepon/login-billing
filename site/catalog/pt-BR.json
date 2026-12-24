@@ -339,5 +339,12 @@
   "js.recDoneSub": "Mesmo registro, demais filhos mantidos",
   "js.recDoneHint": "A fechadura do principal antigo foi removida e este aparelho agora é o principal. Em seguida, você pode aprovar o código de entrada ou o QR de um celular novo para trazê-lo.",
   "js.backToStart": "Voltar ao início",
-  "js.recDonePill": "Promoção concluída → traga o celular novo"
+  "js.recDonePill": "Promoção concluída → traga o celular novo",
+  "p.title": "Adicionar um aparelho",
+  "p.browser.h": "Se o navegador abriu esta página",
+  "p.browser.body": "Ao escanear um QR code com a câmera do celular, esta página pode abrir no lugar do app. Nela não dá para escanear códigos nem adicionar aparelhos. <b>Primeiro, instale o app do produto no aparelho principal e abra-o.</b> Se o navegador abriu, abra o app do produto no aparelho principal e, em <b>Configurações → “Adicionar outro aparelho”</b>, escaneie o QR code ou cole o código de entrada.",
+  "p.link.h": "Se você recebeu este link após a aprovação",
+  "p.link.body": "Envie este link para o aparelho que mostrou o código de entrada e abra-o lá. Se o app não abrir, cole o link na tela desse aparelho que ainda está aguardando a entrada.",
+  "p.qr.h": "Se você tem o QR code ou o código de entrada original",
+  "p.qr.body": "Escaneie o QR code original com a câmera do aparelho principal ou cole o código de entrada original no app desse aparelho."
 }

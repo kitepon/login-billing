@@ -339,5 +339,12 @@
   "js.recDoneSub": "Mateix registre, es conserven els altres fills",
   "js.recDoneHint": "S'ha eliminat el pany del principal antic i aquest dispositiu ara és el principal. A continuació, pots aprovar el codi o el QR d'un telèfon nou per incorporar-lo.",
   "js.backToStart": "Torna al principi",
-  "js.recDonePill": "Promoció completada → incorpora el telèfon nou"
+  "js.recDonePill": "Promoció completada → incorpora el telèfon nou",
+  "p.title": "Afegir un dispositiu",
+  "p.browser.h": "Si el navegador ha obert aquesta pàgina",
+  "p.browser.body": "En escanejar un codi QR amb la càmera integrada del telèfon, es pot obrir aquesta pàgina en lloc de l’aplicació. Aquesta pàgina no pot escanejar cap codi ni afegir cap dispositiu. <b>Primer instal·la l’aplicació del producte al dispositiu principal i obre-la.</b> Si s’ha obert el navegador en lloc de l’aplicació, obre l’aplicació del producte al dispositiu principal i, a <b>Configuració → “Afegeix un altre dispositiu”</b>, escaneja el codi QR o enganxa el codi d’unió.",
+  "p.link.h": "Si has rebut aquest enllaç després de l’aprovació",
+  "p.link.body": "Envia aquest enllaç al dispositiu que mostrava el codi d’unió i obre’l allà. Si l’aplicació no s’obre, enganxa l’enllaç a la pantalla d’unió pendent d’aquell dispositiu.",
+  "p.qr.h": "Si tens el codi QR o el codi d’unió originals",
+  "p.qr.body": "Escaneja el codi QR original amb la càmera del dispositiu principal, o enganxa el codi d’unió original a l’aplicació del dispositiu principal."
 }

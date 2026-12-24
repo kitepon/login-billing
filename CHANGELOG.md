@@ -2,7 +2,13 @@
 
 Release dates are the GitHub release dates (UTC). The public contract number is in parentheses. Every release is a development release; the releases page marks which one is accepted. Checksums are in each release's notes. Older entries are summarised from the tags and their pull requests.
 
-## 0.31.13 (release candidate, not yet tagged or published; contract 1.76)
+## 0.31.14 (contract 1.76)
+43 languages (the 43 left-to-right locales of the kitepon products):
+- `LocalWords.text(code, locale)` (Swift, Kotlin; .NET Android `LocalWords.Text`): the three local-network texts in the language of a BCP-47 tag, else English. `ja` / `Ja` are unchanged.
+- The page the loopback return shows in the browser (Swift, Kotlin, desktop) follows the browser's `Accept-Language` (else English) and is readable on a phone. Swift now shows "signed in" after a successful return, as the other parts do.
+- The site's join page holds all 43 languages (Japanese and English open); the site's root and screen-placement pages are in 43 languages. No script was added to the join page.
+
+## 0.31.13 (contract 1.76)
 Security:
 - Server: a team member's recovery key can no longer leave, or be moved out of, its team entry through `keys/leave`, `keys/accept` or `keys/admit` (403 `team_entry`); in earlier releases this could end cancel-recovery, re-key and later recovery.
 - Swift and Kotlin `TeamClient`: plain `http` is taken only for a loopback host; a private-LAN `http` origin is now `bad_request`.

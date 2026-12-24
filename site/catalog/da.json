@@ -339,5 +339,12 @@
   "js.recDoneSub": "Samme post, øvrige børneenheder bevaret",
   "js.recDoneHint": "Den gamle forælders nøglehul er fjernet, og denne enhed er nu forælder. Derefter kan du godkende en ny telefons tilslutningskode eller QR for at lukke den ind.",
   "js.backToStart": "Tilbage til start",
-  "js.recDonePill": "Forfremmelse fuldført → luk den nye telefon ind"
+  "js.recDonePill": "Forfremmelse fuldført → luk den nye telefon ind",
+  "p.title": "Tilføj en enhed",
+  "p.browser.h": "Hvis din browser har åbnet denne side",
+  "p.browser.body": "Når du scanner en QR-kode med telefonens indbyggede kamera, kan denne side åbne i stedet for appen. Siden kan hverken scanne en kode eller tilføje en enhed. <b>Installer først produktets app på den overordnede enhed, og åbn den.</b> Hvis browseren åbnede i stedet for appen, skal du åbne produktets app på den overordnede enhed og under <b>Indstillinger → “Tilføj en anden enhed”</b> scanne QR-koden eller indsætte tilslutningskoden.",
+  "p.link.h": "Hvis du har modtaget dette link efter godkendelsen",
+  "p.link.body": "Send linket til den enhed, der viste tilslutningskoden, og åbn det dér. Hvis appen ikke åbner, skal du indsætte linket på den ventende tilslutningsskærm på den enhed.",
+  "p.qr.h": "Hvis du har den oprindelige QR-kode eller tilslutningskode",
+  "p.qr.body": "Scan den oprindelige QR-kode med den overordnede enheds kamera, eller indsæt den oprindelige tilslutningskode i appen på den overordnede enhed."
 }

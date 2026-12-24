@@ -339,5 +339,12 @@
   "js.recDoneSub": "Samme oppføring, andre barneenheter beholdt",
   "js.recDoneHint": "Den gamle forelderens nøkkelhull er fjernet, og denne enheten er nå forelder. Deretter kan du godkjenne en ny telefons tilkoblingskode eller QR for å slippe den inn.",
   "js.backToStart": "Tilbake til start",
-  "js.recDonePill": "Forfremmelse fullført → slipp inn den nye telefonen"
+  "js.recDonePill": "Forfremmelse fullført → slipp inn den nye telefonen",
+  "p.title": "Legg til en enhet",
+  "p.browser.h": "Hvis nettleseren åpnet denne siden",
+  "p.browser.body": "Når du skanner en QR-kode med telefonens innebygde kamera, kan denne siden åpnes i stedet for appen. Siden kan verken skanne en kode eller legge til en enhet. <b>Installer først produktets app på hovedenheten og åpne den.</b> Hvis nettleseren ble åpnet i stedet for appen, åpner du produktets app på hovedenheten og går til <b>Innstillinger → “Legg til en annen enhet”</b>, der du skanner QR-koden eller limer inn tilkoblingskoden.",
+  "p.link.h": "Hvis du fikk denne lenken etter godkjenningen",
+  "p.link.body": "Send lenken til enheten som viste tilkoblingskoden, og åpne den der. Hvis appen ikke åpnes, limer du inn lenken i skjermbildet som venter på tilkobling på den enheten.",
+  "p.qr.h": "Hvis du har den opprinnelige QR-koden eller tilkoblingskoden",
+  "p.qr.body": "Skann den opprinnelige QR-koden med kameraet på hovedenheten, eller lim inn den opprinnelige tilkoblingskoden i appen på hovedenheten."
 }

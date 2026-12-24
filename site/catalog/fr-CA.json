@@ -339,5 +339,12 @@
   "js.recDoneSub": "Même inscription, autres enfants conservés",
   "js.recDoneHint": "La serrure de l’ancien parent a été supprimée et cet appareil est désormais le parent. Vous pouvez maintenant approuver le code ou le QR d’un nouveau téléphone pour le faire entrer.",
   "js.backToStart": "Retour au début",
-  "js.recDonePill": "Promotion terminée → faire entrer le nouveau téléphone"
+  "js.recDonePill": "Promotion terminée → faire entrer le nouveau téléphone",
+  "p.title": "Ajouter un appareil",
+  "p.browser.h": "Si votre navigateur a ouvert cette page",
+  "p.browser.body": "Quand vous balayez un code QR avec l’appareil photo de votre cellulaire, il arrive que cette page s’ouvre au lieu de l’application. Cette page ne permet ni de balayer un code ni d’ajouter un appareil. <b>Installez d’abord l’application du produit sur l’appareil parent et ouvrez-la.</b> Si c’est le navigateur qui s’est ouvert, lancez l’application du produit sur l’appareil parent et, sous <b>Réglages → « Ajouter un autre appareil »</b>, balayez le code QR ou collez le code de jumelage.",
+  "p.link.h": "Si vous avez reçu ce lien après l’approbation",
+  "p.link.body": "Envoyez ce lien à l’appareil qui a affiché le code de jumelage et ouvrez-le à cet endroit. Si l’application ne s’ouvre pas, collez le lien dans l’écran de jumelage en attente sur cet appareil.",
+  "p.qr.h": "Si vous avez le code QR ou le code de jumelage d’origine",
+  "p.qr.body": "Balayez le code QR d’origine avec l’appareil photo de l’appareil parent, ou collez le code de jumelage d’origine dans l’application de cet appareil."
 }

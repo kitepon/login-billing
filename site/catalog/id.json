@@ -339,5 +339,12 @@
   "js.recDoneSub": "Entri sama, perangkat anak lain tetap",
   "js.recDoneHint": "Lubang kunci induk lama sudah dihapus dan perangkat ini kini induk. Selanjutnya, Anda bisa menyetujui kode gabung atau QR ponsel baru untuk memasukkannya.",
   "js.backToStart": "Kembali ke awal",
-  "js.recDonePill": "Promosi selesai → masukkan ponsel baru"
+  "js.recDonePill": "Promosi selesai → masukkan ponsel baru",
+  "p.title": "Tambahkan perangkat",
+  "p.browser.h": "Jika browser membuka halaman ini",
+  "p.browser.body": "Memindai kode QR dengan kamera bawaan ponsel dapat membuka halaman ini, bukan aplikasinya. Halaman ini tidak dapat memindai kode atau menambahkan perangkat. <b>Pertama, pasang aplikasi produk di perangkat induk lalu buka.</b> Jika yang terbuka adalah browser, buka aplikasi produk di perangkat induk, lalu di <b>Pengaturan → “Tambahkan perangkat lain”</b>, pindai kode QR atau tempel kode gabung.",
+  "p.link.h": "Jika Anda menerima tautan ini setelah persetujuan",
+  "p.link.body": "Kirim tautan ini ke perangkat yang menampilkan kode gabung dan buka di sana. Jika aplikasi tidak terbuka, tempel tautan di layar yang masih menunggu penggabungan pada perangkat tersebut.",
+  "p.qr.h": "Jika Anda memiliki kode QR atau kode gabung asli",
+  "p.qr.body": "Pindai kode QR asli dengan kamera perangkat induk, atau tempel kode gabung asli ke aplikasi di perangkat induk."
 }

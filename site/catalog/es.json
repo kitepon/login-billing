@@ -339,5 +339,12 @@
   "js.recDoneSub": "Mismo registro, se conservan los demás hijos",
   "js.recDoneHint": "Se ha eliminado la cerradura del principal antiguo y este dispositivo es ahora el principal. A continuación, puedes aprobar el código o QR de un teléfono nuevo para incorporarlo.",
   "js.backToStart": "Volver al principio",
-  "js.recDonePill": "Promoción completada → incorpora el teléfono nuevo"
+  "js.recDonePill": "Promoción completada → incorpora el teléfono nuevo",
+  "p.title": "Vincular un dispositivo",
+  "p.browser.h": "Si se ha abierto esta página en el navegador",
+  "p.browser.body": "Al escanear un código QR con la cámara integrada del móvil, puede que se abra esta página en lugar de la aplicación. Desde esta página no se puede escanear ningún código ni vincular dispositivos. <b>Primero instala la aplicación del producto en el dispositivo principal y ábrela.</b> Si se ha abierto el navegador, abre la aplicación del producto en el dispositivo principal y, en <b>Ajustes → «Añadir otro dispositivo»</b>, escanea el código QR o pega el código de vinculación.",
+  "p.link.h": "Si has recibido este enlace tras la aprobación",
+  "p.link.body": "Envía este enlace al dispositivo que mostraba el código de vinculación y ábrelo allí. Si la aplicación no se abre, pega el enlace en la pantalla de vinculación pendiente de ese dispositivo.",
+  "p.qr.h": "Si tienes el código QR o el código de vinculación originales",
+  "p.qr.body": "Escanea el código QR original con la cámara del dispositivo principal o pega el código de vinculación original en la aplicación de ese dispositivo."
 }

@@ -339,5 +339,12 @@
   "js.recDoneSub": "Mismo registro, se conservan los demás hijos",
   "js.recDoneHint": "Se eliminó la cerradura del principal anterior y este dispositivo es ahora el principal. A continuación, puedes aprobar el código o QR de un celular nuevo para incorporarlo.",
   "js.backToStart": "Volver al principio",
-  "js.recDonePill": "Promoción completada → incorpora el celular nuevo"
+  "js.recDonePill": "Promoción completada → incorpora el celular nuevo",
+  "p.title": "Agregar un dispositivo",
+  "p.browser.h": "Si esta página se abrió en tu navegador",
+  "p.browser.body": "Cuando escaneas un código QR con la cámara del celular, puede abrirse esta página en lugar de la app. Aquí no es posible escanear códigos ni agregar dispositivos. <b>Antes que nada, instala la app del producto en el dispositivo principal y ábrela.</b> Si se abrió el navegador, entra a la app del producto en el dispositivo principal y, en <b>Configuración → “Agregar otro dispositivo”</b>, escanea el código QR o pega el código para unirse.",
+  "p.link.h": "Si recibiste este enlace después de la aprobación",
+  "p.link.body": "Envía este enlace al dispositivo que mostró el código para unirse y ábrelo ahí. Si la app no se abre, pega el enlace en la pantalla de ese dispositivo que sigue esperando para unirse.",
+  "p.qr.h": "Si tienes el código QR o el código para unirse originales",
+  "p.qr.body": "Escanea el código QR original con la cámara del dispositivo principal, o pega el código original en la app de ese dispositivo."
 }

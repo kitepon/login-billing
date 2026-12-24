@@ -339,5 +339,12 @@
   "js.recDoneSub": "Gleicher Eintrag, andere Kindgeräte bleiben",
   "js.recDoneHint": "Das Schloss des alten Elterngeräts wurde entfernt, dieses Gerät ist nun Elterngerät. Jetzt können Sie den Code oder QR eines neuen Telefons freigeben, um es aufzunehmen.",
   "js.backToStart": "Zurück zum Start",
-  "js.recDonePill": "Hochstufung fertig → neues Telefon aufnehmen"
+  "js.recDonePill": "Hochstufung fertig → neues Telefon aufnehmen",
+  "p.title": "Gerät hinzufügen",
+  "p.browser.h": "Falls sich diese Seite im Browser geöffnet hat",
+  "p.browser.body": "Wenn du einen QR-Code mit der integrierten Kamera deines Smartphones scannst, öffnet sich möglicherweise diese Seite statt der App. Auf dieser Seite kannst du weder einen Code scannen noch ein Gerät hinzufügen. <b>Installiere zuerst die App des Produkts auf dem Hauptgerät und öffne sie.</b> Falls sich der Browser geöffnet hat, öffne die App des Produkts auf dem Hauptgerät und scanne unter <b>Einstellungen → „Weiteres Gerät hinzufügen“</b> den QR-Code oder füge den Beitrittscode ein.",
+  "p.link.h": "Falls du diesen Link nach der Freigabe erhalten hast",
+  "p.link.body": "Sende diesen Link an das Gerät, das den Beitrittscode angezeigt hat, und öffne ihn dort. Wenn sich die App nicht öffnet, füge den Link auf diesem Gerät in den noch wartenden Beitrittsbildschirm ein.",
+  "p.qr.h": "Falls du den ursprünglichen QR- oder Beitrittscode hast",
+  "p.qr.body": "Scanne den ursprünglichen QR-Code mit der Kamera des Hauptgeräts oder füge den ursprünglichen Beitrittscode in die App auf dem Hauptgerät ein."
 }
