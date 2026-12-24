@@ -339,5 +339,12 @@
   "js.recDoneSub": "Même inscription, autres enfants conservés",
   "js.recDoneHint": "La serrure de l’ancien parent a été supprimée et cet appareil est désormais le parent. Vous pouvez maintenant approuver le code ou le QR d’un nouveau téléphone pour le faire entrer.",
   "js.backToStart": "Retour au début",
-  "js.recDonePill": "Promotion terminée → faire entrer le nouveau téléphone"
+  "js.recDonePill": "Promotion terminée → faire entrer le nouveau téléphone",
+  "p.title": "Associer un appareil",
+  "p.browser.h": "Si cette page s’est ouverte dans votre navigateur",
+  "p.browser.body": "Lorsque vous scannez un code QR avec l’appareil photo intégré de votre téléphone, cette page peut s’ouvrir à la place de l’application. Elle ne permet ni de scanner un code ni d’associer un appareil. <b>Commencez par installer l’application du produit sur l’appareil parent, puis ouvrez-la.</b> Si le navigateur s’est ouvert, lancez l’application du produit sur l’appareil parent et, dans <b>Réglages → « Ajouter un autre appareil »</b>, scannez le code QR ou collez le code d’association.",
+  "p.link.h": "Si vous avez reçu ce lien après l’approbation",
+  "p.link.body": "Envoyez ce lien à l’appareil qui affichait le code d’association et ouvrez-le sur celui-ci. Si l’application ne s’ouvre pas, collez le lien dans l’écran d’association en attente sur cet appareil.",
+  "p.qr.h": "Si vous avez le code QR ou le code d’association d’origine",
+  "p.qr.body": "Scannez le code QR d’origine avec l’appareil photo de l’appareil parent, ou collez le code d’association d’origine dans l’application sur cet appareil."
 }

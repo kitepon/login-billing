@@ -37,6 +37,8 @@ public static class LocalWords
 {
     /// <summary>The Japanese text of <paramref name="code"/>; null for any other code.</summary>
     public static string? Ja(string code) => DotnetWords.Ja(code);
+    /// <summary>The text of <paramref name="code"/> in the best of the 43 locales for <paramref name="locale"/> (a BCP-47 tag, e.g. CultureInfo.CurrentUICulture.Name), else English; null for any other code.</summary>
+    public static string? Text(string code, string locale) => DotnetWords.Text(code, locale);
 }
 
 /// <summary>What the phone did with a QR: Taken (reply accepted), NoPurchase (it holds none; said so), Declined (the person said no; nothing sent), ReturnLink (1.60, a join code the LAN did not take: <see cref="LocalAnswerResult.ReturnLink"/> is the link).</summary>

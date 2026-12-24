@@ -339,5 +339,12 @@
   "js.recDoneSub": "Mesmo registo, demais filhos mantidos",
   "js.recDoneHint": "A fechadura do principal antigo foi removida e este aparelho agora é o principal. Em seguida, pode aprovar o código de entrada ou o QR de um telemóvel novo para trazê-lo.",
   "js.backToStart": "Voltar ao início",
-  "js.recDonePill": "Promoção concluída → traga o telemóvel novo"
+  "js.recDonePill": "Promoção concluída → traga o telemóvel novo",
+  "p.title": "Associar um dispositivo",
+  "p.browser.h": "Se o navegador abriu esta página",
+  "p.browser.body": "Ao ler um código QR com a câmara do telemóvel, pode abrir-se esta página em vez da aplicação. Aqui não é possível ler códigos nem associar dispositivos. <b>Primeiro, instale a aplicação do produto no dispositivo principal e abra-a.</b> Se foi o navegador que se abriu, abra a aplicação do produto no dispositivo principal e, em <b>Definições → «Adicionar outro dispositivo»</b>, leia o código QR ou cole o código de associação.",
+  "p.link.h": "Se recebeu esta ligação após a aprovação",
+  "p.link.body": "Envie esta ligação para o dispositivo que apresentou o código de associação e abra-a aí. Se a aplicação não abrir, cole a ligação no ecrã desse dispositivo que ainda aguarda a associação.",
+  "p.qr.h": "Se tiver o código QR ou o código de associação original",
+  "p.qr.body": "Leia o código QR original com a câmara do dispositivo principal ou cole o código de associação original na aplicação desse dispositivo."
 }

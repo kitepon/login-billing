@@ -339,5 +339,12 @@
   "js.recDoneSub": "Isti unos, ostali dječji uređaji zadržani",
   "js.recDoneHint": "Ključanica starog roditelja uklonjena je i ovaj je uređaj sada roditelj. Sada možete odobriti kôd za pridruživanje ili QR kôd novog telefona i dodati ga.",
   "js.backToStart": "Natrag na početak",
-  "js.recDonePill": "Promaknuće dovršeno → dodajte novi telefon"
+  "js.recDonePill": "Promaknuće dovršeno → dodajte novi telefon",
+  "p.title": "Pridruživanje uređaja",
+  "p.browser.h": "Ako je vaš preglednik otvorio ovu stranicu",
+  "p.browser.body": "Kada QR kod skenirate ugrađenom kamerom telefona, umjesto aplikacije može se otvoriti ova stranica. Ona ne može skenirati kod ni pridružiti uređaj. <b>Najprije na nadređeni uređaj instalirajte aplikaciju proizvoda i otvorite je.</b> Ako se umjesto aplikacije otvorio preglednik, otvorite aplikaciju proizvoda na nadređenom uređaju i u <b>Postavke → “Dodaj drugi uređaj”</b> skenirajte QR kod ili zalijepite kod za pridruživanje.",
+  "p.link.h": "Ako ste ovu poveznicu primili nakon odobrenja",
+  "p.link.body": "Pošaljite ovu poveznicu na uređaj koji je prikazao kod za pridruživanje i ondje je otvorite. Ako se aplikacija ne otvori, zalijepite poveznicu na zaslon koji na tom uređaju čeka pridruživanje.",
+  "p.qr.h": "Ako imate izvorni QR kod ili kod za pridruživanje",
+  "p.qr.body": "Skenirajte izvorni QR kod kamerom nadređenog uređaja ili zalijepite izvorni kod za pridruživanje u aplikaciju na nadređenom uređaju."
 }

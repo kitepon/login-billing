@@ -339,5 +339,12 @@
   "js.recDoneSub": "Aceeași înregistrare, ceilalți copii păstrați",
   "js.recDoneHint": "Încuietoarea vechiului părinte a fost eliminată, iar acest dispozitiv este acum părintele. Puteți aproba apoi codul sau QR-ul unui telefon nou pentru a-l aduce.",
   "js.backToStart": "Înapoi la început",
-  "js.recDonePill": "Promovare încheiată → adu telefonul nou"
+  "js.recDonePill": "Promovare încheiată → adu telefonul nou",
+  "p.title": "Adăugarea unui dispozitiv",
+  "p.browser.h": "Dacă browserul a deschis această pagină",
+  "p.browser.body": "Când scanezi un cod QR cu camera încorporată a telefonului, se poate deschide această pagină în locul aplicației. Pagina nu poate scana un cod și nu poate adăuga un dispozitiv. <b>Mai întâi instalează aplicația produsului pe dispozitivul părinte și deschide-o.</b> Dacă s-a deschis browserul în locul aplicației, deschide aplicația produsului pe dispozitivul părinte și, în <b>Configurări → “Adaugă alt dispozitiv”</b>, scanează codul QR sau lipește codul de asociere.",
+  "p.link.h": "Dacă ai primit acest link după aprobare",
+  "p.link.body": "Trimite linkul pe dispozitivul care a afișat codul de asociere și deschide-l acolo. Dacă aplicația nu se deschide, lipește linkul în ecranul de asociere în așteptare de pe acel dispozitiv.",
+  "p.qr.h": "Dacă ai codul QR sau codul de asociere original",
+  "p.qr.body": "Scanează codul QR original cu camera dispozitivului părinte sau lipește codul de asociere original în aplicația de pe dispozitivul părinte."
 }

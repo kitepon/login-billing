@@ -1,15 +1,15 @@
-# Function diagram (library 0.31.13, contract 1.76)
+# Function diagram (library 0.31.14, contract 1.76)
 
 Purpose: zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
-Source: the library's public contract (version 1.76; library 0.31.13). This file is the library's own diagram; code follows it. 0.23.0 removed the operator form (server sign-in, pass, check, store verification, web sign-in, handoff) and the self-hosted form (the home part); 0.22.x keeps them for products that have not moved.
+Source: the library's public contract (version 1.76; library 0.31.14). This file is the library's own diagram; code follows it. 0.23.0 removed the operator form (server sign-in, pass, check, store verification, web sign-in, handoff) and the self-hosted form (the home part); 0.22.x keeps them for products that have not moved.
 
 ## Parts
 | Part | Runs in | Owns | Never |
 |---|---|---|---|
 | server (`js/src/server`, npm export `./server`) | the product's server process (Node >= 22 or workerd) | keyholes (`createKeyholes`: start, accept, admit, me, others, leave, recovery, recover; 1.57: admit takes a browser's key as a child, me answers a key's entry and role), teams (`createTeams`, 1.64), data sets (`createDataSets`, 12.10) and the key window (`keyWindow`) | checks a payment; keyholes check no sign-in (a team checks an identity token at join, claim, recovery, cancel and re-key, 12.0 D2); keeps a pass, a customer or a purchase; writes anything but keyholes, team records (`team:`, `member:`, `name:` and the others of docs/team.md) and data-set records (`dset:`) through the product's store; logs anything |
 | web (`js/src/web`, npm export `./web`; dependency qrcode-generator 2.0.4; 1.57) | a browser (the product's web page; WebCrypto, IndexedDB, fetch) | the browser device: its non-extractable P-256 key per account in a KeyStore, the lbw1 QR (text and SVG), the browser sign-in as a same-tab redirect (1.67: Google's OAuth page and Apple's authorize page, the token back in the URL fragment; no popup, no Apple script), signed requests (`header`, `me`, `leave`) | sends the identity token to any server (it goes only in the QR, on the screen); opens a popup; makes a key that can be read out; holds a pass, a payment or a purchase; logs a token, subject, key or signature |
-| pages (`site/` sources, `pages/` static files) | a static host; `node site/build.mjs <out>` writes the whole site, `tools/apple-return/deploy.sh` in Purika's project (not in this repository) publishes it | `site/templates/` (one per page), `site/catalog/<locale>.json` (43 LTR locales, one key tree), `site/locales.mjs`, `site/build.mjs`; `pages/`: `404.html`, `assets/`, `apple-return.html`, `join/index.html` (browser fallback for join and return links), `.well-known/apple-app-site-association`, `.well-known/assetlinks.json`, `_headers`, `_redirects`. Built from the templates: `/` and `/screen-placement/` (the screen-placement guideline of docs/screen-placement.md as a static demo; its one inline script only switches views and makes no request) in `ja` (unprefixed) and `/<locale>/…` for the other 42, and `sitemap.xml` | runs a program on a server; sees a token (it stays in the URL fragment); detects, redirects or remembers a visitor's language (the switcher is plain links) |
+| pages (`site/` sources, `pages/` static files) | a static host; `node site/build.mjs <out>` writes the whole site, `tools/apple-return/deploy.sh` in Purika's project (not in this repository) publishes it | `site/templates/` (one per page), `site/catalog/<locale>.json` (43 LTR locales, one key tree), `site/locales.mjs`, `site/build.mjs`; `pages/`: `404.html`, `assets/`, `apple-return.html`, `.well-known/apple-app-site-association`, `.well-known/assetlinks.json`, `_headers`, `_redirects`. Built from the templates: `join/index.html` (browser fallback for join and return links, all 43 locales in one page), `/` and `/screen-placement/` (the screen-placement guideline of docs/screen-placement.md as a static demo; its one inline script only switches views and makes no request) in `ja` (unprefixed) and `/<locale>/…` for the other 42, and `sitemap.xml` | runs a program on a server; sees a token (it stays in the URL fragment); detects, redirects or remembers a visitor's language (the switcher is plain links) |
 | apple (`apple/`) | iPhone / iPad / Mac app | the local form (Apple or Google sign-in, request QR, answer, the phone's own StoreKit purchase), keyholes client and device keys (Keychain), the QR scanner (iOS), the local record | offers any other sign-in; logs a token, subject, e-mail, name or store proof |
 | android core (`android/core`) | JVM (Android and Linux Kotlin clients) | the local form (checks, QR, listener, connector, phone), keyholes client and device keys (memory, file), the HTTP transport of the keyholes client (`WireClient`), the local record store (`PassStore`, `LibraryFiles`), Google's desktop flow | uses Android APIs; logs or puts a token, subject, e-mail, name or purchase token into an error |
 | android (`android/android`) | Android app | Credential Manager Google sign-in, Play purchase of the local form, ACCESS_LOCAL_NETWORK, AndroidKeyStore device keys, Keystore-sealed record store, the QR scanner | offers any other sign-in |
@@ -139,12 +139,12 @@ The join outcome (1.63): every part answers a taken reply as `LocalOutcome { joi
 ### The phone's three causes (contract 1.61, library 0.25.0)
 | Part | Functions | Reads / writes |
 |---|---|---|
-| JVM core | `PhoneNetworks` (system: up non-loopback interfaces' addresses and prefix lengths), `insideNetwork`, `noConnectionCode`, `isDeniedConnect`, `LocalConnector.connect` / `connectQuick` (throw the code), `LocalWords.ja(code)`, `LocalAnswered.ReturnLink.cause` | the phone's interface list at that moment only |
-| android, .NET Android | the core's codes pass through; .NET `LocalWords.Ja(code)`, `LocalAnswerResult.Cause` | as core |
-| apple | the same names in Swift: the networks seam over getifaddrs, `insideNetwork`, the connect's path reason `localNetworkDenied` as `local_network_denied`, `LocalWords.ja`, `LocalAnswer.returnLink(_, cause:)` | as core |
+| JVM core | `PhoneNetworks` (system: up non-loopback interfaces' addresses and prefix lengths), `insideNetwork`, `noConnectionCode`, `isDeniedConnect`, `LocalConnector.connect` / `connectQuick` (throw the code), `LocalWords.ja(code)`, `LocalWords.text(code, locale)`, `LocalAnswered.ReturnLink.cause` | the phone's interface list at that moment only |
+| android, .NET Android | the core's codes pass through; .NET `LocalWords.Ja(code)`, `LocalWords.Text(code, locale)`, `LocalAnswerResult.Cause` | as core |
+| apple | the same names in Swift: the networks seam over getifaddrs, `insideNetwork`, the connect's path reason `localNetworkDenied` as `local_network_denied`, `LocalWords.ja`, `LocalWords.text(_:locale:)`, `LocalAnswer.returnLink(_, cause:)` | as core |
 | every part with a phone role (0.28.2) | the counts-only diagnostic: Swift `LocalAddress.diagnostic` and `prefixLength(ofNetmask:family:)` (the mask from its bytes; `LoginBillingError.detail`, the form's `log`), Kotlin core `networkDiagnostic`, `noConnection`, `LocalConnector.diagnostic`, `LocalPhone(log)` (`LoginBillingException.detail`; .NET `LoginBillingException.Detail`) | the phone's interface list at that moment only; the app's log gets one line, no address, prefix or interface name |
 | desktop .NET | none (no phone role): its own failures stay `unreachable_same_wifi` | - |
-| every part with a phone role | `vectors/words.json`: the three texts word for word | - |
+| every part with a phone role | `vectors/words.json`: the three texts word for word, in 43 locales | - |
 
 ## The team model (contract 1.64 section 12, library 0.27.0; wire in docs/team.md)
 
@@ -173,6 +173,21 @@ Entry points: `check` (every channel), `purchase` (msstore only; the other chann
 
 ## Owner map
 The machine-readable owner map is docs/architecture/modules/*/module.json (one per part above, plus spec for docs and vectors). Each lists source paths, provided ports and used ports; who-owns.mjs --check (shared assign-owner tool) must report no unmatched use. No code or wire changes.
+
+## Texts in 43 locales (0.31.14)
+```
+vectors/words.json       (3 phone texts x 43)  --+
+vectors/return-page.json (loopback page x 43)  --+--> node vectors/words-gen.mjs --> apple Words.swift, android core Words.kt, desktop Words.cs (generated, committed)
+vectors/locales.json     (43 ids, match cases) --> tested by every part
+```
+| Port | Parts | Contract |
+|---|---|---|
+| `LocalWords.text(code, locale)` (new, public) | Kotlin core (android), Swift, .NET Android `LocalWords.Text` | the text of one of the three codes in the best of the 43 locales for the BCP-47 tag, else `en`; null for another code. `ja(code)` is unchanged. Desktop has no phone role and gets none |
+| loopback return page (internal) | Kotlin core, desktop, Swift (`AppleWeb`) | language from the request's `Accept-Language` (else `en`); `<html lang dir="ltr">`, viewport, inline style, nothing loaded; same status codes, headers and handling of the return as before |
+
+Matching (one rule in every part, pinned by vectors/locales.json): tags in q order (q=0 and `*` dropped); for each: exact id (case-insensitive); `zh`: Hant, TW, HK, MO give zh-Hant unless Hans, else zh-Hans; `es` with a region other than ES gives es-419; `fr-CA` gives fr-CA, other fr gives fr; `pt` and pt-BR give pt-BR, another region pt-PT; `no`, `nn` give nb; `in` gives id; else the language alone. No tag matches: `en`. The header is only read to pick a text: not kept, logged or sent.
+
+The join page (`/join/*`) is built from site/ too (`site/templates/join.html`, catalog keys `p.*`): one static page, still no script, no form and no look at the fragment; `ja` and `en` open as before, the other 41 locales as `<details>` the person opens.
 
 ## Site build (pages)
 

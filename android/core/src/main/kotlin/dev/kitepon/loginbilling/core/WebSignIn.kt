@@ -3,6 +3,7 @@ package dev.kitepon.loginbilling.core
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import java.io.Closeable
 import java.io.IOException
 import java.net.InetAddress
@@ -49,14 +50,12 @@ class LoopbackReturn : Closeable {
                         req.method == "GET" -> parseQuery(req.target.substringAfter('?', ""))?.takeIf { it["state"] == state }
                         else -> req.form?.let(::parseQuery)?.takeIf { it["state"] == state }
                     }
-                    val text = when {
-                        params == null -> "Not found."
-                        !params["error"].isNullOrEmpty() -> if (req?.method == "POST") "Apple: " + escapeHtml(params["error"]!!.take(200)) else "The sign-in ended. Return to the app."
-                        !params["code"].isNullOrEmpty() || !params["id_token"].isNullOrEmpty() -> "You are signed in. You can close this window and return to the app."
-                        else -> "The sign-in ended. Return to the app."
-                    }
+                    val signedIn = params != null && params["error"].isNullOrEmpty() && (!params["code"].isNullOrEmpty() || !params["id_token"].isNullOrEmpty())
+                    val kind = if (params == null) Page.NOT_FOUND else if (signedIn) Page.SIGNED_IN else Page.ENDED
+                    // Apple's error code is shown on the screen at that moment, and kept nowhere.
+                    val apple = params?.get("error")?.takeIf { req?.method == "POST" && it.isNotEmpty() }?.take(64)
                     // The browser may have left; what it sent is still the answer.
-                    try { c.getOutputStream().apply { write(response(if (params == null) 404 else 200, text).toByteArray()); flush() } } catch (_: IOException) {}
+                    try { c.getOutputStream().apply { write(response(if (params == null) 404 else 200, kind, req?.languages, apple).toByteArray()); flush() } } catch (_: IOException) {}
                     params
                 }
                 if (params != null) return@withContext params
@@ -70,7 +69,10 @@ class LoopbackReturn : Closeable {
     override fun close() = socket.close()
 
     internal companion object {
-        class Request(val method: String, val target: String, val form: String?)
+        class Request(val method: String, val target: String, val form: String?, val languages: String = "")
+
+        /** The texts of the return page, in the order of RETURN_WORDS after the title. */
+        enum class Page { SIGNED_IN, ENDED, NOT_FOUND, BAD_REQUEST }
 
         /**
          * A "GET <target> HTTP/1.x" or "POST <target> HTTP/1.x" request line; null for anything else. The whole head is read, to its empty line (at most 8 KB): a close
@@ -96,20 +98,23 @@ class LoopbackReturn : Closeable {
             if (line.isNotEmpty()) lines += line.toString()
             val parts = lines.firstOrNull()?.split(' ') ?: return null
             if (parts.size != 3 || !parts[2].startsWith("HTTP/")) return null
-            if (parts[0] == "GET") return Request("GET", parts[1], null)
-            if (parts[0] != "POST") return null
-            val headers = lines.drop(1).mapNotNull { l -> l.indexOf(':').takeIf { it > 0 }?.let { l.substring(0, it).trim().lowercase() to l.substring(it + 1).trim() } }.toMap()
+            if (parts[0] != "GET" && parts[0] != "POST") return null
+            val fields = lines.drop(1).mapNotNull { l -> l.indexOf(':').takeIf { it > 0 }?.let { l.substring(0, it).trim().lowercase(Locale.ROOT) to l.substring(it + 1).trim() } }
+            // the header may come on several lines (RFC 9110 5.3); it only picks the page's language
+            val languages = fields.filter { it.first == "accept-language" }.joinToString(",") { it.second }
+            if (parts[0] == "GET") return Request("GET", parts[1], null, languages)
+            val headers = fields.toMap()
             val length = headers["content-length"]?.toIntOrNull()?.takeIf { it in 0..MAX_FORM }
-            if (length == null || headers["content-type"]?.lowercase()?.startsWith("application/x-www-form-urlencoded") != true) return Request("POST", parts[1], null)
+            if (length == null || headers["content-type"]?.lowercase()?.startsWith("application/x-www-form-urlencoded") != true) return Request("POST", parts[1], null, languages)
             val body = ByteArray(length)
             var got = 0
             while (got < length) {
                 c.soTimeout = timeLeft()
                 val n = input.read(body, got, length - got)
-                if (n < 0) return Request("POST", parts[1], null)
+                if (n < 0) return Request("POST", parts[1], null, languages)
                 got += n
             }
-            return Request("POST", parts[1], body.toString(Charsets.UTF_8))
+            return Request("POST", parts[1], body.toString(Charsets.UTF_8), languages)
         }
 
         const val MAX_FORM = 16384
@@ -125,8 +130,12 @@ class LoopbackReturn : Closeable {
             }
         } catch (_: IllegalArgumentException) { null }
 
-        fun response(status: Int, text: String): String {
-            val body = "<!doctype html><meta charset=\"utf-8\"><link rel=\"icon\" href=\"data:,\"><title>Sign-in</title><p>$text</p>"
+        fun response(status: Int, page: Page, languages: String?, apple: String? = null): String {
+            val id = matchLocale(languages)
+            val words = RETURN_WORDS.getValue(id)
+            val extra = apple?.let { "<p>Apple: " + escapeHtml(it) + "</p>" }.orEmpty()
+            val body = "<!doctype html><html lang=\"$id\" dir=\"ltr\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><link rel=\"icon\" href=\"data:,\"><title>${words[0]}</title>" +
+                "<style>body{margin:0;padding:24px;font:18px/1.6 system-ui,sans-serif;background:#F8F5EF;color:#111B35;overflow-wrap:anywhere}p{max-width:30em;margin:0 auto 12px}</style><p>${words[1 + page.ordinal]}</p>$extra"
             val reason = if (status == 200) "OK" else "Not Found"
             return "HTTP/1.1 $status $reason\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.toByteArray().size}\r\n" +
                 "Referrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n$body"

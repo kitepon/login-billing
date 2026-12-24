@@ -339,5 +339,12 @@
   "js.recDoneSub": "Entri sama, peranti anak lain dikekalkan",
   "js.recDoneHint": "Lubang kunci induk lama telah dibuang dan peranti ini kini induk. Seterusnya, anda boleh meluluskan kod sertaan atau QR telefon baharu untuk membawanya masuk.",
   "js.backToStart": "Kembali ke permulaan",
-  "js.recDonePill": "Naik taraf selesai → bawa masuk telefon baharu"
+  "js.recDonePill": "Naik taraf selesai → bawa masuk telefon baharu",
+  "p.title": "Tambah peranti",
+  "p.browser.h": "Jika pelayar anda membuka halaman ini",
+  "p.browser.body": "Mengimbas kod QR dengan kamera terbina dalam telefon anda mungkin membuka halaman ini, bukannya aplikasi. Halaman ini tidak boleh mengimbas kod atau menambah peranti. <b>Mula-mula, pasang aplikasi produk pada peranti induk dan bukanya.</b> Jika pelayar yang terbuka, buka aplikasi produk pada peranti induk, kemudian dalam <b>Tetapan → “Tambah peranti lain”</b>, imbas kod QR atau tampal kod sertai.",
+  "p.link.h": "Jika anda menerima pautan ini selepas kelulusan",
+  "p.link.body": "Hantar pautan ini kepada peranti yang memaparkan kod sertai dan bukanya di situ. Jika aplikasi tidak terbuka, tampal pautan pada skrin yang masih menunggu untuk menyertai pada peranti tersebut.",
+  "p.qr.h": "Jika anda mempunyai kod QR atau kod sertai yang asal",
+  "p.qr.body": "Imbas kod QR asal dengan kamera peranti induk, atau tampal kod sertai asal ke dalam aplikasi pada peranti induk."
 }

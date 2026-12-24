@@ -1,0 +1,270 @@
+{
+ "note": "The 43 locales and how a BCP-47 tag or an Accept-Language value picks one; every part passes every case.",
+ "locales": [
+  "ja",
+  "en",
+  "zh-Hans",
+  "zh-Hant",
+  "ko",
+  "es",
+  "es-419",
+  "fr",
+  "fr-CA",
+  "de",
+  "it",
+  "pt-BR",
+  "pt-PT",
+  "nl",
+  "ru",
+  "uk",
+  "pl",
+  "tr",
+  "vi",
+  "th",
+  "id",
+  "ms",
+  "hi",
+  "bn",
+  "ta",
+  "te",
+  "mr",
+  "gu",
+  "kn",
+  "ml",
+  "pa",
+  "ca",
+  "cs",
+  "da",
+  "el",
+  "fi",
+  "hr",
+  "hu",
+  "nb",
+  "ro",
+  "sk",
+  "sl",
+  "sv"
+ ],
+ "cases": [
+  {
+   "in": null,
+   "want": "en"
+  },
+  {
+   "in": "",
+   "want": "en"
+  },
+  {
+   "in": "ar",
+   "want": "en"
+  },
+  {
+   "in": "he-IL",
+   "want": "en"
+  },
+  {
+   "in": "iw",
+   "want": "en"
+  },
+  {
+   "in": "*",
+   "want": "en"
+  },
+  {
+   "in": "ja",
+   "want": "ja"
+  },
+  {
+   "in": "ja_JP",
+   "want": "ja"
+  },
+  {
+   "in": "JA-jp.UTF-8",
+   "want": "ja"
+  },
+  {
+   "in": "en_US@rg=jpzzzz",
+   "want": "en"
+  },
+  {
+   "in": "xx, de",
+   "want": "de"
+  },
+  {
+   "in": "ja;q=0.5, fr;q=0.9",
+   "want": "fr"
+  },
+  {
+   "in": "de, fr",
+   "want": "de"
+  },
+  {
+   "in": "fr;q=0.8, de;q=0.8",
+   "want": "fr"
+  },
+  {
+   "in": "ja;q=0, de",
+   "want": "de"
+  },
+  {
+   "in": "ja;q=1.5, de;q=0.1",
+   "want": "de"
+  },
+  {
+   "in": "ja;q=abc, de;q=0.1",
+   "want": "de"
+  },
+  {
+   "in": "ja;q=nan, de;q=0.1",
+   "want": "de"
+  },
+  {
+   "in": "en;foo=1;q=0.2, ko;q=0.7",
+   "want": "ko"
+  },
+  {
+   "in": "*;q=1, th",
+   "want": "th"
+  },
+  {
+   "in": "ID-ID",
+   "want": "id"
+  },
+  {
+   "in": "IN-ID",
+   "want": "id"
+  },
+  {
+   "in": "in_ID",
+   "want": "id"
+  },
+  {
+   "in": "IT-IT",
+   "want": "it"
+  },
+  {
+   "in": "zh",
+   "want": "zh-Hans"
+  },
+  {
+   "in": "zh-CN",
+   "want": "zh-Hans"
+  },
+  {
+   "in": "zh_Hant_TW",
+   "want": "zh-Hant"
+  },
+  {
+   "in": "zh-TW",
+   "want": "zh-Hant"
+  },
+  {
+   "in": "zh-HK",
+   "want": "zh-Hant"
+  },
+  {
+   "in": "zh-MO",
+   "want": "zh-Hant"
+  },
+  {
+   "in": "zh-Hans-TW",
+   "want": "zh-Hans"
+  },
+  {
+   "in": "zh-Hant",
+   "want": "zh-Hant"
+  },
+  {
+   "in": "es",
+   "want": "es"
+  },
+  {
+   "in": "es-ES",
+   "want": "es"
+  },
+  {
+   "in": "es-Latn-ES",
+   "want": "es"
+  },
+  {
+   "in": "es-u-hc-h23",
+   "want": "es"
+  },
+  {
+   "in": "es-MX",
+   "want": "es-419"
+  },
+  {
+   "in": "es-419",
+   "want": "es-419"
+  },
+  {
+   "in": "es-US",
+   "want": "es-419"
+  },
+  {
+   "in": "fr",
+   "want": "fr"
+  },
+  {
+   "in": "fr-CH",
+   "want": "fr"
+  },
+  {
+   "in": "fr_CA",
+   "want": "fr-CA"
+  },
+  {
+   "in": "fr-Latn-CA",
+   "want": "fr-CA"
+  },
+  {
+   "in": "fr-CA-u-hc-h23",
+   "want": "fr-CA"
+  },
+  {
+   "in": "fr-x-CA",
+   "want": "fr"
+  },
+  {
+   "in": "pt",
+   "want": "pt-BR"
+  },
+  {
+   "in": "pt-BR",
+   "want": "pt-BR"
+  },
+  {
+   "in": "pt-Latn-BR",
+   "want": "pt-BR"
+  },
+  {
+   "in": "pt_PT",
+   "want": "pt-PT"
+  },
+  {
+   "in": "pt-AO",
+   "want": "pt-PT"
+  },
+  {
+   "in": "nb",
+   "want": "nb"
+  },
+  {
+   "in": "no",
+   "want": "nb"
+  },
+  {
+   "in": "nn-NO",
+   "want": "nb"
+  },
+  {
+   "in": "de-AT",
+   "want": "de"
+  },
+  {
+   "in": "ta-IN,en;q=0.5",
+   "want": "ta"
+  }
+ ]
+}

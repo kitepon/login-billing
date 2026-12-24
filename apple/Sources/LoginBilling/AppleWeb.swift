@@ -177,8 +177,15 @@ final class LoopbackReturn: @unchecked Sendable {
         }
     }
 
-    private func respond(_ connection: NWConnection, _ status: Int, _ text: String) async {
-        let body = Data(("<!doctype html><meta charset=\"utf-8\"><link rel=\"icon\" href=\"data:,\"><title>Sign-in</title><p>" + text + "</p>").utf8)
+    /// The texts of the return page, in the order of GeneratedWords.returnPage after the title.
+    private enum Page: Int { case signedIn = 1, ended, notFound, badRequest }
+
+    private func respond(_ connection: NWConnection, _ status: Int, _ page: Page, _ languages: String, apple: String? = nil) async {
+        let id = Locales.match(languages)
+        let words = GeneratedWords.returnPage[id]!
+        let extra = apple.map { "<p>Apple: " + Self.html($0) + "</p>" } ?? ""
+        let body = Data(("<!doctype html><html lang=\"\(id)\" dir=\"ltr\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><link rel=\"icon\" href=\"data:,\"><title>\(words[0])</title>"
+            + "<style>body{margin:0;padding:24px;font:18px/1.6 system-ui,sans-serif;background:#F8F5EF;color:#111B35;overflow-wrap:anywhere}p{max-width:30em;margin:0 auto 12px}</style><p>\(words[page.rawValue])</p>" + extra).utf8)
         let reason = status == 200 ? "OK" : status == 400 ? "Bad Request" : "Not Found"
         let head = Data("HTTP/1.1 \(status) \(reason)\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8)
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -196,17 +203,22 @@ final class LoopbackReturn: @unchecked Sendable {
         let end = Data("\r\n\r\n".utf8)
         var split = buffer.range(of: end)
         while split == nil {
-            if buffer.count > Self.maxHead { return await respond(connection, 404, "Not found.") }
+            if buffer.count > Self.maxHead { return await respond(connection, 404, .notFound, "") }
             guard let more = await receive(connection) else { return connection.cancel() } // a spare socket of the browser: not the return
             buffer += more
             split = buffer.range(of: end)
         }
         let lines = String(decoding: buffer[..<split!.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
         var rest = Data(buffer[split!.upperBound...])
+        // the header may come on several lines (RFC 9110 5.3); it only picks the page's language
+        let languages = lines.dropFirst().compactMap { line -> String? in
+            let kv = line.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            return kv.count == 2 && kv[0].trimmingCharacters(in: .whitespaces).lowercased() == "accept-language" ? kv[1].trimmingCharacters(in: .whitespaces) : nil
+        }.joined(separator: ",")
         let first = lines[0].split(separator: " ", omittingEmptySubsequences: false)
-        guard first.count == 3, first[2].hasPrefix("HTTP/"), first[0] == "GET" || first[0] == "POST" else { return await respond(connection, 404, "Not found.") }
+        guard first.count == 3, first[2].hasPrefix("HTTP/"), first[0] == "GET" || first[0] == "POST" else { return await respond(connection, 404, .notFound, languages) }
         let target = first[1].split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
-        guard Self.same(String(target[0]), "/" + path) else { return await respond(connection, 404, "Not found.") }
+        guard Self.same(String(target[0]), "/" + path) else { return await respond(connection, 404, .notFound, languages) }
         let post = first[0] == "POST"
         var query = target.count > 1 ? String(target[1]) : ""
         if post {
@@ -221,7 +233,7 @@ final class LoopbackReturn: @unchecked Sendable {
                 }
             }
             guard let size, !size.isEmpty, size.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }), let count = Int(size), count <= Self.maxForm,
-                  type?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased() == "application/x-www-form-urlencoded" else { return await respond(connection, 400, "Bad request.") }
+                  type?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased() == "application/x-www-form-urlencoded" else { return await respond(connection, 400, .badRequest, languages) }
             while rest.count < count {
                 guard let more = await receive(connection) else { return connection.cancel() }
                 rest += more
@@ -230,11 +242,11 @@ final class LoopbackReturn: @unchecked Sendable {
         }
         let fields = Self.parse(query)
         // Every return needs its own state, GET and POST alike.
-        guard fields["state"] == state else { return await respond(connection, 404, "Not found.") }
+        guard fields["state"] == state else { return await respond(connection, 404, .notFound, languages) }
         // Apple's error code is shown on the screen at that moment, and kept nowhere.
-        var page = "The sign-in ended. Return to the app."
-        if post, let error = fields["error"] { page += "</p><p>Apple: " + Self.html(String(error.prefix(64))) }
-        await respond(connection, 200, page)
+        let failed = !(fields["error"] ?? "").isEmpty
+        let signedIn = !failed && (!(fields["code"] ?? "").isEmpty || !(fields["id_token"] ?? "").isEmpty)
+        await respond(connection, 200, signedIn ? .signedIn : .ended, languages, apple: post && failed ? String(fields["error"]!.prefix(64)) : nil)
         complete(fields)
     }
 

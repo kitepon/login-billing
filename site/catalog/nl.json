@@ -339,5 +339,12 @@
   "js.recDoneSub": "Dezelfde vermelding, andere kindapparaten behouden",
   "js.recDoneHint": "Het sleutelgat van de oude ouder is verwijderd en dit apparaat is nu de ouder. Daarna kun je de deelnamecode of QR van een nieuwe telefoon goedkeuren om die toe te laten.",
   "js.backToStart": "Terug naar het begin",
-  "js.recDonePill": "Promotie voltooid → nieuwe telefoon toelaten"
+  "js.recDonePill": "Promotie voltooid → nieuwe telefoon toelaten",
+  "p.title": "Apparaat toevoegen",
+  "p.browser.h": "Als deze pagina in je browser is geopend",
+  "p.browser.body": "Als je een QR-code scant met de ingebouwde camera van je telefoon, kan deze pagina worden geopend in plaats van de app. Op deze pagina kun je geen code scannen en geen apparaat toevoegen. <b>Installeer eerst de app van het product op het hoofdapparaat en open die.</b> Is de browser geopend, open dan de app van het product op het hoofdapparaat en scan bij <b>Instellingen → ‘Nog een apparaat toevoegen’</b> de QR-code of plak de deelnamecode.",
+  "p.link.h": "Als je deze link na goedkeuring hebt ontvangen",
+  "p.link.body": "Stuur deze link naar het apparaat dat de deelnamecode toonde en open hem daar. Gaat de app niet open, plak de link dan op dat apparaat in het wachtende deelnamescherm.",
+  "p.qr.h": "Als je de oorspronkelijke QR-code of deelnamecode hebt",
+  "p.qr.body": "Scan de oorspronkelijke QR-code met de camera van het hoofdapparaat of plak de oorspronkelijke deelnamecode in de app op dat apparaat."
 }

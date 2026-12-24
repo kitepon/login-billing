@@ -339,5 +339,12 @@
   "js.recDoneSub": "Same entry, other child devices kept",
   "js.recDoneHint": "The old parent's keyhole was removed and this device is now the parent. Next, you can approve a new phone's join code or QR to bring it in.",
   "js.backToStart": "Back to the start",
-  "js.recDonePill": "Promotion complete → bring in the new phone"
+  "js.recDonePill": "Promotion complete → bring in the new phone",
+  "p.title": "Join a device",
+  "p.browser.h": "If your browser opened this page",
+  "p.browser.body": "Scanning a QR code with your phone’s built-in camera can open this page instead of the app. This page cannot scan a code or join a device. <b>First install the product’s app on the parent device and open it.</b> If the browser opened instead of the app, open the product’s app on the parent device and, inside <b>Settings → “Add another device”</b>, scan the QR code or paste the join code.",
+  "p.link.h": "If you received this link after approval",
+  "p.link.body": "Send this link to the device that displayed the join code and open it there. If the app does not open, paste the link into the pending join screen on that device.",
+  "p.qr.h": "If you have the original QR or join code",
+  "p.qr.body": "Scan the original QR code with the parent device’s camera, or paste the original join code into the app on the parent device."
 }

@@ -82,14 +82,11 @@ public enum LocalAnswer: Sendable, Equatable { case sent, noPurchase, declined, 
 
 /// 1.61: the texts of the three codes a phone gives when it cannot reach the wanting device (vectors/words.json, word for word); a product shows them as they are.
 public enum LocalWords {
-    private static let ja = [
-        "local_network_denied": "このアプリに、ローカルネットワークを使う許可がありません。設定で、このアプリの「ローカルネットワーク」をオンにしてから、QRを出している端末で新しいQRを出して、もう一度読んでください。",
-        "not_answering": "同じネットワークにはつながっていますが、QRを出している端末が応答しません。その端末のセキュリティソフトやファイアウォールが、接続を止めているかもしれません。その端末で、QRを出しているアプリの通信を許可してください（Windowsでは、つないでいるネットワークを「プライベート」にしてください）。そのあと、新しいQRを出して、もう一度読んでください。",
-        "unreachable_same_wifi": "QRを出している端末と、同じネットワーク（同じLAN）につながっていません。両方を同じネットワークにつないでから、新しいQRを出して、もう一度読んでください。",
-    ]
-
     /// The Japanese text of `code`; nil for any other code.
-    public static func ja(_ code: String) -> String? { ja[code] }
+    public static func ja(_ code: String) -> String? { GeneratedWords.phone[code]?["ja"] }
+
+    /// The text of `code` in the best of the 43 locales for `locale` (a BCP-47 tag such as "pt-PT", e.g. `Locale.preferredLanguages.first`), else English; nil for any other code.
+    public static func text(_ code: String, locale: String) -> String? { GeneratedWords.phone[code]?[Locales.match(locale)] }
 }
 
 /// Everything outside the process, so tests can stand in for the sheets, the store, the clock and the address list.

@@ -339,5 +339,12 @@
   "js.recDoneSub": "Isti vnos, druge otroške naprave ohranjene",
   "js.recDoneHint": "Ključavnica starega starša je odstranjena in ta naprava je zdaj starš. Zdaj lahko odobrite pridružitveno kodo ali kodo QR novega telefona in ga dodate.",
   "js.backToStart": "Nazaj na začetek",
-  "js.recDonePill": "Povišanje končano → dodajte novi telefon"
+  "js.recDonePill": "Povišanje končano → dodajte novi telefon",
+  "p.title": "Pridružitev naprave",
+  "p.browser.h": "Če je to stran odprl vaš brskalnik",
+  "p.browser.body": "Če kodo QR preberete z vgrajenim fotoaparatom telefona, se lahko namesto aplikacije odpre ta stran. Ta stran ne more prebrati kode ali pridružiti naprave. <b>Najprej v nadrejeno napravo namestite aplikacijo izdelka in jo odprite.</b> Če se je namesto aplikacije odprl brskalnik, v nadrejeni napravi odprite aplikacijo izdelka in v <b>Nastavitve → “Dodaj drugo napravo”</b> optično preberite kodo QR ali prilepite kodo za pridružitev.",
+  "p.link.h": "Če ste to povezavo prejeli po odobritvi",
+  "p.link.body": "Povezavo pošljite v napravo, ki je prikazala kodo za pridružitev, in jo tam odprite. Če se aplikacija ne odpre, v tej napravi prilepite povezavo na zaslon, ki čaka na pridružitev.",
+  "p.qr.h": "Če imate izvirno kodo QR ali kodo za pridružitev",
+  "p.qr.body": "Izvirno kodo QR optično preberite s fotoaparatom nadrejene naprave ali prilepite izvirno kodo za pridružitev v aplikacijo v nadrejeni napravi."
 }

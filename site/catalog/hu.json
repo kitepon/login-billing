@@ -339,5 +339,12 @@
   "js.recDoneSub": "Ugyanaz a bejegyzés, a többi gyerekeszköz megmaradt",
   "js.recDoneHint": "A régi szülő kulcslyuka törölve, és mostantól ez az eszköz a szülő. Most jóváhagyhatja az új telefon csatlakozási kódját vagy QR-kódját, és bevonhatja.",
   "js.backToStart": "Vissza az elejére",
-  "js.recDonePill": "Előléptetés kész → vonja be az új telefont"
+  "js.recDonePill": "Előléptetés kész → vonja be az új telefont",
+  "p.title": "Eszköz csatlakoztatása",
+  "p.browser.h": "Ha a böngészője nyitotta meg ezt az oldalt",
+  "p.browser.body": "Ha a QR-kódot a telefon beépített kamerájával olvassa be, az alkalmazás helyett ez az oldal nyílhat meg. Ez az oldal nem tud kódot beolvasni, sem eszközt csatlakoztatni. <b>Először telepítse a termék alkalmazását a szülőeszközre, és nyissa meg.</b> Ha az alkalmazás helyett a böngésző nyílt meg, nyissa meg a termék alkalmazását a szülőeszközön, és a <b>Beállítások → “Másik eszköz hozzáadása”</b> menüpontban olvassa be a QR-kódot, vagy illessze be a csatlakozási kódot.",
+  "p.link.h": "Ha a jóváhagyás után kapta ezt a linket",
+  "p.link.body": "Küldje el ezt a linket arra az eszközre, amely a csatlakozási kódot megjelenítette, és ott nyissa meg. Ha az alkalmazás nem nyílik meg, illessze be a linket azon az eszközön a csatlakozásra váró képernyőbe.",
+  "p.qr.h": "Ha megvan az eredeti QR-kód vagy csatlakozási kód",
+  "p.qr.body": "Olvassa be az eredeti QR-kódot a szülőeszköz kamerájával, vagy illessze be az eredeti csatlakozási kódot a szülőeszközön lévő alkalmazásba."
 }

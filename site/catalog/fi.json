@@ -339,5 +339,12 @@
   "js.recDoneSub": "Sama merkintä, muut lapsilaitteet säilyvät",
   "js.recDoneHint": "Vanhan vanhemman avaimenreikä poistettiin, ja tämä laite on nyt vanhempi. Seuraavaksi voit päästää uuden puhelimen sisään hyväksymällä sen liittymiskoodin tai QR-koodin.",
   "js.backToStart": "Takaisin alkuun",
-  "js.recDonePill": "Ylennys valmis → päästä uusi puhelin sisään"
+  "js.recDonePill": "Ylennys valmis → päästä uusi puhelin sisään",
+  "p.title": "Laitteen liittäminen",
+  "p.browser.h": "Jos selain avasi tämän sivun",
+  "p.browser.body": "Kun skannaat QR-koodin puhelimen omalla kameralla, sovelluksen sijaan voi avautua tämä sivu. Tällä sivulla ei voi skannata koodia eikä liittää laitetta. <b>Asenna ensin tuotteen sovellus päälaitteelle ja avaa se.</b> Jos sovelluksen sijaan avautui selain, avaa tuotteen sovellus päälaitteella ja skannaa QR-koodi tai liitä liittymiskoodi kohdassa <b>Asetukset → “Lisää toinen laite”</b>.",
+  "p.link.h": "Jos sait tämän linkin hyväksynnän jälkeen",
+  "p.link.body": "Lähetä linkki laitteelle, joka näytti liittymiskoodin, ja avaa se siellä. Jos sovellus ei avaudu, liitä linkki kyseisen laitteen liittymistä odottavaan näkymään.",
+  "p.qr.h": "Jos sinulla on alkuperäinen QR-koodi tai liittymiskoodi",
+  "p.qr.body": "Skannaa alkuperäinen QR-koodi päälaitteen kameralla tai liitä alkuperäinen liittymiskoodi päälaitteen sovellukseen."
 }

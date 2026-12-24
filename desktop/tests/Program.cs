@@ -55,6 +55,24 @@ var plain = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false })
     finally { if (Directory.Exists(top)) Directory.Delete(top, true); }
 }
 
+// 0.31.14: the 43 locales and how a tag or an Accept-Language value picks one (vectors/locales.json).
+{
+    var dir = AppContext.BaseDirectory;
+    while (!File.Exists(Path.Combine(dir, "vectors", "locales.json"))) dir = Path.GetDirectoryName(dir) ?? throw new FileNotFoundException("vectors/locales.json");
+    var vectors = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "vectors", "locales.json")))!;
+    foreach (var culture in new[] { "", "tr-TR", "de-DE" })
+    {
+        var before = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo(culture);
+        try
+        {
+            foreach (var c in vectors["cases"]!.AsArray())
+                Check(Locales.Match((string?)c!["in"]) == (string)c["want"]!, "locale of " + c["in"] + " under " + culture + " is " + c["want"]);
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = before; }
+    }
+}
+
 // The page says signed in only for a return with a code or an id_token and no error.
 foreach (var (query, signedIn) in new[] { ("code=&id_token=x", true), ("error=access_denied", false), ("code=x&error=e", false), ("result=x", false) })
 {
@@ -77,7 +95,7 @@ foreach (var (query, signedIn) in new[] { ("code=&id_token=x", true), ("error=ac
         var s = hit.GetStream();
         await s.WriteAsync(Encoding.ASCII.GetBytes("GET " + u.AbsolutePath + "?code=R-10&state=S HTTP/1.1\r\nHost: " + u.Authority + head));
         var page = Encoding.UTF8.GetString(await ReadToEnd(s));
-        Check((await waiting)?.GetValueOrDefault("code") == "R-10" && page.StartsWith("HTTP/1.1 200 ") && page.Contains("You are signed in."), "the return takes a request with a whole head; a code is the signed-in page");
+        Check((await waiting)?.GetValueOrDefault("code") == "R-10" && page.StartsWith("HTTP/1.1 200 ") && page.Contains("サインインしました。") && page.Contains("<html lang=\"ja\" dir=\"ltr\">") && page.Contains("name=\"viewport\""), "the return takes a request with a whole head; a code is the signed-in page, in the browser's language");
         await Task.Delay(200);
         Check(SendsAfterClose(hit), "the return closes without a reset (a reset can take the page from a browser that has not read it yet)");
         Check(page.Contains("<link rel=\"icon\" href=\"data:,\">"), "the page names its icon inline, so the browser asks for nothing more");

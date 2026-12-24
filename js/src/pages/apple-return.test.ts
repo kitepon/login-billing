@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import path, { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { after } from "node:test";
@@ -79,11 +79,18 @@ test("1.49 site files: the association files name each product's app and its /jo
   }
   assert.match(site("_headers"), /^\/\.well-known\/apple-app-site-association\n  Content-Type: application\/json\n$/);
   assert.equal(site("_redirects"), "/join/* /join/ 200\n");
-  const join = site("join/index.html");
-  assert.doesNotMatch(join, /<(?:script|form|input|svg|canvas|iframe)\b|https?:\/\/(?!kitepon\.dev\/")/i);
+});
+
+test("the join page: all 43 locales in one static page, ja and en open, no program, no form, no request", () => {
+  const join = readFileSync(path.join(built, "join/index.html"), "utf8");
+  assert.doesNotMatch(join, /<(?:script|form|input|svg|canvas|iframe)\b|https?:\/\/(?!kitepon\.dev\/")|\{\{/i);
+  assert.match(join, /content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"/);
+  assert.match(join, /<meta name="robots" content="noindex">/);
   assert.deepEqual(join.match(/<img\b[^>]*>/g), ['<img src="/assets/kitepon-dev-on-night.png" alt="kitepon.dev" width="93" height="28">']); // the wordmark is the site's own file
-  assert.deepEqual(join.match(/<link\b[^>]*>/g) ?? [], ['<link rel="icon" href="data:,">']); // no request: the icon is empty data
-  assert.deepEqual([...join.matchAll(/<h2>([^<]+)<\/h2>/g)].map((m) => m[1]), [
+  assert.deepEqual(join.match(/<link\b[^>]*>/g), ['<link rel="icon" href="data:,">']); // no request: the icon is empty data
+  assert.equal(join.match(/<h2>/g)!.length, 3 * 43);
+  assert.equal(join.match(/<details lang="[^"]+" dir="ltr"><summary>[^<]+<\/summary>/g)!.length, 41);
+  assert.deepEqual([...join.matchAll(/<h2>([^<]+)<\/h2>/g)].slice(0, 6).map((m) => m[1]), [
     "ブラウザでこのページが開いたとき",
     "承認後に受け取ったリンク",
     "元のQRコードや参加コードを使う場合",
@@ -93,6 +100,7 @@ test("1.49 site files: the association files name each product's app and its /jo
   ]);
   assert.match(join, /参加コードを表示した端末に送り、その端末で開いてください。.*参加コードを表示したままの画面にリンクを貼り付け/);
   assert.match(join, /親となる端末のカメラで元のQRコードを読み取るか、元の参加コードを親となる端末のアプリに貼り付け/);
+  assert.doesNotMatch(readFileSync(path.join(built, "sitemap.xml"), "utf8"), /join/);
 });
 
 // "/" and "/screen-placement/" are built from site/ (43 locales); the other files are pages/ as they are.

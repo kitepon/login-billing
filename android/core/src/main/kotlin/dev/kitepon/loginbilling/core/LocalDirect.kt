@@ -555,14 +555,11 @@ internal fun isDeniedConnect(e: Exception): Boolean =
 
 /** 1.61: the texts of the three codes a phone gives when it cannot reach the wanting device (vectors/words.json); a product shows them as they are. */
 object LocalWords {
-    private val ja = mapOf(
-        "local_network_denied" to "このアプリに、ローカルネットワークを使う許可がありません。設定で、このアプリの「ローカルネットワーク」をオンにしてから、QRを出している端末で新しいQRを出して、もう一度読んでください。",
-        "not_answering" to "同じネットワークにはつながっていますが、QRを出している端末が応答しません。その端末のセキュリティソフトやファイアウォールが、接続を止めているかもしれません。その端末で、QRを出しているアプリの通信を許可してください（Windowsでは、つないでいるネットワークを「プライベート」にしてください）。そのあと、新しいQRを出して、もう一度読んでください。",
-        "unreachable_same_wifi" to "QRを出している端末と、同じネットワーク（同じLAN）につながっていません。両方を同じネットワークにつないでから、新しいQRを出して、もう一度読んでください。",
-    )
-
     /** The Japanese text of [code] (local_network_denied, not_answering, unreachable_same_wifi); null for any other code. */
-    fun ja(code: String): String? = ja[code]
+    fun ja(code: String): String? = PHONE_WORDS[code]?.get("ja")
+
+    /** The text of [code] in the best of the 43 locales for [locale] (a BCP-47 tag such as "pt-PT" or an Accept-Language value), else English; null for any other code. */
+    fun text(code: String, locale: String): String? = PHONE_WORDS[code]?.get(matchLocale(locale))
 }
 
 /** The phone's side: connects to a QR's addresses in turn, reads the hello. Plain blocking calls: run them off the main thread. */
