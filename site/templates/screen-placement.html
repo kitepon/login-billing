@@ -1,0 +1,846 @@
+<!doctype html>
+<html lang="{{LANG}}" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{{HEAD}}
+<meta name="referrer" content="no-referrer">
+<title>{{s.title}}</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #F8F5EF; --surface: #F2EDE3; --card: #FFFEF9; --ink: #111B35; --ink-soft: #4A5568; --muted: #4A5568; --line: rgba(17, 27, 53, 0.12); --orange-action: #C65300; --orange-deep: #A84400; --orange-soft: #FBE5D2;
+    --accent: #2149AA; --ok: #1E6B45; --ok-bg: #E9F4EC; --ng: #A6261F; --ng-bg: #FBEAE7;
+    --warn: #A84400; --warn-bg: #FBE5D2; --apple: #111B35; --google-bd: #CFC8B8;
+    --team: #16357D; --team-bg: #E3E9F7;
+  }
+  * { box-sizing: border-box; }
+  button, input { font-family: inherit; }
+  html { overflow-wrap: anywhere; }
+  body { margin: 0; font-family: "Manrope", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Noto Sans", "Noto Sans CJK JP", "Noto Sans Devanagari", "Noto Sans Tamil", "Noto Sans Malayalam", "Noto Sans Thai", "IPAPGothic", system-ui, sans-serif; background: var(--bg); color: var(--ink); line-height: 1.58; }
+  header { background: linear-gradient(135deg, #071229 0%, #111B35 100%); border-bottom: 1px solid rgba(239, 141, 50, 0.35); color: #FFFEF9; padding: 28px 20px; }
+  .wrap { max-width: 1020px; margin: 0 auto; padding: 20px; }
+  header .wrap { padding: 0; }
+  .badge { display: inline-block; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 12px; background: rgba(255,255,255,.16); letter-spacing: .04em; }
+  h1 { margin: 10px 0 6px; font-size: 25px; }
+  header p { margin: 0; color: #DDE5F6; font-size: 14px; }
+  .top-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+  .top-links a { display: inline-flex; align-items: center; min-height: 44px; color: #FFFEF9; font-size: 13px; font-weight: 600; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  .top-links a:hover { color: #FBE5D2; }
+  .brand { display: inline-flex; align-items: center; min-height: 44px; }
+  .brand img { height: 28px; width: auto; mix-blend-mode: lighten; border-radius: 4px; }
+  footer a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; margin-bottom: 18px; box-shadow: 0 2px 10px rgba(17,27,53,.04); }
+  h2 { margin: 0 0 12px; font-size: 18px; }
+  .lead { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 14px; }
+  .grid-4 > *, .grid-3 > *, .sim-area > * { min-width: 0; max-width: 100%; }
+  .card-sm { border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: #FFFEF9; }
+  .card-sm h3 { margin: 4px 0 6px; font-size: 15px; }
+  .card-sm p { margin: 0; font-size: 13px; color: var(--muted); }
+  .products { margin-top: 8px !important; font-size: 12px !important; color: var(--ink) !important; font-weight: 600; }
+  .pill { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; margin-bottom: 6px; }
+  .pill.p1 { background: #DDE5F6; color: #2149AA; }
+  .pill.p2 { background: #E4E0D6; color: #111B35; }
+  .pill.p3 { background: var(--warn-bg); color: var(--warn); }
+  .pill.p4 { background: #D3DDF3; color: #16357D; }
+  .pill.p5 { background: #E9F4EC; color: #1E6B45; }
+  .pill.ok { background: var(--ok-bg); color: var(--ok); }
+  .pill.ng { background: var(--ng-bg); color: var(--ng); }
+  .pill.warn { background: var(--warn-bg); color: var(--warn); }
+
+  /* Interactive simulator */
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  .tab { border: 1px solid var(--line); background: #FFFEF9; color: var(--ink); min-height: 44px; padding: 8px 13px; border-radius: 999px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .lead label { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; margin-right: 12px; }
+  .lead input[type=radio] { width: 20px; height: 20px; margin: 0; }
+  .table-wrap { overflow-x: auto; max-width: 100%; }
+  .btn, .tab { overflow-wrap: anywhere; line-height: 1.3; }
+  button:focus-visible, a:focus-visible, input:focus-visible, .tab:focus-visible { outline: 3px solid #C65300; outline-offset: 2px; }
+  #screen:focus { outline: 2px dashed var(--accent); outline-offset: -2px; }
+  .input-mock input { width: 100%; min-width: 44px; min-height: 44px; border: 0; background: transparent; font: inherit; color: var(--ink); padding: 0; }
+  .lang-note { background: #E3E9F7; border-color: #BFCDEA; }
+  .lang-note h2 { margin-top: 0; }
+  .lang-note ul { margin: 6px 0 0; padding-left: 20px; font-size: 13.5px; }
+  .lang-note li { margin-bottom: 6px; }
+  .lang-note .links { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 10px; font-size: 13px; }
+  .lang-note .links a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent); }
+  .tab.active { background: var(--ink); color: #FFFEF9; border-color: var(--ink); }
+  .sim-area { display: grid; grid-template-columns: minmax(min(100%, 275px), 330px) 1fr; gap: 20px; align-items: start; }
+  @media (max-width: 740px) { .sim-area { grid-template-columns: 1fr; } }
+  .phone { border: 6px solid #1B2745; border-radius: 30px; background: #FFFEF9; overflow: hidden; box-shadow: 0 10px 26px rgba(17,27,53,.12); }
+  .notch { background: #1B2745; color: #E8E4DA; font-size: 11px; text-align: center; padding: 6px 10px; font-weight: 600; }
+  .screen { padding: 20px 16px; min-height: 380px; display: flex; flex-direction: column; gap: 11px; }
+  .app-title { font-size: 19px; font-weight: 800; text-align: center; margin: 2px 0 0; }
+  .screen-sub { font-size: 12px; color: var(--muted); text-align: center; margin: 0; }
+  .btn { width: 100%; min-height: 44px; border-radius: 12px; padding: 12px 14px; font-size: 13.5px; font-weight: 700; cursor: pointer; border: 1px solid transparent; transition: transform .06s; }
+  .btn:active { transform: scale(.98); }
+  .btn.apple { background: var(--apple); color: #FFFEF9; }
+  .btn.google { background: #FFFEF9; color: #111B35; border-color: var(--google-bd); }
+  .btn.child { background: #E3E9F7; color: #2149AA; border-color: #BFCDEA; }
+  .btn.parent { background: var(--accent); color: #FFFEF9; border-color: var(--accent); }
+  .btn.team { background: var(--team); color: #FFFEF9; }
+  .btn.team-sub { background: var(--team-bg); color: var(--team); border-color: #C5D1EE; }
+  .btn.ghost { background: transparent; color: var(--muted); border-color: var(--line); font-weight: 600; font-size: 12.5px; padding: 9px; }
+  .btn.done { background: var(--ok); color: #FFFEF9; }
+  .divider { text-align: center; font-size: 11px; color: var(--muted); position: relative; margin: 2px 0; }
+  .divider::before, .divider::after { content: ""; position: absolute; top: 50%; width: 28%; height: 1px; background: var(--line); }
+  .divider::before { left: 0; } .divider::after { right: 0; }
+  .hint { font-size: 11.5px; color: var(--muted); background: #F2EDE3; border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; }
+  .qr-box { width: 128px; height: 128px; margin: 4px auto; border: 2px solid var(--ink); border-radius: 10px; display: grid; place-items: center; background: repeating-conic-gradient(#111B35 0% 25%, #FFFEF9 0% 50%) 50% / 18px 18px; }
+  .qr-inner { background: #FFFEF9; padding: 4px 8px; border-radius: 6px; font-size: 11px; font-weight: 800; }
+  .toggle-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink); background: #F2EDE3; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); }
+  .input-mock { border: 1px solid var(--google-bd); border-radius: 10px; padding: 9px 11px; font-size: 13px; color: var(--muted); background: #F2EDE3; }
+  .explain { background: #F2EDE3; border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  .explain h3 { margin: 0 0 8px; font-size: 15px; }
+  .explain ul { margin: 6px 0 0; padding-left: 18px; font-size: 13.5px; }
+  .explain li { margin-bottom: 6px; }
+  .api { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: #E3E9F7; color: #2149AA; padding: 1px 5px; border-radius: 4px; }
+
+  .cmp { border-radius: 12px; padding: 14px; border: 1px solid var(--line); font-size: 13.5px; }
+  .cmp.ng { background: var(--ng-bg); border-color: #EFC2BC; }
+  .cmp.ok { background: var(--ok-bg); border-color: #B9DCC6; }
+  .cmp.warn { background: var(--warn-bg); border-color: #F1C9A6; }
+  .cmp h3 { margin: 0 0 6px; font-size: 14.5px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: #F2EDE3; font-size: 12.5px; color: var(--muted); }
+  footer { text-align: center; color: var(--muted); font-size: 12px; padding: 8px 0 28px; }
+  @media (max-width: 380px) {
+    header { padding: 16px 8px; }
+    .wrap { padding: 8px; }
+    section { padding: 10px; }
+    .phone { border-width: 3px; border-radius: 18px; }
+    .screen { padding: 8px; min-height: 0; }
+    .qr-box { width: min(96px, 100%); height: auto; aspect-ratio: 1; }
+    .screen > * { min-width: 0; max-width: 100%; }
+    h1 { font-size: 20px; }
+  }
+html:not(:lang(ja)) body{font-family:"Manrope","Noto Sans",system-ui,sans-serif}html:lang(zh-Hans) body{font-family:"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",system-ui,sans-serif}html:lang(zh-Hant) body{font-family:"PingFang TC","Noto Sans CJK TC","Microsoft JhengHei",system-ui,sans-serif}html:lang(ko) body{font-family:"Apple SD Gothic Neo","Noto Sans CJK KR","Malgun Gothic",system-ui,sans-serif}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="https://kitepon.dev/" rel="noopener"><img src="/assets/kitepon-dev-on-night.png" alt="kitepon.dev" width="93" height="28"></a>
+    <span class="badge">{{s.badge}}</span>
+    <h1>{{s.h1}}</h1>
+    <p>{{s.tagline}}</p>
+    <nav class="top-links" aria-label="{{@s.toplinks.label}}">
+      <a href="https://github.com/kitepon/login-billing" rel="noopener">GitHub: kitepon/login-billing</a>
+      <a href="https://kitepon.dev/blog/post/login-billing-oss/" rel="noopener">{{s.link.history}}</a>
+      <a href="https://kitepon.dev/" rel="noopener">kitepon.dev</a>
+    </nav>
+    {{SWITCHER}}
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="lang-note" aria-labelledby="summary-h">
+    <h2 id="summary-h">{{s.summary.h}}</h2>
+    <p class="lead">{{s.summary.lead}}</p>
+    <ul>
+      <li>{{s.summary.patterns}}</li>
+      <li>{{s.summary.parent}}</li>
+      <li>{{s.summary.child}}</li>
+      <li>{{s.summary.settings}}</li>
+    </ul>
+    <nav class="links" aria-label="{{@s.summary.linksLabel}}">
+      <a href="https://github.com/kitepon/login-billing" rel="noopener">{{s.summary.github}}</a>
+      <a href="https://github.com/kitepon/login-billing#readme" rel="noopener">README</a>
+      <a href="https://github.com/kitepon/login-billing/blob/main/docs/screen-placement.md" rel="noopener">docs/screen-placement.md</a>
+      <a href="https://github.com/kitepon/login-billing/blob/main/docs/integration.md" rel="noopener">docs/integration.md</a>
+      <a href="https://github.com/kitepon/login-billing/blob/main/docs/team.md" rel="noopener">docs/team.md</a>
+    </nav>
+  </section>
+
+  <section>
+    <h2>{{s.patterns.h}}</h2>
+    <div class="grid-4">
+      <div class="card-sm">
+        <span class="pill p1">{{s.p1.pill}}</span>
+        <h3>{{s.p1.h}}</h3>
+        <p>{{s.p1.body}}</p>
+        <p class="products">{{s.p1.products}}</p>
+      </div>
+      <div class="card-sm">
+        <span class="pill p2">{{s.p2.pill}}</span>
+        <h3>{{s.p2.h}}</h3>
+        <p>{{s.p2.body}}</p>
+        <p class="products">BellTeam</p>
+      </div>
+      <div class="card-sm">
+        <span class="pill p3">{{s.p3.pill}}</span>
+        <h3>{{s.p3.h}}</h3>
+        <p>{{s.p3.body}}</p>
+        <p class="products">{{s.p3.products}}</p>
+      </div>
+      <div class="card-sm">
+        <span class="pill p4">{{s.p4.pill}}</span>
+        <h3>{{s.p4.h}}</h3>
+        <p>{{s.p4.body}}</p>
+        <p class="products">MMOBank</p>
+      </div>
+      <div class="card-sm">
+        <span class="pill p5">{{s.p5.pill}}</span>
+        <h3>{{s.p5.h}}</h3>
+        <p>{{s.p5.body}}</p>
+        <p class="products">{{s.p5.products}}</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>{{s.sim.h}}</h2>
+    <p class="lead">{{s.sim.lead}}</p>
+    <p class="lead">{{s.sim.footnoteLead}}
+      <label><input type="radio" name="pat" checked onchange="state.pattern=1;render()"> {{s.sim.radio1}}</label>
+      <label><input type="radio" name="pat" onchange="state.pattern=2;render()"> {{s.sim.radio2}}</label></p>
+    <div class="tabs" id="tabs" role="tablist" aria-label="{{@s.sim.tabsLabel}}">
+      <button class="tab active" role="tab" aria-selected="true" data-dev="ios">{{s.sim.tab.ios}}</button>
+      <button class="tab" role="tab" aria-selected="false" tabindex="-1" data-dev="android">{{s.sim.tab.android}}</button>
+      <button class="tab" role="tab" aria-selected="false" tabindex="-1" data-dev="web">{{s.sim.tab.web}}</button>
+      <button class="tab" role="tab" aria-selected="false" tabindex="-1" data-dev="parentOnly">{{s.sim.tab.parentOnly}}</button>
+      <button class="tab" role="tab" aria-selected="false" tabindex="-1" data-dev="team">{{s.sim.tab.team}}</button>
+      <button class="tab" role="tab" aria-selected="false" tabindex="-1" data-dev="pc">{{s.sim.tab.pc}}</button>
+      <button class="tab" role="tab" aria-selected="false" tabindex="-1" data-dev="billingWarn">{{s.sim.tab.billingWarn}}</button>
+      <button class="tab" role="tab" aria-selected="false" tabindex="-1" data-dev="recover">{{s.sim.tab.recover}}</button>
+    </div>
+    <div class="sim-area">
+      <div class="phone">
+        <div class="notch" id="notch">iPhone / iPad / Mac</div>
+        <div class="screen" id="screen" role="tabpanel" tabindex="-1" aria-live="polite" aria-label="{{@s.sim.screenLabel}}"></div>
+      </div>
+      <div class="explain" id="explain"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>{{s.change.h}}</h2>
+    <p class="lead">{{s.change.lead}}</p>
+    <div class="grid-3">
+      <div class="cmp warn">
+        <span class="pill warn">{{s.req1.pill}}</span>
+        <h3>{{s.req1.h}}</h3>
+        {{s.req1.body}}<br>
+        {{s.req1.p1}}<br>
+        {{s.req1.p2}}<br>
+        {{s.req1.child}}
+      </div>
+      <div class="cmp ok">
+        <span class="pill ok">{{s.req2.pill}}</span>
+        <h3>{{s.req2.h}}</h3>
+        {{s.req2.body}}<br>
+        {{s.req2.result}}
+      </div>
+      <div class="cmp ok">
+        <span class="pill ok">{{s.req3.pill}}</span>
+        <h3>{{s.req3.h}}</h3>
+        {{s.req3.body}}<br>
+        {{s.req3.result}}
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>{{s.ng.h}}</h2>
+    <div class="grid-3">
+      <div class="cmp ng">
+        <span class="pill ng">{{s.ng1.pill}}</span>
+        <h3>{{s.ng1.h}}</h3>
+        {{s.ng1.body}}
+      </div>
+      <div class="cmp ng">
+        <span class="pill ng">{{s.ng2.pill}}</span>
+        <h3>{{s.ng2.h}}</h3>
+        {{s.ng2.body}}
+      </div>
+      <div class="cmp ng">
+        <span class="pill ng">{{s.ng3.pill}}</span>
+        <h3>{{s.ng3.h}}</h3>
+        {{s.ng3.body}}
+      </div>
+      <div class="cmp ng">
+        <span class="pill ng">{{s.ng4.pill}}</span>
+        <h3>{{s.ng4.h}}</h3>
+        {{s.copyCodeNextToQr}}
+      </div>
+      <div class="cmp ng">
+        <span class="pill ng">{{s.ng5.pill}}</span>
+        <h3>{{s.ng5.h}}</h3>
+        {{s.ng5.body}}
+      </div>
+      <div class="cmp ng">
+        <span class="pill ng">{{s.ng6.pill}}</span>
+        <h3>{{s.ng6.h}}</h3>
+        {{s.ng6.body}}
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>{{s.check.h}}</h2>
+    <div class="table-wrap"><table>
+      <thead>
+        <tr><th>{{s.check.th.target}}</th><th>{{s.check.th.setting}}</th><th>{{s.check.th.without}}</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>{{s.check.android.target}}</b></td>
+          <td>{{s.check.android.setting}}</td>
+          <td>{{s.check.android.without}}</td>
+        </tr>
+        <tr>
+          <td><b>iPhone / iPad / Mac</b></td>
+          <td>{{s.check.apple.setting}}</td>
+          <td>{{s.check.apple.without}}</td>
+        </tr>
+        <tr>
+          <td><b>{{s.check.parent.target}}</b></td>
+          <td>{{s.check.parent.setting}}</td>
+          <td>{{s.check.parent.without}}</td>
+        </tr>
+        <tr>
+          <td><b>{{s.check.trial.target}}</b></td>
+          <td>{{s.check.trial.setting}}</td>
+          <td>{{s.check.trial.without}}</td>
+        </tr>
+        <tr>
+          <td><b>{{s.check.qrText.target}}</b></td>
+          <td>{{s.check.qrText.setting}}</td>
+          <td>{{s.check.qrText.without}}</td>
+        </tr>
+        <tr>
+          <td><b>{{s.check.code.target}}</b></td>
+          <td>{{s.copyCodeNextToQr}}</td>
+          <td>{{s.check.code.without}}</td>
+        </tr>
+      </tbody>
+    </table></div>
+  </section>
+</main>
+
+<footer><a href="https://github.com/kitepon/login-billing" rel="noopener">kitepon/login-billing</a> (MIT License) | <a href="https://github.com/kitepon/login-billing/blob/main/docs/screen-placement.md" rel="noopener">docs/screen-placement.md</a> | <a href="https://kitepon.dev/blog/post/login-billing-oss/" rel="noopener">{{s.link.history}}</a> | <a href="https://kitepon.dev/" rel="noopener">kitepon.dev</a></footer>
+
+<script>
+const T = {{JS_STRINGS}};
+const state = { dev: 'ios', step: 'l1', provider: null, pattern: 1 };
+function footnote() {
+  return state.pattern === 2
+    ? T.footnoteP2
+    : T.footnoteP1;
+}
+
+const DEV = {
+  ios: { notch: T.notchIos, parentVendor: 'apple', parentLabel: T.startHere, store: 'App Store', hasParent: true, hasChild: true, mode: 'std' },
+  android: { notch: T.notchAndroid, parentVendor: 'google', parentLabel: T.startHere, store: 'Google Play', hasParent: true, hasChild: true, mode: 'std' },
+  web: { notch: T.notchWeb, parentVendor: null, parentLabel: null, store: null, hasParent: false, hasChild: true, mode: 'std' },
+  parentOnly: { notch: T.notchParentOnly, parentVendor: 'apple', parentLabel: T.startHere, store: T.ownOsStore, hasParent: true, hasChild: false, mode: 'std' },
+  pc: { notch: T.notchPc, mode: 'pc' },
+  team: { notch: T.notchTeam, parentVendor: null, parentLabel: null, store: T.representativeStore, hasParent: false, hasChild: false, mode: 'team' },
+  billingWarn: { notch: T.notchBillingWarn, mode: 'billingWarn' },
+  recover: { notch: T.notchRecover, mode: 'recover' },
+};
+
+// Re-rendering replaces the focused button; give focus to the screen so a keyboard user keeps their place.
+function render() {
+  const sc = document.getElementById('screen');
+  const had = sc.contains(document.activeElement);
+  renderInner();
+  if (had) sc.focus({ preventScroll: true });
+}
+function bindName() { return state.bindProvider === 'apple' ? 'Apple' : 'Google'; }
+function copyCode(btn) {
+  const t = document.querySelector('#screen code').textContent;
+  const done = () => { btn.textContent = T.copied; setTimeout(() => { btn.textContent = T.copy; }, 2500); };
+  if (navigator.clipboard) navigator.clipboard.writeText(t).then(done, done); else done();
+}
+function renderInner() {
+  const d = DEV[state.dev];
+  document.getElementById('notch').textContent = d.notch;
+  const sc = document.getElementById('screen');
+  const ex = document.getElementById('explain');
+
+  if (d.mode === 'team') { renderTeam(sc, ex); return; }
+  if (d.mode === 'pc') { renderPc(sc, ex); return; }
+  if (d.mode === 'billingWarn') { renderBillingWarn(sc, ex); return; }
+  if (d.mode === 'recover') { renderRecover(sc, ex); return; }
+
+  if (!d.hasParent && state.step === 'l1') state.step = 'l2';
+
+  if (state.step === 'l1') {
+    sc.innerHTML = `
+      <div class="app-title">${T.appName}</div>
+      <p class="screen-sub">${T.l1Sub}</p>
+      <button class="btn parent" onclick="goParent()">${d.parentLabel}</button>
+      <div class="hint" style="background:var(--ok-bg);border-color:#B9DCC6;color:var(--ok);text-align:center;font-size:11px">${T.l1FreeMonth}</div>
+      ${d.hasChild ? `
+        <div class="divider">${T.alreadyOther}</div>
+        <button class="btn child" onclick="goLayer2()">${T.joinAsChild}</button>
+      ` : `<div class="hint">${T.noChildHint}</div>`}
+      <div class="hint" style="font-size:10.5px;margin-top:10px">${footnote()}</div>
+    `;
+    ex.innerHTML = `
+      <span class="pill p1">${T.l1Pill}</span>
+      <h3>${T.points}</h3>
+      <ul>
+        <li>${T.l1Li1.replaceAll('{store}', d.store)}</li>
+        <li>${T.l1Li2}</li>
+        <li>${T.l1Li3}</li>
+        <li>${T.l1Li4}</li>
+        <li>${d.hasChild ? T.l1Li5Child : T.l1Li5NoChild}</li>
+      </ul>
+    `;
+  } else if (state.step === 'parentStore') {
+    sc.innerHTML = `
+      <div class="app-title">${d.store}</div>
+      <p class="screen-sub">${T.storeSub}</p>
+      <div class="hint" style="text-align:center"><b>${T.storeChecking}</b><br><span style="color:var(--muted)">${T.storeCheckingNote}</span></div>
+      <button class="btn done" onclick="state.step='parentDone';render()">${T.storeBuy.replaceAll('{store}', d.store)}</button>
+      <button class="btn ghost" onclick="reset()">${T.cancel}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill ok">${T.storePill}</span>
+      <h3>${T.points}</h3>
+      <ul>
+        <li>${T.storeLi1}</li>
+        <li>${T.storeLi2}</li>
+      </ul>
+    `;
+  } else if (state.step === 'settings') {
+    sc.innerHTML = `
+      <div class="app-title">${T.settings}</div>
+      <p class="screen-sub">${T.settingsSub}</p>
+      <button class="btn child" onclick="state.step='bindSignIn';render()">${T.settingsAdd}</button>
+      <button class="btn ghost" onclick="state.step='manage';render()">${T.settingsManage}</button>
+      <button class="btn ghost" onclick="state.step='parentDone';render()">${T.back}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill p2">${T.settingsPill}</span>
+      <h3>${T.settingsH}</h3>
+      <ul>
+        <li>${T.settingsLi1}</li>
+        <li>${T.settingsLi2}</li>
+      </ul>
+    `;
+  } else if (state.step === 'manage') {
+    sc.innerHTML = `
+      <div class="app-title">${T.manageTitle}</div>
+      <p class="screen-sub">${T.manageSub}</p>
+      <div class="hint">${T.manageDevices}</div>
+      <button class="btn ghost" onclick="state.step='manageDone';render()">${T.manageSignOut}</button>
+      <button class="btn ghost" onclick="state.step='manageStore';render()">${T.manageOpenStore.replaceAll('{store}', d.store)}</button>
+      <button class="btn ghost" onclick="state.step='settings';render()">${T.backToSettings}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill p2">${T.managePill}</span>
+      <h3>${T.points}</h3>
+      <ul>
+        <li>${T.manageLi1}</li>
+        <li>${T.manageLi2}</li>
+      </ul>
+    `;
+  } else if (state.step === 'manageDone' || state.step === 'manageStore') {
+    sc.innerHTML = `
+      <div class="app-title">${state.step === 'manageDone' ? T.manageDoneTitle : T.manageStoreTitle.replaceAll('{store}', d.store)}</div>
+      <p class="screen-sub">${state.step === 'manageDone' ? T.manageDoneSub : T.manageStoreSub}</p>
+      <button class="btn ghost" onclick="state.step='manage';render()">${T.back}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill ok">${T.manageResultPill}</span>
+      <h3>${T.points}</h3>
+      <ul>
+        <li>${state.step === 'manageDone' ? T.manageDoneLi : T.manageStoreLi}</li>
+      </ul>
+    `;
+  } else if (state.step === 'bindSignIn') {
+    sc.innerHTML = `
+      <div class="app-title">${T.bindTitle}</div>
+      <p class="screen-sub">${T.bindSub}</p>
+      <button class="btn apple" onclick="state.bindProvider='apple';state.step='bindDone';render()">${T.signInApple}</button>
+      <button class="btn google" onclick="state.bindProvider='google';state.step='bindDone';render()">${T.signInGoogle}</button>
+      <button class="btn ghost" onclick="state.step='settings';render()">${T.backToSettings}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill p2">${T.bindPill}</span>
+      <h3>${T.points}</h3>
+      <ul>
+        <li>${T.bindLi1}</li>
+        <li>${T.bindLi2}</li>
+      </ul>
+    `;
+  } else if (state.step === 'bindDone') {
+    sc.innerHTML = `
+      <div class="app-title">${T.bindTitle}</div>
+      <p class="screen-sub">${T.bindDoneSub.replaceAll('{provider}', bindName())}</p>
+      <div class="hint" style="background:var(--ok-bg);border-color:#B9DCC6;color:var(--ok)">${T.bindDoneHint.replaceAll('{provider}', bindName())}</div>
+      <div class="qr-box"><div class="qr-inner">${T.scan}</div></div>
+      <div class="hint">${T.bindPasteHint}</div>
+      <div class="input-mock"><input type="text" aria-label="${T.childCodeLabel}" placeholder="${T.childCodePlaceholder}" autocomplete="off"></div>
+      <button class="btn done" onclick="state.step='parentDone';render()">${T.bindApprove}</button>
+      <button class="btn ghost" onclick="state.step='parentDone';render()">${T.back}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill ok">${T.bindDonePill}</span>
+      <h3>${T.apiCalled}</h3>
+      <ul>
+        <li>${T.bindDoneLi1}</li>
+        <li>${T.bindDoneLi2}</li>
+      </ul>
+    `;
+  } else if (state.step === 'parentDone') {
+    sc.innerHTML = `
+      <div class="app-title">${T.parentDoneTitle}</div>
+      <p class="screen-sub">${T.parentDoneSub}</p>
+      <div class="hint" style="background:var(--ok-bg);border-color:#B9DCC6;color:var(--ok)">
+        ${T.parentDoneHint1.replaceAll('{store}', d.store)}<br>
+        ${T.parentDoneHint2}
+      </div>
+      <button class="btn child" onclick="state.step='settings';render()">${T.openSettings}</button>
+      <button class="btn ghost" onclick="reset()">${T.backToFirst}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill ok">${T.parentDonePill}</span>
+      <h3>${T.apiCalled}</h3>
+      <ul>
+        <li>${T.parentDoneLi1}</li>
+        <li>${T.parentDoneLi2}</li>
+        <li>${T.parentDoneLi3}</li>
+      </ul>
+    `;
+  } else if (state.step === 'l2') {
+    sc.innerHTML = `
+      <div class="app-title">${d.hasParent ? T.joinFromOther : T.appNameChild}</div>
+      <p class="screen-sub">${d.hasParent ? T.l2Sub : T.l2SubNoStore}</p>
+      <button class="btn apple" onclick="goQr('apple')">${T.joinApple}</button>
+      <button class="btn google" onclick="goQr('google')">${T.joinGoogle}</button>
+      ${d.hasParent ? `
+        <button class="btn ghost" onclick="reset()">${T.backToL1}</button>
+      ` : ''}
+    `;
+    ex.innerHTML = `
+      <span class="pill p2">${d.hasParent ? T.l2Pill : T.l2PillNoStore}</span>
+      <h3>${T.points}</h3>
+      <ul>
+        <li>${T.l2Li1}</li>
+        <li>${T.l2Li2}</li>
+        <li>${T.l2Li3}</li>
+        <li>${T.l2Li4}</li>
+      </ul>
+    `;
+  } else if (state.step === 'qr') {
+    const pName = state.provider === 'apple' ? 'Apple' : 'Google';
+    sc.innerHTML = `
+      <div class="app-title">${T.qrTitle}</div>
+      <p class="screen-sub">${T.qrSub.replaceAll('{provider}', pName)}</p>
+      <div class="qr-box"><div class="qr-inner">QR</div></div>
+      <div class="hint">${T.qrHint1}</div>
+      <div class="hint">${T.qrHint2}<br><code style="user-select:all">https://login-billing.kitepon.dev/join/…#lbc1:…</code></div>
+      <button class="btn ghost" onclick="copyCode(this)">${T.copy}</button>
+      <button class="btn done" onclick="goJoined()">${T.qrSimulate}</button>
+      <button class="btn ghost" onclick="goLayer2()">${T.chooseAgain}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill p2">${T.qrPill}</span>
+      <h3>${T.apiCalled}</h3>
+      <ul>
+        <li>${state.dev === 'web'
+          ? T.qrLi1Web.replaceAll('{providerId}', state.provider)
+          : T.qrLi1.replaceAll('{providerId}', state.provider)}</li>
+        <li>${T.qrLi2.replaceAll('{provider}', pName)}</li>
+      </ul>
+    `;
+  } else if (state.step === 'joined') {
+    sc.innerHTML = `
+      <div class="app-title">${T.joinedTitle}</div>
+      <p class="screen-sub">${T.joinedSub}</p>
+      <div class="hint" style="background:var(--ok-bg);border-color:#B9DCC6;color:var(--ok)">
+        ${T.joinedHint}
+      </div>
+      <button class="btn ghost" onclick="reset()">${T.backToFirst}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill ok">${T.joinedPill}</span>
+      <h3>${T.apiCalled}</h3>
+      <ul>
+        <li>${T.joinedLi1}</li>
+        <li>${T.joinedLi2}</li>
+      </ul>
+    `;
+  }
+}
+
+function renderTeam(sc, ex) {
+  if (state.step === 'l1') {
+    sc.innerHTML = `
+      <div class="app-title">${T.teamTitle}</div>
+      <p class="screen-sub">${T.teamSub}</p>
+      <button class="btn team" onclick="goTeam('create')">${T.teamCreateBtn}</button>
+      <div class="divider">${T.teamInvited}</div>
+      <button class="btn team-sub" onclick="goTeam('join')">${T.teamJoinBtn}</button>
+      <button class="btn ghost" onclick="goTeam('recover')">${T.teamRecoverBtn}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill p4">${T.teamPill}</span>
+      <h3>${T.teamH}</h3>
+      <ul>
+        <li>${T.teamLi1}</li>
+        <li>${T.teamLi2}</li>
+        <li>${T.teamLi3}</li>
+      </ul>
+    `;
+  } else if (state.step === 'teamCreate') {
+    sc.innerHTML = `
+      <div class="app-title">${T.teamCreateTitle}</div>
+      <p class="screen-sub">${T.teamCreateSub}</p>
+      <div class="input-mock">${T.usernameExample}</div>
+      <button class="btn apple" onclick="goTeam('done')">${T.createApple}</button>
+      <button class="btn google" onclick="goTeam('done')">${T.createGoogle}</button>
+      <button class="btn ghost" onclick="goTeam('done')">${T.createPassword}</button>
+      <button class="btn ghost" onclick="reset()">${T.backToEntrance}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill p4">${T.teamCreatePill}</span>
+      <h3>${T.points}</h3>
+      <ul>
+        <li>${T.teamCreateLi1}</li>
+        <li>${T.teamCreateLi2}</li>
+      </ul>
+    `;
+  } else if (state.step === 'teamJoin') {
+    sc.innerHTML = `
+      <div class="app-title">${T.teamJoinTitle}</div>
+      <p class="screen-sub">${T.teamJoinSub}</p>
+      <div class="input-mock">${T.usernameUnique}</div>
+      <button class="btn apple" onclick="goTeam('done')">${T.teamJoinApple}</button>
+      <button class="btn google" onclick="goTeam('done')">${T.teamJoinGoogle}</button>
+      <button class="btn ghost" onclick="goTeam('done')">${T.teamJoinPassword}</button>
+      <button class="btn ghost" onclick="reset()">${T.backToEntrance}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill p4">${T.teamJoinPill}</span>
+      <h3>${T.points}</h3>
+      <ul>
+        <li>${T.teamJoinLi}</li>
+      </ul>
+    `;
+  } else if (state.step === 'teamRecover') {
+    sc.innerHTML = `
+      <div class="app-title">${T.teamRecoverTitle}</div>
+      <p class="screen-sub">${T.teamRecoverSub}</p>
+      <div class="input-mock">${T.username}</div>
+      <button class="btn apple" onclick="goTeam('done')">${T.recoverApple}</button>
+      <button class="btn google" onclick="goTeam('done')">${T.recoverGoogle}</button>
+      <button class="btn ghost" onclick="goTeam('done')">${T.recoverPassword}</button>
+      <button class="btn ghost" onclick="reset()">${T.backToEntrance}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill p4">${T.teamRecoverPill}</span>
+      <h3>${T.points}</h3>
+      <ul>
+        <li>${T.teamRecoverLi}</li>
+      </ul>
+    `;
+  } else {
+    sc.innerHTML = `
+      <div class="app-title">${T.teamDoneTitle}</div>
+      <p class="screen-sub">${T.teamDoneSub}</p>
+      <div class="hint" style="background:var(--ok-bg);border-color:#B9DCC6;color:var(--ok)">
+        ${T.teamDoneHint}
+      </div>
+      <button class="btn ghost" onclick="reset()">${T.backToEntrance}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill ok">${T.teamDonePill}</span>
+      <h3>${T.points}</h3>
+      <ul>
+        <li>${T.teamDoneLi}</li>
+      </ul>
+    `;
+  }
+}
+
+const PC = { direct: T.pcDirect, steam: 'Steam', msstore: 'Microsoft Store' };
+function pcSet(k, v) { state.pc = Object.assign({ ch: 'direct', st: 'trial' }, state.pc, { [k]: v }); if (k === 'ch') state.pc.st = 'trial'; render(); }
+function renderPc(sc, ex) {
+  const p = Object.assign({ ch: 'direct', st: 'trial' }, state.pc);
+  const chBtns = Object.keys(PC).map(k => '<button class="btn ' + (k === p.ch ? 'parent' : 'ghost') + '" aria-pressed="' + (k === p.ch) + '" ' + (k === p.ch ? 'disabled ' : '') + 'onclick="pcSet(\'ch\',\'' + k + '\')">' + PC[k] + '</button>').join('');
+  const stLine = p.st === 'owned' ? '<div class="hint" style="background:var(--ok-bg);border-color:#B9DCC6;color:var(--ok)">' + T.pcOwned + '</div>'
+    : p.st === 'expired' ? '<div class="hint" style="background:var(--warn-bg);border-color:#F1C9A6;color:var(--warn)">' + T.pcExpired + '</div>'
+    : '<div class="hint">' + T.pcTrial + '</div>';
+  let actions = '';
+  if (p.st !== 'owned') {
+    if (p.ch === 'direct') actions = '<div class="hint" style="font-size:11px">' + T.pcDirectNote + '</div><button class="btn done" onclick="pcSet(\'st\',\'owned\')">' + T.pcOpenBuy + '</button><div class="input-mock"><input type="text" aria-label="' + T.pcLicenseLabel + '" placeholder="' + T.pcLicensePlaceholder + '" autocomplete="off"></div><button class="btn child" onclick="pcSet(\'st\',\'owned\')">' + T.pcActivate + '</button>';
+    else if (p.ch === 'steam') actions = '<button class="btn done" onclick="pcSet(\'st\',\'owned\')">' + T.pcBuySteam + '</button><div class="hint" style="font-size:11px">' + T.pcSteamNote + '</div>';
+    else actions = '<button class="btn done" onclick="pcSet(\'st\',\'owned\')">' + T.pcBuyMs + '</button><div class="hint" style="font-size:11px">' + T.pcMsNote + '</div>';
+    actions += '<button class="btn ghost" onclick="pcSet(\'st\',\'' + (p.st === 'expired' ? 'trial' : 'expired') + '\')">' + (p.st === 'expired' ? T.pcBackToTrial : T.pcSeeExpired) + '</button>';
+  } else actions = '<button class="btn ghost" onclick="pcSet(\'st\',\'trial\')">' + T.pcReset + '</button>';
+  sc.innerHTML = '<div class="app-title">' + T.pcAppName + '</div><p class="screen-sub">' + T.pcSub + '</p><div class="tabs" role="group" aria-label="' + T.pcChannelLabel + '" style="flex-direction:column;margin:0">' + chBtns + '</div>' + stLine + actions;
+  ex.innerHTML = `
+      <span class="pill p5">${T.pcPill}</span>
+      <h3>${T.points}</h3>
+      <ul>
+        <li>${T.pcLi1}</li>
+        <li>${T.pcLi2}</li>
+        <li>${T.pcLi3}</li>
+        <li>${T.pcLi4}</li>
+      </ul>
+    `;
+}
+
+function renderBillingWarn(sc, ex) {
+  const p2 = state.pattern === 2;
+  if (state.step === 'l1') {
+    sc.innerHTML = `
+      <div class="app-title">${T.appName}</div>
+      <p class="screen-sub">${T.warnSub}</p>
+      <button class="btn parent" onclick="state.step='bought';render()">${T.startHere}</button>
+      <div class="divider">${T.alreadyOther}</div>
+      <button class="btn child" onclick="state.step='joinInfo';render()">${T.warnJoin}</button>
+      <div class="hint" style="font-size:10.5px;margin-top:10px">${footnote()}</div>
+    `;
+    ex.innerHTML = `
+      <span class="pill warn">${p2 ? T.warnPillP2 : T.warnPillP1}</span>
+      <h3>${T.warnH}</h3>
+      <ul>
+        <li>${T.warnLi1}</li>
+        <li>${T.warnLi2}</li>
+        ${p2
+          ? '<li>' + T.warnLiP2 + '</li>'
+          : '<li>' + T.warnLiP1 + '</li>'}
+        <li>${T.warnLi3}</li>
+        <li>${T.warnLi4}</li>
+      </ul>
+    `;
+  } else if (state.step === 'joinInfo') {
+    sc.innerHTML = `
+      <div class="app-title">${T.joinFromOther}</div>
+      <p class="screen-sub">${T.joinInfoSub}</p>
+      <div class="hint">${T.joinInfoHint}</div>
+      <button class="btn ghost" onclick="reset()">${T.backToL1}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill p2">${T.joinInfoPill}</span>
+      <h3>${T.points}</h3>
+      <ul>
+        <li>${T.joinInfoLi}</li>
+      </ul>
+    `;
+  } else {
+    sc.innerHTML = `
+      <div class="app-title">${T.boughtTitle}</div>
+      <p class="screen-sub">${T.boughtSub}</p>
+      <div class="hint" style="background:var(--ok-bg);border-color:#B9DCC6;color:var(--ok)">
+        ${T.boughtHint}
+      </div>
+      <button class="btn ghost" onclick="reset()">${T.backToFirst}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill ok">${T.boughtPill}</span>
+      <h3>${T.points}</h3>
+      <ul>
+        <li>${T.boughtLi}</li>
+      </ul>
+    `;
+  }
+}
+
+function renderRecover(sc, ex) {
+  if (state.step === 'l1') {
+    sc.innerHTML = `
+      <div class="app-title">${T.recTitle}</div>
+      <p class="screen-sub">${T.recSub}</p>
+      <button class="btn done" onclick="state.step='hoQr';render()">${T.recHandOver}</button>
+      <div class="hint">${T.recHint}</div>
+      <button class="btn child" onclick="state.step='recSignIn';render()">${T.recPromote}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill ok">${T.recPill}</span>
+      <h3>${T.recH}</h3>
+      <ul>
+        <li>${T.recLi1}</li>
+        <li>${T.recLi2}</li>
+      </ul>
+    `;
+  } else if (state.step === 'hoQr') {
+    sc.innerHTML = `
+      <div class="app-title">${T.hoTitle}</div>
+      <p class="screen-sub">${T.hoSub}</p>
+      <div class="qr-box"><div class="qr-inner">QR</div></div>
+      <div class="hint">${T.hoHint}<br><code style="user-select:all">https://login-billing.kitepon.dev/join/…#lbc1:…</code></div>
+      <button class="btn ghost" onclick="copyCode(this)">${T.copy}</button>
+      <button class="btn ghost" onclick="reset()">${T.backToSettings}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill ok">${T.hoPill}</span>
+      <h3>${T.flow}</h3>
+      <ul>
+        <li>${T.hoLi1}</li>
+        <li>${T.hoLi2}</li>
+        <li>${T.hoLi3}</li>
+      </ul>
+    `;
+  } else if (state.step === 'recSignIn') {
+    sc.innerHTML = `
+      <div class="app-title">${T.recSignTitle}</div>
+      <p class="screen-sub">${T.recSignSub}</p>
+      <div class="hint">${T.recSignHint}</div>
+      <button class="btn apple" onclick="state.step='recDone';render()">${T.recSignDone}</button>
+      <button class="btn ghost" onclick="reset()">${T.recSignCancel}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill p2">${T.apiCalled}</span>
+      <h3>${T.recSignH}</h3>
+      <ul>
+        <li>${T.recSignLi1}</li>
+        <li>${T.recSignLi2}</li>
+      </ul>
+    `;
+  } else {
+    sc.innerHTML = `
+      <div class="app-title">${T.recDoneTitle}</div>
+      <p class="screen-sub">${T.recDoneSub}</p>
+      <div class="hint" style="background:var(--ok-bg);border-color:#B9DCC6;color:var(--ok)">
+        ${T.recDoneHint}
+      </div>
+      <button class="btn ghost" onclick="reset()">${T.backToStart}</button>
+    `;
+    ex.innerHTML = `
+      <span class="pill ok">${T.recDonePill}</span>
+      <h3>${T.points}</h3>
+      <ul>
+      </ul>
+    `;
+  }
+}
+
+function goParent() { state.step = 'parentStore'; render(); }
+function goLayer2() { state.step = 'l2'; render(); }
+function goQr(p) { state.provider = p; state.step = 'qr'; render(); }
+function goJoined() { state.step = 'joined'; render(); }
+function goTeam(sub) { state.step = sub === 'create' ? 'teamCreate' : sub === 'join' ? 'teamJoin' : sub === 'recover' ? 'teamRecover' : 'teamDone'; render(); }
+function reset() { state.step = 'l1'; state.provider = null; state.pc = null; render(); }
+
+function selectTab(b) {
+  document.querySelectorAll('.tab').forEach(x => { const on = x === b; x.classList.toggle('active', on); x.setAttribute('aria-selected', on); x.tabIndex = on ? 0 : -1; });
+  state.dev = b.dataset.dev;
+  reset();
+}
+document.getElementById('tabs').addEventListener('click', (e) => {
+  const b = e.target.closest('.tab');
+  if (b) selectTab(b);
+});
+document.getElementById('tabs').addEventListener('keydown', (e) => {
+  const tabs = [...document.querySelectorAll('.tab')];
+  const i = tabs.indexOf(document.activeElement);
+  if (i < 0 || !['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
+  e.preventDefault();
+  const n = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+  tabs[n].focus();
+  selectTab(tabs[n]);
+});
+render();
+</script>
+</body>
+</html>

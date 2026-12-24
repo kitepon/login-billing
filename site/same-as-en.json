@@ -1,0 +1,164 @@
+{
+ "bn": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "ca": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "cs": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "da": [
+  "s.p1.products",
+  "s.p3.products",
+  "js.scan"
+ ],
+ "de": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "el": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "es": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "es-419": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "fi": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "fr": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "fr-CA": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "gu": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "hi": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "hr": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "hu": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "id": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "it": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "kn": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "ko": [
+  "s.p1.products"
+ ],
+ "ml": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "mr": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "ms": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "nb": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "nl": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "pa": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "pl": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "pt-BR": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "pt-PT": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "ro": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "ru": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "sk": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "sl": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "sv": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "ta": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "te": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "th": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "tr": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "uk": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "vi": [
+  "s.p1.products",
+  "s.p3.products"
+ ],
+ "zh-Hans": [
+  "s.p1.products"
+ ],
+ "zh-Hant": [
+  "s.p1.products"
+ ]
+}
