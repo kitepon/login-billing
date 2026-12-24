@@ -20,7 +20,7 @@ Shared login and billing library for kitepon products, to the public contract (v
 | desktop .NET | `desktop/` | C# for Windows and Linux (.NET 10) |
 | pc | `pc/` | Windows x64 standalone one-time-purchase apps (Pattern 5, contract 1.72 section 13): C ABI `login_billing_pc.dll` with C++ and Python wrappers; release asset `login-billing-pc-win64-X.Y.Z.zip`; no account, no server |
 | window broker | `js/src/window-broker` | Node-only socket broker for the key window (npm export `@kitepon/login-billing/window-broker`) |
-| pages | `pages/` | the static site: the Apple return page, `/join/`, the well-known files |
+| pages | `site/`, `pages/` | the static site: the guide pages in 43 locales, the Apple return page, `/join/`, the well-known files |
 
 Diagrams (the source of truth for structure, updated before code): [function diagram](docs/function-diagram.md), [data flow](docs/data-flow.md), [state diagram](docs/state-diagram.md); the wires: [local form](docs/local-form.md), [keyholes](docs/keyholes.md). Test vectors: `vectors/`. The Apple return page: `pages/apple-return.html`, placed at https://login-billing.kitepon.dev/apple-return.
 

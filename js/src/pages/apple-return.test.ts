@@ -1,7 +1,12 @@
 // Contract 1.46: the library's static Apple return page (pages/apple-return.html). It hands the fragment only to 127.0.0.1 on the port and path in state.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
+import { after } from "node:test";
 import { runInNewContext } from "node:vm";
 
 type Posted = { action: string; method: string; fields: Record<string, string> };
@@ -90,20 +95,27 @@ test("1.49 site files: the association files name each product's app and its /jo
   assert.match(join, /親となる端末のカメラで元のQRコードを読み取るか、元の参加コードを親となる端末のアプリに貼り付け/);
 });
 
-test("the root page and the 404 page are static: no program, no form, no request; both link to the guide and the repository", () => {
-  const site = (p: string) => readFileSync(new URL("../../../pages/" + p, import.meta.url), "utf8");
-  for (const p of ["index.html", "404.html"]) {
-    const html = site(p);
+// "/" and "/screen-placement/" are built from site/ (43 locales); the other files are pages/ as they are.
+const built = mkdtempSync(join(tmpdir(), "lb-pages-"));
+execFileSync(process.execPath, [fileURLToPath(new URL("../../../site/build.mjs", import.meta.url)), built]);
+after(() => rmSync(built, { recursive: true, force: true }));
+
+test("the root pages and the 404 page are static: no program, no form, no request; they link to the guide and the repository", () => {
+  for (const p of ["index.html", "de/index.html", "404.html"]) {
+    const html = readFileSync(join(built, p), "utf8");
     assert.doesNotMatch(html, /<(?:script|form|input|svg|canvas|iframe)\b/i, p);
     assert.deepEqual(html.match(/<img\b[^>]*>/g), ['<img src="/assets/kitepon-dev-on-night.png" alt="kitepon.dev" width="93" height="28">'], p);
     assert.match(html, /content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'"/, p);
-    assert.deepEqual(html.match(/<link\b[^>]*>/g), ['<link rel="icon" href="data:,">'], p);
-    assert.deepEqual([...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1]).filter((h) => h !== "data:,"), ["https://kitepon.dev/", "/screen-placement/", "https://github.com/kitepon/login-billing"], p);
+    // the only <link> that loads anything is the empty icon; canonical and alternate make no request
+    assert.deepEqual(html.match(/<link\b(?![^>]*rel="(?:canonical|alternate)")[^>]*>/g), ['<link rel="icon" href="data:,">'], p);
+    const body = html.slice(html.indexOf("<body>")).replace(/<details[\s\S]*<\/details>/, "");
+    const guide = p === "de/index.html" ? "/de/screen-placement/" : "/screen-placement/";
+    assert.deepEqual([...body.matchAll(/href="([^"]+)"/g)].map((m) => m[1]), ["https://kitepon.dev/", guide, "https://github.com/kitepon/login-billing"], p);
   }
 });
 
 test("the wordmark is a file of the site and the brand pages carry no off-brand Tailwind colour", () => {
-  const site = (p: string) => readFileSync(new URL("../../../pages/" + p, import.meta.url));
+  const site = (p: string) => readFileSync(join(built, p));
   assert.equal(site("assets/kitepon-dev-on-night.png").subarray(1, 4).toString(), "PNG");
   for (const p of ["index.html", "404.html", "join/index.html", "screen-placement/index.html"]) {
     const html = site(p).toString("utf8");

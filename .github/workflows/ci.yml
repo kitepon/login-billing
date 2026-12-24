@@ -25,6 +25,7 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm ci
       - run: npm test
+      - run: node --test ../site/build.test.mjs
       - run: node workerd/smoke.mjs
         if: matrix.node == 24
   kotlin:

@@ -190,7 +190,7 @@ Releases are development releases until real devices have run them; the release 
 - .NET: `android/dotnet/build.sh` (dotnet 10 with the android workload) and `desktop/build.sh`.
 - Swift: `swift test` on a Mac (no signing).
 
-The repository layout: `js/src/server`, `js/src/web`, `apple/`, `android/core`, `android/android`, `android/dotnet`, `desktop/`, `pages/` (the static site), `vectors/`, `docs/`. `docs/architecture/modules/*/module.json` maps each file to a module and its provided and used ports. See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+The repository layout: `js/src/server`, `js/src/web`, `apple/`, `android/core`, `android/android`, `android/dotnet`, `desktop/`, `site/` and `pages/` (the static site: 43-locale templates and the files copied as they are), `vectors/`, `docs/`. `docs/architecture/modules/*/module.json` maps each file to a module and its provided and used ports. See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 
 ## License
 [MIT](LICENSE) © 2026 kitepon

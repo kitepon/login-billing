@@ -9,7 +9,7 @@ Source: the library's public contract (version 1.76; library 0.31.13). This file
 |---|---|---|---|
 | server (`js/src/server`, npm export `./server`) | the product's server process (Node >= 22 or workerd) | keyholes (`createKeyholes`: start, accept, admit, me, others, leave, recovery, recover; 1.57: admit takes a browser's key as a child, me answers a key's entry and role), teams (`createTeams`, 1.64), data sets (`createDataSets`, 12.10) and the key window (`keyWindow`) | checks a payment; keyholes check no sign-in (a team checks an identity token at join, claim, recovery, cancel and re-key, 12.0 D2); keeps a pass, a customer or a purchase; writes anything but keyholes, team records (`team:`, `member:`, `name:` and the others of docs/team.md) and data-set records (`dset:`) through the product's store; logs anything |
 | web (`js/src/web`, npm export `./web`; dependency qrcode-generator 2.0.4; 1.57) | a browser (the product's web page; WebCrypto, IndexedDB, fetch) | the browser device: its non-extractable P-256 key per account in a KeyStore, the lbw1 QR (text and SVG), the browser sign-in as a same-tab redirect (1.67: Google's OAuth page and Apple's authorize page, the token back in the URL fragment; no popup, no Apple script), signed requests (`header`, `me`, `leave`) | sends the identity token to any server (it goes only in the QR, on the screen); opens a popup; makes a key that can be read out; holds a pass, a payment or a purchase; logs a token, subject, key or signature |
-| pages (`pages/`) | a static host (deployed by `tools/apple-return/deploy.sh` in Purika's project, not in this repository) | `index.html`, `404.html`, `assets/`, `apple-return.html`, `join/index.html` (browser fallback for join and return links), `screen-placement/index.html` (the screen-placement guideline of docs/screen-placement.md as a static demo; its one inline script only switches views and makes no request), `.well-known/apple-app-site-association`, `.well-known/assetlinks.json`, `_headers`, `_redirects` | runs a program on a server; sees a token (it stays in the URL fragment) |
+| pages (`site/` sources, `pages/` static files) | a static host; `node site/build.mjs <out>` writes the whole site, `tools/apple-return/deploy.sh` in Purika's project (not in this repository) publishes it | `site/templates/` (one per page), `site/catalog/<locale>.json` (43 LTR locales, one key tree), `site/locales.mjs`, `site/build.mjs`; `pages/`: `404.html`, `assets/`, `apple-return.html`, `join/index.html` (browser fallback for join and return links), `.well-known/apple-app-site-association`, `.well-known/assetlinks.json`, `_headers`, `_redirects`. Built from the templates: `/` and `/screen-placement/` (the screen-placement guideline of docs/screen-placement.md as a static demo; its one inline script only switches views and makes no request) in `ja` (unprefixed) and `/<locale>/…` for the other 42, and `sitemap.xml` | runs a program on a server; sees a token (it stays in the URL fragment); detects, redirects or remembers a visitor's language (the switcher is plain links) |
 | apple (`apple/`) | iPhone / iPad / Mac app | the local form (Apple or Google sign-in, request QR, answer, the phone's own StoreKit purchase), keyholes client and device keys (Keychain), the QR scanner (iOS), the local record | offers any other sign-in; logs a token, subject, e-mail, name or store proof |
 | android core (`android/core`) | JVM (Android and Linux Kotlin clients) | the local form (checks, QR, listener, connector, phone), keyholes client and device keys (memory, file), the HTTP transport of the keyholes client (`WireClient`), the local record store (`PassStore`, `LibraryFiles`), Google's desktop flow | uses Android APIs; logs or puts a token, subject, e-mail, name or purchase token into an error |
 | android (`android/android`) | Android app | Credential Manager Google sign-in, Play purchase of the local form, ACCESS_LOCAL_NETWORK, AndroidKeyStore device keys, Keystore-sealed record store, the QR scanner | offers any other sign-in |
@@ -173,3 +173,20 @@ Entry points: `check` (every channel), `purchase` (msstore only; the other chann
 
 ## Owner map
 The machine-readable owner map is docs/architecture/modules/*/module.json (one per part above, plus spec for docs and vectors). Each lists source paths, provided ports and used ports; who-owns.mjs --check (shared assign-owner tool) must report no unmatched use. No code or wire changes.
+
+## Site build (pages)
+
+```
+site/templates/*.html + site/catalog/<locale>.json + site/locales.mjs
+        |
+        v
+   site/build.mjs <out>  <--- pages/ (copied byte for byte)
+        |
+        v
+   <out>: ja at / and /screen-placement/, 42 locales at /<locale>/..., sitemap.xml, the pages/ files
+        |
+        v
+   tools/apple-return/deploy.sh <out>  (replaces the whole site)
+```
+
+Contract: URL = locale prefix (none for ja) + page path. Each built page carries `lang`, `dir="ltr"`, its own `canonical`, 43 `hreflang` plus `x-default` (the ja URL), `og:locale` and a switcher to the same page in every locale. A catalog with a missing, extra or empty key, or one whose markup differs from ja, fails the build, so nothing partial is published. `site/build.test.mjs` (CI) checks the key trees, untranslated leaks, arrow glyphs in links, and that the fixed `pages/` files arrive unchanged.

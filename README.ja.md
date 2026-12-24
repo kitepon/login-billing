@@ -190,7 +190,7 @@ sha256sum kitepon-login-billing-X.Y.Z.tgz
 - .NET: `android/dotnet/build.sh`（android ワークロード入りの dotnet 10）と `desktop/build.sh`。
 - Swift: Mac で `swift test`（署名なし）。
 
-リポジトリの構成: `js/src/server`、`js/src/web`、`apple/`、`android/core`、`android/android`、`android/dotnet`、`desktop/`、`pages/`（静的サイト）、`vectors/`、`docs/`。`docs/architecture/modules/*/module.json` が、各ファイルをモジュールとその提供・利用ポートに対応づけます。プルリクエストの前に [CONTRIBUTING.md](CONTRIBUTING.md) を読んでください。
+リポジトリの構成: `js/src/server`、`js/src/web`、`apple/`、`android/core`、`android/android`、`android/dotnet`、`desktop/`、`site/` と `pages/`（静的サイト: 43言語の雛形と、そのまま配るファイル）、`vectors/`、`docs/`。`docs/architecture/modules/*/module.json` が、各ファイルをモジュールとその提供・利用ポートに対応づけます。プルリクエストの前に [CONTRIBUTING.md](CONTRIBUTING.md) を読んでください。
 
 ## ライセンス
 [MIT](LICENSE) © 2026 kitepon
