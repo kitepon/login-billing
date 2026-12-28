@@ -123,6 +123,21 @@ struct TeamServerE2ETests {
         #expect(try await old.me(joined.team).entry == joined.entry)
     }
 
+    @Test func aSelfOnlyDeviceAddLinkRecoversAndNeverJoins() async throws {
+        let w = try World()
+        defer { w.stop() }
+        let old = try w.device().client
+        let proof = TeamProof.provider(.apple, signIn: { nonce in try await w.token("same-account", nonce, provider: "apple") })
+        let joined = try await old.create("Alice", proof: proof)
+        let link = "https://app.example.com/add#lbs1:\(joined.team).\(try await old.authorizeReplacement(joined.team))"
+        let fresh = try w.device().client
+        #expect(await errorCode { _ = try await fresh.join(link, name: "Alice", proof: proof) } == "qr_invalid")
+        #expect(try await fresh.recover(link, name: "Alice", proof: proof).entry == joined.entry)
+        #expect(try await fresh.me(joined.team).entry == joined.entry)
+        let another = try w.device().client
+        #expect(await errorCode { _ = try await another.recover(link, name: "Alice", proof: proof) } == "replacement_invalid")
+    }
+
     @Test func createInviteAndQrThenJoinByTheQrAndByTheSamePhoneLink() async throws {
         let w = try World(); defer { w.stop() }
         let alice = try w.device()

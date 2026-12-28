@@ -145,6 +145,17 @@ public struct TeamInviteLink: Equatable, Sendable {
     }
 }
 
+/// The self-only device-add link (12.3): <the product's page URL>#lbs1:<team>.<replacement>, or bare lbs1:
+public struct TeamSelfDeviceLink: Equatable, Sendable {
+    public let team: String
+    public let replacement: String
+
+    public static func parse(_ text: String) throws -> TeamSelfDeviceLink {
+        guard let (team, replacement) = TeamTexts.link(text, tag: "lbs1:") else { throw LoginBillingError(code: "qr_invalid") }
+        return TeamSelfDeviceLink(team: team, replacement: replacement)
+    }
+}
+
 public enum TeamRole: String, Codable, Equatable, Sendable { case representative, administrator, member }
 public enum TeamProvider: String, Sendable { case google, apple }
 
@@ -339,6 +350,7 @@ public final class TeamClient: @unchecked Sendable {
 
     public static func parseTeamLink(_ text: String) throws -> TeamLink { try TeamLink.parse(text) }
     public static func parseInvite(_ text: String) throws -> TeamInviteLink { try TeamInviteLink.parse(text) }
+    public static func parseSelfDeviceLink(_ text: String) throws -> TeamSelfDeviceLink { try TeamSelfDeviceLink.parse(text) }
 
     // MARK: new memberships
 
@@ -383,15 +395,19 @@ public final class TeamClient: @unchecked Sendable {
 
     /// A new device of an existing member: the name and the proof open R, which signs this device's key in. Answers the team and the member's entry.
     /// 12.3 (0.27.1): with `removeOthers` R also signs keys/others before it is wiped (a lost device): the server holds it for recoveryHoldHours after this recovery, an older device can cancel it, and the device recovered here stays.
+    /// `link` is what `join` takes, or (1.77) the member's own lbs1 link from a surviving device.
     public func recover(_ link: String, name: String, proof: TeamProof, removeOthers: Bool = false) async throws -> TeamEntry {
+        if let own = try? TeamSelfDeviceLink.parse(link) {
+            return try await recoverWith(own.team, name: name, proof: proof, removeOthers: removeOthers) { _ in ("replacement", own.replacement) }
+        }
         let l = try await linkOf(link)
         return try await recoverWith(l.team, name: name, proof: proof, removeOthers: removeOthers) { _ in ("q", l.q) }
     }
 
-    /// From a surviving device: authorize a replacement key for this device's own membership.
-    public func authorizeReplacement(_ team: String, key: String) async throws -> String {
+    /// From a surviving device: a replacement reference for this device's own membership, bound to `key` when given; without it the product makes the lbs1 link of it (12.3, 1.77).
+    public func authorizeReplacement(_ team: String, key: String? = nil) async throws -> String {
         struct Answer: Decodable { let replacement: String }
-        let answer: Answer = try await signed(team, "team/recover/authorize", ["team": team, "key": key])
+        let answer: Answer = try await signed(team, "team/recover/authorize", key.map { ["team": team, "key": $0] } ?? ["team": team])
         guard Binding.fromCanonicalB64u(answer.replacement)?.count == 16 else { throw LoginBillingError(code: "bad_response") }
         return answer.replacement
     }

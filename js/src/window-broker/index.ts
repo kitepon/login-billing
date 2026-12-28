@@ -18,14 +18,14 @@ const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64");
 export function brokerWindow(o: BrokerOptions): KeyWindow {
   function call(op: "wrap" | "unwrap", name: string, data: Uint8Array, aad: string): Promise<Uint8Array> {
     return new Promise((resolve, reject) => {
-      const fail = (code: "window_denied" | "window_unavailable") => reject(new TeamError(code));
+      const fail = (code: "window_denied" | "window_unavailable", errno?: string) => reject(new TeamError(code, undefined, errno));
       const sock = createConnection(o.socket);
       let buf = "", done = false;
       const end = (f: () => void) => { if (done) return; done = true; clearTimeout(timer); sock.destroy(); f(); };
-      const timer = setTimeout(() => end(() => fail("window_unavailable")), o.timeoutMs ?? 5000);
+      const timer = setTimeout(() => end(() => fail("window_unavailable", "ETIMEDOUT")), o.timeoutMs ?? 5000);
       sock.setEncoding("utf8");
       sock.on("connect", () => sock.write(JSON.stringify({ op, name, data: b64(data), aad }) + "\n"));
-      sock.on("error", () => end(() => fail("window_unavailable")));
+      sock.on("error", (e: Error & { code?: unknown }) => end(() => fail("window_unavailable", typeof e.code === "string" && /^[A-Z0-9_]{1,32}$/.test(e.code) ? e.code : undefined)));
       sock.on("close", () => end(() => fail("window_unavailable")));
       sock.on("data", (chunk: string) => {
         buf += chunk;

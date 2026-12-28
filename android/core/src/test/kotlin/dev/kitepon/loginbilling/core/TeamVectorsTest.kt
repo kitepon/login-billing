@@ -152,6 +152,17 @@ class TeamVectorsTest {
         }
     }
 
+    @Test fun selfDeviceLinksAreTakenOrRefusedAsTheCasesSayAndNeverGoToJoin() {
+        for (case in c["links"]!!.jsonObject["lbs1"]!!.jsonArray.map { it.jsonObject }) {
+            val text = case.s("text")
+            val ok = case.s("ok") == "true"
+            if (ok) parseSelfDeviceLink(text).let { assertEquals(text, case.s("team") to case.s("replacement"), it.team to it.replacement) }
+            else assertEquals(text, "qr_invalid", codeOf { parseSelfDeviceLink(text) })
+            assertEquals(text, ok, isSelfDeviceQR(text))
+            if (ok) { assertTrue(text, isLibraryQR(text)); assertFalse(text, isTeamQR(text)) }
+        }
+    }
+
     @Test fun tokenNoncesOfEveryOp() {
         val rows = c["tokenNonces"]!!.jsonArray.map { it.jsonObject }
         assertEquals(listOf("create", "join", "recover", "cancel", "rekey"), rows.map { it.s("op") })

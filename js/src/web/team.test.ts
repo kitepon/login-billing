@@ -5,7 +5,7 @@ import { createECDH, createHash, createPublicKey, pbkdf2Sync, verify as nodeVeri
 import { BrowserError } from "./codec.js";
 import { JOIN } from "./device.js";
 import { asked as askedUrl, fakeHost, fakeIndexedDb, giveToken, type FakeHost } from "./host.test.js";
-import { InvitePage, IndexedDbTeamKeyStore, MemoryTeamKeyStore, TeamDevice, deriveKeys, gcmOpen, gcmSeal, nameHashOf, normName, openRecord, parseInvite, parseTeamLink, providerKenc, recordVersion, sealRecord, signAdd, tokenNonce, untilText, addText, wrapR, deviceLabel, type StoredTeamKey, type TeamProof } from "./team.js";
+import { InvitePage, IndexedDbTeamKeyStore, MemoryTeamKeyStore, TeamDevice, deriveKeys, gcmOpen, gcmSeal, nameHashOf, normName, openRecord, parseInvite, parseSelfDeviceLink, parseTeamLink, providerKenc, recordVersion, sealRecord, signAdd, tokenNonce, untilText, addText, wrapR, deviceLabel, type StoredTeamKey, type TeamProof } from "./team.js";
 
 type J = Record<string, any>;
 const V = JSON.parse(readFileSync(new URL("../../../vectors/team/cases.json", import.meta.url), "utf8")) as J;
@@ -44,7 +44,7 @@ function server(o: { dk?: { n: number; key: string }[]; until?: J | null; reps?:
   const checkOf = (b: J, op: string, k: string, n: string, kind: string, v: string) => {
     if (kind === "password") return b64u(sha(Buffer.from(b.kauth, "base64url")));
     const payload = JSON.parse(Buffer.from(b.token.split(".")[1], "base64url").toString());
-    if (payload.nonce !== b64u(sha("lbt1|" + op + "|" + (b.q ?? n) + "|" + k))) fail(401, "token_invalid");
+    if (payload.nonce !== b64u(sha("lbt1|" + op + "|" + (b.q ?? b.replacement ?? n) + "|" + k))) fail(401, "token_invalid");
     return b64u(sha("lbt1/id|" + APP + "|" + v + "|" + kind + ":" + payload.sub));
   };
   const addOk = (b: J, k: string) => {
@@ -201,7 +201,8 @@ test("vectors: the lbd1 record with the fixed nonce, its version, the window blo
   assert.deepEqual(await gcmOpen(unb(w.key), w.aad, unb(w.blob)), unb(w.data));
 });
 
-test("vectors: the lbt1 and lbi1 links are taken exactly as listed", () => {
+test("vectors: the lbt1, lbi1 and lbs1 links are taken exactly as listed", () => {
+  for (const c of V.links.lbs1) assert.deepEqual(parseSelfDeviceLink(c.text), c.ok ? { team: c.team, replacement: c.replacement } : undefined, c.text);
   for (const c of V.links.lbt1) assert.deepEqual(parseTeamLink(c.text), c.ok ? { team: c.team, q: c.q } : undefined, c.text);
   for (const c of V.links.lbi1) assert.deepEqual(parseInvite(c.text), c.ok ? { team: c.team, secret: c.secret } : undefined, c.text);
 });
@@ -697,4 +698,32 @@ test("the team and keys URLs must be https (http only for localhost); header() a
   assert.equal(await dev.header(team, "POST", TEAM_URL + "x", "{}") !== undefined, true);
   assert.equal(await dev.header(team, "POST", "https://evil.example.com/p/team/x", "{}"), undefined);
   assert.equal(await dev.header(team, "POST", "not a url", "{}"), undefined);
+});
+
+test("self-only link (1.77): authorizeReplacement without a key sends the team only; recover and startRecover take lbs1, join and startJoin refuse it", async () => {
+  const a = deviceR();
+  await a.dev.startCreate("alice", ROPT());
+  comeBack(a.host, "sub-a");
+  const { team } = (await a.dev.finishRedirect())!;
+  const reference = b64u(crypto.getRandomValues(new Uint8Array(16)));
+  const own = "https://app.example.com/add#lbs1:" + team + "." + reference;
+  const made: J[] = [];
+  const authorizing = new TeamDevice(APP, a.store, { teamUrl: TEAM_URL, keysUrl: KEYS_URL, fetch: (async (_u: string, init: RequestInit) => { made.push(JSON.parse(init.body as string)); return new Response(JSON.stringify({ replacement: reference })); }) as unknown as typeof fetch });
+  assert.equal(await authorizing.authorizeReplacement(team), reference);
+  assert.deepEqual(made, [{ team }]);
+
+  const b = deviceR(a.srv);
+  assert.equal(await err(b.dev.join(own, "alice", PW)), "link_invalid");
+  assert.equal(await err(b.dev.startJoin(own, "alice", ROPT())), "link_invalid");
+  assert.equal(b.store.kept.size, 0);
+  await b.dev.startRecover(own, "alice", ROPT());
+  assert.deepEqual(a.srv.log.at(-1)!.body.replacement, reference);
+  comeBack(b.host, "sub-a");
+  assert.equal((await b.dev.finishRedirect())!.op, "recover");
+  assert.equal(a.srv.log.at(-2)!.body.replacement, reference);
+  assert.equal(askedUrl(b.host).get("nonce"), b64u(sha("lbt1|recover|" + reference + "|" + (await pubOfD(b.store, team)))));
+
+  const c = device(a.srv);
+  await c.dev.recover(own, "alice", google("sub-a"));
+  assert.deepEqual(Object.keys(a.srv.log.at(-2)!.body), ["team", "replacement", "nameHash", "token"]);
 });

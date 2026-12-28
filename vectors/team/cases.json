@@ -203,6 +203,66 @@
         "text": "#lbi1:EREREREREREREREREREREQ.MzMzMzMzMzMzMzMzMzMzMB",
         "ok": false
       }
+    ],
+    "lbs1": [
+      {
+        "text": "https://app.example.com/add#lbs1:EREREREREREREREREREREQ.MzMzMzMzMzMzMzMzMzMzMw",
+        "ok": true,
+        "team": "EREREREREREREREREREREQ",
+        "replacement": "MzMzMzMzMzMzMzMzMzMzMw"
+      },
+      {
+        "text": "https://login-billing.kitepon.dev/join/dev.example.app#lbs1:EREREREREREREREREREREQ.MzMzMzMzMzMzMzMzMzMzMw",
+        "ok": true,
+        "team": "EREREREREREREREREREREQ",
+        "replacement": "MzMzMzMzMzMzMzMzMzMzMw"
+      },
+      {
+        "text": "https://other.example.net/#lbs1:EREREREREREREREREREREQ.MzMzMzMzMzMzMzMzMzMzMw",
+        "ok": true,
+        "team": "EREREREREREREREREREREQ",
+        "replacement": "MzMzMzMzMzMzMzMzMzMzMw"
+      },
+      {
+        "text": "#lbs1:EREREREREREREREREREREQ.MzMzMzMzMzMzMzMzMzMzMw",
+        "ok": true,
+        "team": "EREREREREREREREREREREQ",
+        "replacement": "MzMzMzMzMzMzMzMzMzMzMw"
+      },
+      {
+        "text": "lbs1:EREREREREREREREREREREQ.MzMzMzMzMzMzMzMzMzMzMw",
+        "ok": true,
+        "team": "EREREREREREREREREREREQ",
+        "replacement": "MzMzMzMzMzMzMzMzMzMzMw"
+      },
+      {
+        "text": "#lbs1:EREREREREREREREREREREQ",
+        "ok": false
+      },
+      {
+        "text": "#lbs1:EREREREREREREREREREREQ.MzMzMzMzMzMzMzMzMzMzMw.MzMzMzMzMzMzMzMzMzMzMw",
+        "ok": false
+      },
+      {
+        "text": "#lbs1:AA.MzMzMzMzMzMzMzMzMzMzMw",
+        "ok": false
+      },
+      {
+        "text": "#lbs1:EREREREREREREREREREREQ.MzMzMzMzMzMzMzMzMzMzMw=",
+        "ok": false
+      },
+      {
+        "text": "#lbs1:EREREREREREREREREREREQ.MzMzMzMzMzMzMzMzMzMzMB",
+        "ok": false
+      },
+      {
+        "text": "#lbi1:EREREREREREREREREREREQ.MzMzMzMzMzMzMzMzMzMzMw",
+        "ok": false
+      },
+      {
+        "text": "lbt1:EREREREREREREREREREREQ.MzMzMzMzMzMzMzMzMzMzMw",
+        "ok": false
+      }
     ]
   },
   "tokenNonces": [

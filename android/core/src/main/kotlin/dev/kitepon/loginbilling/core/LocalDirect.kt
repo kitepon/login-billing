@@ -167,10 +167,10 @@ fun makeQr(id: String, key: ByteArray, addresses: List<String>, port: Int, hash:
 }
 
 /**
- * 1.53 (11.12): true for exactly what the library's own scanners accept: a local-form payload ([isLocalFormQR]) or a team QR ([isTeamQR]).
- * An in-app reader routes every scanned text with these, it never matches the library's forms itself: if [isTeamQR], hand it to TeamClient.join; else if this, to LocalForm.answer (an lbr1 return link to LocalForm.take).
+ * 1.53 (11.12): true for exactly what the library's own scanners accept: a local-form payload ([isLocalFormQR]) a team QR ([isTeamQR]) or a self-only device-add link ([isSelfDeviceQR]).
+ * An in-app reader routes every scanned text with these, it never matches the library's forms itself: if [isSelfDeviceQR], hand it to TeamClient.recover; else if [isTeamQR], to TeamClient.join; else if this, to LocalForm.answer (an lbr1 return link to LocalForm.take).
  */
-fun isLibraryQR(text: String): Boolean = isLocalFormQR(text) || isTeamQR(text)
+fun isLibraryQR(text: String): Boolean = isLocalFormQR(text) || isSelfDeviceQR(text) || isTeamQR(text)
 
 /** True for exactly the local form's payloads: what LocalForm.answer takes (the join link of a browser lbw1 or of a join code lbc1, and the lbq4 text, bare or as a join link), and the return link lbr1, which goes to LocalForm.take. */
 fun isLocalFormQR(text: String): Boolean =

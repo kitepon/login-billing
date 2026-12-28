@@ -9,6 +9,7 @@ const DAY = 86_400_000;
 export const zero = (b: Uint8Array) => b.fill(0);
 
 export interface DataKeys { current: number; keys: Map<number, Uint8Array> }
+export interface KeyVersions { current: number; versions: number[] }
 export interface DkItem { n: number; keyName: string; blob: string; created: number }
 /** `rotatePending`: a member was removed and the key is not rotated yet; it is due at once, and the old key is never used again as current. */
 export interface DkRec { current: number; items: DkItem[]; rotatePending?: boolean }
@@ -38,8 +39,14 @@ export function dataKeys(o: DataKeyConfig) {
   const { appId, win, now } = o;
   const dkAad = (id: string, n: number) => `lbt1/dk|${appId}|${id}|${n}`;
   const dataAad = (id: string, n: number, context: string) => `lbt1/data|${appId}|${id}|${n}|${context}`;
-  const cached = new Map<string, { until: number; items: string; data: DataKeys }>();
-  const evict = (id: string) => { const hit = cached.get(id); if (hit) { for (const k of hit.data.keys.values()) zero(k); cached.delete(id); } };
+  const cached = new Map<string, { until: number; items: string; data: DataKeys; timer: ReturnType<typeof setTimeout> }>();
+  const evict = (id: string) => { const hit = cached.get(id); if (hit) { clearTimeout(hit.timer); for (const k of hit.data.keys.values()) zero(k); cached.delete(id); } };
+  // zeroes an idle entry at its TTL (guaranteed on Node; on workerd a timer of a finished request does not fire, and `until` still blocks reuse)
+  const expire = (id: string, data: DataKeys) => {
+    const timer = setTimeout(() => { if (cached.get(id)?.data === data) evict(id); }, o.keyCacheSeconds * 1000);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    return timer;
+  };
   // counts the changes made here (rotate, retire, delete): a load that one of them overtook is not cached
   const epochs = new Map<string, number>();
   const drop = (id: string) => { epochs.set(id, (epochs.get(id) ?? 0) + 1); evict(id); };
@@ -105,7 +112,7 @@ export function dataKeys(o: DataKeyConfig) {
       const epoch = epochs.get(id);
       data = await load(id, dk);
       // an overtaken load is not cached, and an entry that appeared while it loaded stays
-      if (o.keyCacheSeconds > 0 && epochs.get(id) === epoch && !cached.has(id)) cached.set(id, { until: now() + o.keyCacheSeconds * 1000, items, data });
+      if (o.keyCacheSeconds > 0 && epochs.get(id) === epoch && !cached.has(id)) cached.set(id, { until: now() + o.keyCacheSeconds * 1000, items, data, timer: expire(id, data) });
     }
     // the cache's bytes are its own: each use gets a copy (taken before any await), so a drop never zeroes a key in use
     const mine: DataKeys = cached.get(id)?.data === data ? { current: data.current, keys: new Map([...data.keys].map(([n, k]) => [n, new Uint8Array(k)])) } : data;
@@ -125,6 +132,12 @@ export function dataKeys(o: DataKeyConfig) {
     try { return await aeadOpen(key, dataAad(id, n, context), record.subarray(8)); } catch { return refuse("bad_request"); }
   });
   const reseal = async (id: string, context: string, record: Uint8Array) => { const plain = await open(id, context, record); try { return await seal(id, context, plain); } finally { zero(plain); } };
+
+  /** The stored version numbers, oldest first: no window call, no rotation, the cache is not touched. */
+  const keyVersions = async (id: string): Promise<KeyVersions> => {
+    const dk = (await o.read(id)) ?? o.missing();
+    return { current: dk.current, versions: dk.items.map((i) => i.n) };
+  };
 
   async function retire(id: string, n: number): Promise<void> {
     await o.locked(id, async () => {
@@ -151,5 +164,5 @@ export function dataKeys(o: DataKeyConfig) {
     });
   }
 
-  return { newItem, due, rotate, withDataKey, withDataKeyHeld, seal, open, reseal, retire, rewrap, drop };
+  return { newItem, due, rotate, withDataKey, withDataKeyHeld, seal, open, reseal, retire, rewrap, drop, keyVersions };
 }

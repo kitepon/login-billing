@@ -128,6 +128,9 @@ class TeamLink(val team: String, val q: String) { override fun toString() = "Tea
 /** The parsed lbi1 invite: the team and the bearer secret. */
 class InviteLink(val team: String, val secret: String) { override fun toString() = "InviteLink" }
 
+/** The parsed lbs1 self-only device-add link (12.3): the team and the replacement reference. */
+class SelfDeviceLink(val team: String, val replacement: String) { override fun toString() = "SelfDeviceLink" }
+
 private fun twoIds(text: String, code: String): Pair<String, String> {
     val parts = text.split('.')
     if (parts.size != 2 || parts.any { it.length != 22 || Keyholes.unb64u(it)?.size != 16 }) throw LoginBillingException(code)
@@ -145,6 +148,13 @@ fun parseTeamLink(text: String): TeamLink =
 /** docs/team.md Links: the invite text (the URL, or the fragment alone) is exactly team.secret after "#lbi1:" (or a leading "lbi1:"); anything else is invite_invalid. */
 fun parseInvite(text: String): InviteLink =
     twoIds(afterTag(text, "#lbi1:") ?: throw LoginBillingException("invite_invalid"), "invite_invalid").let { InviteLink(it.first, it.second) }
+
+/** docs/team.md Links: the text after the last "#lbs1:" (or after a leading "lbs1:") is exactly team.replacement; anything else is qr_invalid. */
+fun parseSelfDeviceLink(text: String): SelfDeviceLink =
+    twoIds(afterTag(text, "#lbs1:") ?: throw LoginBillingException("qr_invalid"), "qr_invalid").let { SelfDeviceLink(it.first, it.second) }
+
+/** 1.77: true for the member's own device-add link, which goes to [TeamClient.recover], never to join; not part of [isTeamQR]. */
+fun isSelfDeviceQR(text: String): Boolean = runCatching { parseSelfDeviceLink(text) }.isSuccess
 
 /** section 12.2: true for any text [parseInvite] takes (the https URL with a #lbi1: fragment, or bare lbi1:); the product hands it to [TeamClient.join], which uses only its configured origin, never the URL's host. */
 fun isInviteQR(text: String): Boolean = runCatching { parseInvite(text) }.isSuccess
@@ -410,17 +420,18 @@ class TeamClient(origin: String, private val appId: String, private val keys: Te
     }
 
     /**
-     * team/recover/begin and team/recover with the lbt1 [link]: R comes back from the secret record, signs the add of this device's new key, which keys/accept takes; R is then wiped.
+     * team/recover/begin and team/recover with the lbt1 [link] (or the lbi1 invite, or (1.77) the member's own lbs1 link): R comes back from the secret record, signs the add of this device's new key, which keys/accept takes; R is then wiped.
      * 1.64 12.3 (0.27.1): with [removeOthers] R also signs keys/others (a lost device): the server holds it for recoveryHoldHours after this recovery, an older device can cancel it, and the device recovered here stays.
      */
     suspend fun recover(link: String, name: String, proof: TeamProof, removeOthers: Boolean = false): TeamMembership {
+        if (isSelfDeviceQR(link)) return parseSelfDeviceLink(link).let { own -> recoverWith(own.team, name, proof, removeOthers) { "replacement" to own.replacement } }
         val l = linkOf(link)
         return recoverWith(l.team, name, proof, removeOthers) { "q" to l.q }
     }
 
-    /** From a surviving device: authorize a replacement key for this device's own membership. */
-    suspend fun authorizeReplacement(team: String, key: String): String =
-        call(team, "recover/authorize") { buildJsonObject { put("team", team); put("key", key) } }
+    /** From a surviving device: a replacement reference for this device's own membership, bound to [key] when given; without it the product makes the lbs1 link of it (12.3, 1.77). */
+    suspend fun authorizeReplacement(team: String, key: String? = null): String =
+        call(team, "recover/authorize") { buildJsonObject { put("team", team); if (key != null) put("key", key) } }
             .str("replacement")?.takeIf { Keyholes.unb64u(it)?.size == 16 } ?: throw LoginBillingException("bad_response")
 
     /** On the replacement: exchange the pending public key for the surviving device's reference, then prove the existing membership. */

@@ -2,7 +2,7 @@
 // The server keeps per member a one-way name hash, a role and one secret record wrapped through the master-key window; it checks an identity token inside one request
 // and keeps nothing of it. Nothing is ever logged and no input is echoed: errors carry codes only.
 import { b64u, fromB64u, randomBytes, sha256, utf8 } from "../crypto.js";
-import { dataKeys, zero, type DataKeys, type DkRec } from "./datakeys.js";
+import { dataKeys, zero, type DataKeys, type DkRec, type KeyVersions } from "./datakeys.js";
 import { refuse, TeamError } from "./errors.js";
 import { canonical, headerValue, importPub, KeyholeError, normalOrigin, parseBody, readAdd, serializeKeyholes, verifies, type Keyholes, type KeyholeRequest, type KeyholePolicy } from "./keyholes.js";
 import { tokenChecker, tokenHint, type Provider } from "../identity.js";
@@ -47,7 +47,7 @@ export interface TeamsConfig {
   onEvent?: (event: TeamEvent) => unknown;
 }
 
-export type { DataKeys };
+export type { DataKeys, KeyVersions };
 
 export interface Teams {
   /** team/* and keys/accept, keys/admit, keys/others (the team-entry rules first, then section 11 unchanged). Mount it where the product mounts keyholes.handle. */
@@ -55,6 +55,10 @@ export interface Teams {
   /** For the product's own routes: the keyholes check plus the member and the team's writable-until. */
   verify(request: KeyholeRequest): Promise<{ team: string; entry: string; role: TeamRole; key: string; writableUntil: number | null; writable: boolean }>;
   withDataKey<T>(team: string, fn: (keys: DataKeys) => T | Promise<T>): Promise<T>;
+  /** The team's key version numbers, without unwrapping anything (12.6). */
+  keyVersions(team: string): Promise<KeyVersions>;
+  /** 12.9: extends a team's writable-until (server API, no route): now < until <= now + 400 days; a later date is kept. */
+  grantUntil(team: string, until: number): Promise<{ until: number; writable: boolean }>;
   seal(team: string, context: string, plain: Uint8Array): Promise<Uint8Array>;
   open(team: string, context: string, record: Uint8Array): Promise<Uint8Array>;
   reseal(team: string, context: string, record: Uint8Array): Promise<Uint8Array>;
@@ -82,7 +86,8 @@ interface MemberRec { entry: string; team: string; nameHash: string; role: TeamR
 interface TicketRec { team: string; member: string; exp: number }
 interface InviteRec { team: string; member: string; created: number }
 interface QRec { team: string; idHash: string; exp: number }
-interface ReplacementRec { team: string; entry: string; sponsor: string; key: string; exp: number }
+/** `key` absent: a self-only link (12.3, 1.77), for whichever new device proves the same member. */
+interface ReplacementRec { team: string; entry: string; sponsor: string; key?: string; exp: number }
 /** A recovery: the new key may be admitted once (accepted), and is never an older key of a later recovery (SEC-150). */
 interface NoteRec { team: string; entry: string; newKey: string; at: number; olderKeys: string[]; pendingOthers?: { at: number }; accepted?: true }
 interface RateRec { hourStart: number; count: number; fails: number; lockUntil: number; lockMs: number; last: number }
@@ -135,7 +140,7 @@ export function createTeams(config: TeamsConfig): Teams {
     missing: () => refuse("not_member"),
     onRotated: (team, n) => emit({ type: "key-rotated", team, n }),
   });
-  const { withDataKey, seal, open, reseal, rotate, retire } = dkc;
+  const { withDataKey, seal, open, reseal, rotate, retire, keyVersions } = dkc;
 
   // ---- window: every wrapped item keeps its key name beside the blob
   async function wrapped(data: Uint8Array, aad: string): Promise<{ keyName: string; blob: string }> {
@@ -333,19 +338,26 @@ export function createTeams(config: TeamsConfig): Teams {
     const c = await ctxOf(req, events);
     const { team, key } = body;
     if (team !== c.team.team) return refuse("not_member");
-    if (typeof key !== "string" || !(await importPub(key))) return refuse("bad_request");
+    // only an absent "key" asks for a self-only link: a null or empty one is a mistake, never an unbound link
+    const bound = Object.hasOwn(body, "key");
+    if (bound && (typeof key !== "string" || !(await importPub(key)))) return refuse("bad_request");
     const sponsor = await store.keyhole(c.key);
     if (sponsor?.entry !== c.entry || sponsor.role !== "child") return refuse("not_allowed");
-    if (await store.keyhole(key)) return refuse("already_in_entry");
+    if (bound && await store.keyhole(key as string)) return refuse("already_in_entry");
     const replacement = b64u(random(16));
-    const rec: ReplacementRec = { team, entry: c.entry, sponsor: c.key, key, exp: now() + Q_MS };
+    const rec: ReplacementRec = { team, entry: c.entry, sponsor: c.key, ...(bound ? { key: key as string } : {}), exp: now() + Q_MS };
     await store.write({ set: [], delete: [], put: [[`replacement:${await sha(replacement)}`, rec]] });
     return { replacement };
   }
 
-  async function replacementFor(team: string, nameHash: string, key: string, id: string) {
+  async function liveReplacement(team: string, key: string, id: string): Promise<ReplacementRec> {
     const rec = await get<ReplacementRec>(id);
-    if (!rec || rec.team !== team || rec.key !== key || rec.exp <= now()) return refuse("replacement_invalid");
+    if (!rec || rec.team !== team || (rec.key !== undefined && rec.key !== key) || rec.exp <= now()) return refuse("replacement_invalid");
+    return rec;
+  }
+
+  async function replacementFor(team: string, nameHash: string, key: string, id: string) {
+    const rec = await liveReplacement(team, key, id);
     const sponsor = await store.keyhole(rec.sponsor);
     const member = await get<MemberRec>("member:" + rec.entry);
     if (sponsor?.entry !== rec.entry || sponsor.role !== "child" || member?.team !== team ||
@@ -356,7 +368,13 @@ export function createTeams(config: TeamsConfig): Teams {
   async function recoveryMember(team: string, nameHash: string, key: string, body: Record<string, unknown>, events: TeamEvent[]) {
     if (body.replacement !== undefined) {
       if (body.q !== undefined || !isB64(body.replacement, 22)) return refuse("bad_request");
-      const id = `replacement:${await sha(body.replacement)}`;
+      const hash = await sha(body.replacement);
+      const id = `replacement:${hash}`;
+      // 30 requests per reference, counted once a request: a leaked link is no place to guess names
+      const rec = await liveReplacement(team, key, id);
+      const tries = (await get<{ n: number }>("rateq:" + hash)) ?? { n: 0 };
+      if (tries.n >= 30) return refuse("too_many_attempts", Math.ceil((rec.exp - now()) / 1000));
+      await store.write({ set: [], delete: [], put: [["rateq:" + hash, { n: tries.n + 1, last: now() }]] });
       const member = await replacementFor(team, nameHash, key, id);
       const current = await runDue(team, events) ? await replacementFor(team, nameHash, key, id) : member;
       return { member: current, nonce: body.replacement, id };
@@ -638,6 +656,18 @@ export function createTeams(config: TeamsConfig): Teams {
     return { until: t.until!.until, writable: writableOf(t).writable };
   }
 
+  async function grantUntil(team: string, until: number, events: TeamEvent[]) {
+    if (!isB64(team, 22)) return refuse("bad_request");
+    const t = await teamRec(team);
+    if (!Number.isSafeInteger(until) || until <= now() || until > now() + UNTIL_CAP_MS) return refuse("until_invalid");
+    if (!t.until || until > t.until.until) {
+      await store.write({ set: [], delete: [], put: [["team:" + team, { ...t, until: { until, source: "migration" } }]] });
+      events.push({ type: "until-written", team, until });
+    }
+    const cur = await teamRec(team);
+    return { until: cur.until!.until, writable: writableOf(cur).writable };
+  }
+
   async function me(req: KeyholeRequest, events: TeamEvent[]) {
     const c = await ctxOf(req, events);
     const t = c.team;
@@ -820,5 +850,5 @@ export function createTeams(config: TeamsConfig): Teams {
     return sha("lbt1/name|" + appId + "|" + team + "|" + n);
   };
 
-  return { handle, verify, withDataKey, seal, open, reseal, rotate, retire, rewrapAll, sweep, nameHash, migrate: (o) => membership((events) => migrate(o, events)), claimTicket };
+  return { handle, verify, withDataKey, keyVersions, grantUntil: (team, until) => membership((events) => grantUntil(team, until, events)), seal, open, reseal, rotate, retire, rewrapAll, sweep, nameHash, migrate: (o) => membership((events) => migrate(o, events)), claimTicket };
 }

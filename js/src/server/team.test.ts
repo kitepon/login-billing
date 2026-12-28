@@ -638,6 +638,23 @@ test("rewrapAll moves every wrapped item to the new key, resumes after a failure
   assert.equal((await s.call(rep.d, "team/me")).status, 200, "a member's secret opens through the window under k2 as well (recover needs it)");
 });
 
+test("brokerWindow names the OS error or the timeout in process, and not over HTTP", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lb-errno-"));
+  const path = join(dir, "s.sock");
+  const open: { destroy(): void }[] = [];
+  const server = createServer((c) => { open.push(c); });
+  await new Promise<void>((r) => server.listen(path, r));
+  try {
+    await assert.rejects(brokerWindow({ socket: path, name: "x", timeoutMs: 50 }).wrap("x", new Uint8Array([1]), "a"), (e: any) => e.code === "window_unavailable" && e.errno === "ETIMEDOUT");
+    await assert.rejects(brokerWindow({ socket: join(dir, "gone.sock"), name: "x" }).wrap("x", new Uint8Array([1]), "a"), (e: any) => e.errno === "ENOENT");
+    const s = setup();
+    const rep = await create(s);
+    s.win.unwrap = async () => { throw new TeamError("window_unavailable", undefined, "ENOENT"); };
+    const r = await s.call(rep.d, "team/key");
+    assert.deepEqual({ status: r.status, body: r.body }, { status: 503, body: { error: "window_unavailable" } });
+  } finally { for (const c of open) c.destroy(); server.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("brokerWindow speaks one JSON line over a unix socket: granted, denied, unknown-caller, no socket", async () => {
   const dir = mkdtempSync(join(tmpdir(), "lb-broker-"));
   const path = join(dir, "s.sock");
@@ -1572,3 +1589,106 @@ test("F4: me, leave and delete read only their own team's members", async () => 
   assert.ok(!prefixes.includes("member:"));
 });
 
+
+// ---- contract 1.77
+
+test("a self-only reference needs no key: any role, a read-only team, one spend; an explicit null, empty or non-string key is refused", async () => {
+  const s = setup();
+  const { rep, bob, carol, inv } = await team3(s);
+  assert.equal((await s.call(rep.d, "team/role", { member: carol.entry, role: "administrator" })).status, 200);
+  assert.equal((await s.call(rep.d, "team/invite/revoke", { id: inv.id })).status, 200);
+  s.clock.t += 40 * 86_400_000; // unpaid: read-only
+  assert.equal((await s.call(bob.d, "team/me")).body.writable, false);
+  for (const key of [null, "", 5])
+    assert.equal((await s.call(bob.d, "team/recover/authorize", { team: bob.team, key })).body.error, "bad_request", JSON.stringify(key));
+  assert.equal(s.store.records("replacement:").length, 0);
+  for (const m of [rep, bob, carol]) {
+    const { replacement } = (await s.call(m.d, "team/recover/authorize", { team: m.team })).body;
+    const next = fresh();
+    const body = { team: m.team, nameHash: sha(m.name), replacement };
+    assert.equal((await s.call(next, "team/join", { ...body, q: replacement })).body.error, "qr_expired", "never admits a new member");
+    assert.equal((await s.call(next, "team/recover/begin", { ...body, nameHash: sha("someone else") })).body.error, "replacement_invalid");
+    assert.equal((await s.call(next, "team/recover/begin", body)).status, 200);
+    const two = await Promise.all([s.call(next, "team/recover", { ...body, kauth: m.kauth }), s.call(next, "team/recover", { ...body, kauth: m.kauth })]);
+    assert.deepEqual(two.map((r) => r.status).sort(), [200, 403]);
+    assert.equal((await s.call(fresh(), "team/recover", { ...body, kauth: m.kauth })).body.error, "replacement_invalid");
+    assert.equal((await s.call(next, "keys/accept", { add: addOf(m.R, next.pub, s.clock.t) })).status, 200);
+    assert.equal((await s.call(next, "team/me")).body.entry, m.entry);
+  }
+});
+
+test("a self-only reference recovers with a Google sign-in whose nonce names the reference and the new key", async () => {
+  const s = setup();
+  const d = fresh(), R = fresh(), v = rid(32), team = rid(), rblob = rid(60), n = rid();
+  const made = await s.call(d, "team/create", { team, add: addOf(R, d.pub, s.clock.t), nameHash: sha("gail"), kind: "google", v, rblob, token: token({ nonce: sha(`lbt1|create|${n}|${d.pub}`) }) }, { n });
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  const { replacement } = (await s.call(d, "team/recover/authorize", { team })).body;
+  const next = fresh();
+  const body = { team, nameHash: sha("gail"), replacement };
+  const wrong = await s.call(next, "team/recover", { ...body, token: token({ nonce: sha(`lbt1|recover|${replacement}|${d.pub}`) }) });
+  assert.equal(wrong.body.error, "recover_failed");
+  const ok = await s.call(next, "team/recover", { ...body, token: token({ nonce: sha(`lbt1|recover|${replacement}|${next.pub}`) }) });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+});
+
+test("a reference takes 30 requests, one count a request, and dies with its sponsor or member", async () => {
+  const s = setup();
+  const { rep, bob } = await team3(s);
+  const next = fresh();
+  const link = async () => ({ team: bob.team, nameHash: sha(bob.name), replacement: (await s.call(bob.d, "team/recover/authorize", { team: bob.team })).body.replacement as string });
+  const tries = (replacement: string) => (s.store.record("rateq:" + sha(replacement)) as { n: number } | undefined)?.n;
+  let body = await link();
+  assert.equal((await s.call(next, "team/recover", { ...body, kauth: rid(32) })).body.error, "recover_failed");
+  assert.equal(tries(body.replacement), 1, "one recover is one count");
+  const other = { ...body, nameHash: sha("nobody") }; // wrong names count too, and spend no member's quota
+  for (let i = 1; i < 30; i++) assert.equal((await s.call(next, "team/recover/begin", other)).body.error, "replacement_invalid");
+  const over = await s.call(next, "team/recover/begin", body);
+  assert.equal(over.body.error, "too_many_attempts");
+  assert.ok(Number(over.headers.get("retry-after")) > 0);
+  body = await link();
+  assert.equal((await s.call(next, "team/recover/begin", body)).status, 200);
+  assert.equal((await s.call(rep.d, "team/remove", { member: bob.entry })).status, 200);
+  assert.equal((await s.call(next, "team/recover/begin", body)).body.error, "replacement_invalid");
+});
+
+test("grantUntil extends and never shortens, inside 400 days, and tells only of a change", async () => {
+  const s = setup();
+  const rep = await create(s);
+  const day = 86_400_000;
+  const written = () => s.events.filter((e) => e.type === "until-written").length;
+  assert.deepEqual(await s.teams.grantUntil(rep.team, s.clock.t + 10 * day), { until: s.clock.t + 10 * day, writable: true });
+  assert.deepEqual(await s.teams.grantUntil(rep.team, s.clock.t + 20 * day), { until: s.clock.t + 20 * day, writable: true });
+  assert.deepEqual(await s.teams.grantUntil(rep.team, s.clock.t + 5 * day), { until: s.clock.t + 20 * day, writable: true });
+  assert.equal(written(), 2);
+  const paid = await pay(s, rep, 31);
+  await s.teams.grantUntil(rep.team, s.clock.t + 25 * day);
+  assert.equal((s.store.record("team:" + rep.team) as any).until.s !== undefined, true, "the signed date stays");
+  assert.equal((await s.call(rep.d, "team/me")).body.until.until, paid);
+  assert.equal((await s.teams.grantUntil(rep.team, s.clock.t + 400 * day)).until, s.clock.t + 400 * day);
+  for (const bad of [s.clock.t, s.clock.t + 400 * day + 1, 1.5, Number.NaN])
+    await assert.rejects(s.teams.grantUntil(rep.team, bad), (e: any) => e.code === "until_invalid");
+  await assert.rejects(s.teams.grantUntil("short", s.clock.t + day), (e: any) => e.code === "bad_request");
+  await assert.rejects(s.teams.grantUntil(rid(), s.clock.t + day), (e: any) => e.code === "not_member");
+});
+
+test("keyVersions reads the numbers without the window", async () => {
+  const s = setup();
+  const rep = await create(s);
+  await s.teams.rotate(rep.team);
+  s.win.unwrap = s.win.wrap = async () => { throw new Error("the window must not be asked"); };
+  s.win.current = () => { throw new Error("the window must not be asked"); };
+  assert.deepEqual(await s.teams.keyVersions(rep.team), { current: 2, versions: [1, 2] });
+  await assert.rejects(s.teams.keyVersions(rid()), (e: any) => e.code === "not_member");
+});
+
+test("an idle cached key is zeroed at its time without another call", async () => {
+  const s = setup({ keyCacheSeconds: 1 });
+  const rep = await create(s);
+  const unwrap = s.win.unwrap.bind(s.win);
+  const held: Uint8Array[] = [];
+  s.win.unwrap = async (n, b, a) => { const k = await unwrap(n, b, a); held.push(k); return k; };
+  await s.teams.withDataKey(rep.team, () => undefined);
+  assert.ok(held[0]!.some((b) => b !== 0));
+  await new Promise((r) => setTimeout(r, 1100));
+  assert.ok(held[0]!.every((b) => b === 0));
+});

@@ -267,3 +267,15 @@ test("a set deleted at version 3 and made again: the new set's key is cached, al
   assert.equal(unwraps, before, "served from the new set's cache entry");
   assert.equal(text(await s.sets.open("u", "c", rec)), "two");
 });
+
+test("keyVersions of a set reads the numbers without the window; unknown and ill-formed sets are refused", async () => {
+  const s = setup();
+  await s.sets.seal("a", "c", bytes("x"));
+  await s.sets.rotate("a");
+  await s.sets.retire("a", 1);
+  await s.sets.rotate("a");
+  s.win.unwrap = s.win.wrap = async () => { throw new Error("the window must not be asked"); };
+  assert.deepEqual(await s.sets.keyVersions("a"), { current: 3, versions: [2, 3] });
+  await assert.rejects(s.sets.keyVersions("no"), (e: any) => e.code === "not_found");
+  await assert.rejects(s.sets.keyVersions(""), (e: any) => e.code === "bad_request");
+});
