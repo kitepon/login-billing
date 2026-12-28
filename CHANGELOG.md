@@ -2,6 +2,11 @@
 
 Release dates are the GitHub release dates (UTC). The public contract number is in parentheses. Every release is a development release; the releases page marks which one is accepted. Checksums are in each release's notes. Older entries are summarised from the tags and their pull requests.
 
+## 0.32.0 (contract 1.77)
+- A member's own second device or browser with one link: `authorizeReplacement(team)` without a key, `#lbs1:<team>.<replacement>`, `parseSelfDeviceLink`, `recover` / `startRecover` take it, `join` refuses it. Swift and Kotlin: `isSelfDeviceQR`, part of `isLibraryQR` and the scanners. **A product that routes scanned texts must send `isSelfDeviceQR` to `recover` before `isTeamQR`.**
+- Server: a device-add reference now takes 30 requests (key-bound ones too), then 429 `too_many_attempts`.
+- Server: `teams.grantUntil(team, until)`; `keyVersions` on `Teams` and `DataSets`; `TeamError.errno` from `brokerWindow`; an idle cached data key is now zeroed by a timer at `keyCacheSeconds` (on Node; on workerd it is cleared at the next use).
+
 ## 0.31.14 (contract 1.76)
 43 languages (the 43 left-to-right locales of the kitepon products):
 - `LocalWords.text(code, locale)` (Swift, Kotlin; .NET Android `LocalWords.Text`): the three local-network texts in the language of a BCP-47 tag, else English. `ja` / `Ja` are unchanged.

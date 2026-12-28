@@ -111,6 +111,16 @@ const links = {
     { text: "#lbi1:" + TEAM, ok: false }, { text: "#lbi1:" + TEAM + "." + SECRET + "." + SECRET, ok: false }, { text: "#lbt1:" + TEAM + "." + SECRET, ok: false },
     { text: "#lbi1:" + TEAM + "." + SECRET.slice(0, 21) + "B", ok: false },
   ],
+  lbs1: [
+    { text: "https://app.example.com/add#lbs1:" + TEAM + "." + SECRET, ok: true, team: TEAM, replacement: SECRET },
+    { text: "https://login-billing.kitepon.dev/join/" + APP + "#lbs1:" + TEAM + "." + SECRET, ok: true, team: TEAM, replacement: SECRET },
+    { text: "https://other.example.net/#lbs1:" + TEAM + "." + SECRET, ok: true, team: TEAM, replacement: SECRET },
+    { text: "#lbs1:" + TEAM + "." + SECRET, ok: true, team: TEAM, replacement: SECRET },
+    { text: "lbs1:" + TEAM + "." + SECRET, ok: true, team: TEAM, replacement: SECRET },
+    { text: "#lbs1:" + TEAM, ok: false }, { text: "#lbs1:" + TEAM + "." + SECRET + "." + SECRET, ok: false }, { text: "#lbs1:AA." + SECRET, ok: false },
+    { text: "#lbs1:" + TEAM + "." + SECRET + "=", ok: false }, { text: "#lbs1:" + TEAM + "." + SECRET.slice(0, 21) + "B", ok: false },
+    { text: "#lbi1:" + TEAM + "." + SECRET, ok: false }, { text: "lbt1:" + TEAM + "." + SECRET, ok: false },
+  ],
 };
 
 // token nonces

@@ -172,6 +172,20 @@ export function parseTeamLink(text: string): { team: string; q: string } | undef
   return p && { team: p[0], q: p[1] };
 }
 
+/** The self-only device-add link's fragment lbs1:<team>.<replacement> (12.3); undefined when it is not exactly that. */
+export function parseSelfDeviceLink(text: string): { team: string; replacement: string } | undefined {
+  const p = pair(tail(text, "lbs1"));
+  return p && { team: p[0], replacement: p[1] };
+}
+
+const recoveryLink = (link: string): { team: string; field: "q" | "replacement"; reference: string } => {
+  const own = parseSelfDeviceLink(link);
+  if (own) return { team: own.team, field: "replacement", reference: own.replacement };
+  const l = parseTeamLink(link);
+  if (!l) throw new BrowserError("link_invalid");
+  return { team: l.team, field: "q", reference: l.q };
+};
+
 // ---- the keys a device holds
 
 /** One membership's device key D, public ids and the name hash (a hash, never the name). `entry` is empty while the key is pending. */
@@ -355,15 +369,15 @@ export class TeamDevice {
   /**
    * A new device of an existing member. 12.3 (0.27.1): with `removeOthers` R also signs keys/others before it is wiped (a lost device): the server holds it for recoveryHoldHours
    * after this recovery, an older device can cancel it, and the device recovered here stays. The device is in already when keys/others is refused, so that refusal is thrown after the recovery stands.
+   * `link` is the team QR's lbt1 link, or (1.77) the member's own lbs1 link from a surviving device.
    */
   async recover(link: string, name: string, proof: TeamProof, removeOthers = false): Promise<{ team: string; entry: string }> {
-    const l = parseTeamLink(link);
-    if (!l) throw new BrowserError("link_invalid");
-    return this.recoverWith(l.team, name, proof, removeOthers, async () => ["q", l.q]);
+    const { team, field, reference } = recoveryLink(link);
+    return this.recoverWith(team, name, proof, removeOthers, async () => [field, reference]);
   }
 
-  /** From a surviving device: authorize a replacement key for this device's own membership. */
-  async authorizeReplacement(team: string, key: string): Promise<string> {
+  /** From a surviving device: a replacement reference for this device's own membership, bound to `key` when given; without it the product makes the lbs1 link of it (12.3, 1.77). */
+  async authorizeReplacement(team: string, key?: string): Promise<string> {
     const { replacement } = await this.call(team, "recover/authorize", { team, key });
     if (typeof replacement !== "string" || !canon(replacement, 16)) throw new BrowserError("bad_response");
     return replacement;
@@ -460,9 +474,8 @@ export class TeamDevice {
   }
 
   async startRecover(link: string, name: string, o: RedirectOptions, removeOthers = false) {
-    const l = parseTeamLink(link);
-    if (!l) throw new BrowserError("link_invalid");
-    return this.startRecoverWith(l.team, name, o, removeOthers, async () => ["q", l.q]);
+    const { team, field, reference } = recoveryLink(link);
+    return this.startRecoverWith(team, name, o, removeOthers, async () => [field, reference]);
   }
 
   async startRecoverSponsored(team: string, name: string, o: RedirectOptions, authorize: (key: string) => Promise<string>, removeOthers = false) {

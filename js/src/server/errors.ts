@@ -19,12 +19,15 @@ export class TeamError extends Error {
   readonly status: number;
   /** Seconds, on too_many_attempts. */
   readonly retryAfter?: number;
-  constructor(code: TeamErrorCode, retryAfter?: number) {
+  /** The OS error code (or "ETIMEDOUT") behind a window_unavailable from brokerWindow (12.7); in-process only, never in an HTTP answer. */
+  readonly errno?: string;
+  constructor(code: TeamErrorCode, retryAfter?: number, errno?: string) {
     super(code);
     this.name = "TeamError";
     this.code = code;
     this.status = (STATUS as Record<string, number>)[code] ?? 500;
     if (retryAfter !== undefined) this.retryAfter = retryAfter;
+    if (errno !== undefined) this.errno = errno;
   }
 }
 export const refuse = (code: TeamErrorCode, retryAfter?: number): never => { throw new TeamError(code, retryAfter); };

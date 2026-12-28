@@ -262,6 +262,18 @@ class TeamServerE2ETest {
         assertEquals(joined.entry, fresh.me(joined.team).entry)
     }
 
+    @Test fun aSelfOnlyDeviceAddLinkRecoversAndNeverJoins() = runBlocking {
+        val old = device().client
+        val proof = google("same-account")
+        val joined = old.create("Alice", proof)
+        val link = "https://app.example.com/add#lbs1:${joined.team}.${old.authorizeReplacement(joined.team)}"
+        val fresh = device().client
+        assertEquals("qr_invalid", code { fresh.join(link, "Alice", proof) })
+        assertEquals(joined.entry, fresh.recover(link, "Alice", proof).entry)
+        assertEquals(joined.entry, fresh.me(joined.team).entry)
+        assertEquals("replacement_invalid", code { device().client.recover(link, "Alice", proof) })
+    }
+
     @Test fun createInviteAndQrThenJoinByTheQrAndByTheSamePhoneLink() = runBlocking {
         val alice = device()
         val created = alice.client.create("Alice", TeamProof.Password(password))

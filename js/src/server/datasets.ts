@@ -1,7 +1,7 @@
 // Data sets without teams (contract 1.64 section 12.10, docs/team.md "Data sets without teams"): the data key of 12.6 for a product that only encrypts its own data at rest on its server.
 // The scheme is datakeys.ts, the same code createTeams uses; the set id stands where a team id would. No device ever gets a key from here. Nothing is logged.
 import { randomBytes } from "../crypto.js";
-import { dataKeys, type DataKeys, type DkRec } from "./datakeys.js";
+import { dataKeys, type DataKeys, type DkRec, type KeyVersions } from "./datakeys.js";
 import { refuse } from "./errors.js";
 import type { TeamStore } from "./teamstore.js";
 import type { KeyWindow } from "./window.js";
@@ -23,6 +23,8 @@ export interface DataSetsConfig {
 
 export interface DataSets {
   withDataKey<T>(set: string, fn: (keys: DataKeys) => T | Promise<T>): Promise<T>;
+  /** The set's key version numbers, without unwrapping anything (not_found for an unknown set). */
+  keyVersions(set: string): Promise<KeyVersions>;
   /** The first seal of a set makes it (DK_1). */
   seal(set: string, context: string, plain: Uint8Array): Promise<Uint8Array>;
   open(set: string, context: string, record: Uint8Array): Promise<Uint8Array>;
@@ -67,6 +69,7 @@ export function createDataSets(config: DataSetsConfig): DataSets {
 
   return {
     withDataKey: (set, fn) => dkc.withDataKey(id(set), fn),
+    keyVersions: async (set) => dkc.keyVersions(id(set)),
     seal,
     open: (set, context, record) => dkc.open(id(set), context, record),
     reseal: (set, context, record) => dkc.reseal(id(set), context, record),

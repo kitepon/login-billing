@@ -13,7 +13,7 @@ import kotlin.coroutines.resumeWithException
 object QrScanner {
     /**
      * Google's code scanner screen, QR only. Returns the raw payload of a code [isLibraryQR] takes (other codes are ignored: the screen opens again), or null when the user closed it.
-     * Route it: if [dev.kitepon.loginbilling.core.isTeamQR], to TeamClient.join; else to the local form's answer.
+     * Route it: if [dev.kitepon.loginbilling.core.isSelfDeviceQR], to TeamClient.recover; else if [dev.kitepon.loginbilling.core.isTeamQR], to TeamClient.join; else to the local form's answer.
      */
     suspend fun scan(context: Context): String? {
         while (true) {

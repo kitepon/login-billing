@@ -178,6 +178,7 @@ States of one member entry: NONE (no entry), MEMBER (R parent, devices children)
 | NONE | `team/join` with a live q of a live invite whose maker still has the right, a paid team (when `inviteNeedsPaid`), a free name, a valid add and proof | the entry, member, name, secret | MEMBER |
 | NONE | `team/join` refused: `qr_expired`, `invite_invalid`, `team_not_paid`, `name_taken`, `add_invalid`, `add_used`, `token_invalid` | nothing | NONE (exit: a new QR, another name, a new add) |
 | MEMBER with a surviving device | The registered child key signs `team/recover/authorize` for the replacement public key | A hashed reference for the same membership, valid for ten minutes | REPLACEMENT AUTHORIZED |
+| MEMBER with a surviving device | (1.77) The registered child key signs `team/recover/authorize` with no `key` | A hashed unbound reference (the `#lbs1:` link), ten minutes; states below | REPLACEMENT AUTHORIZED |
 | REPLACEMENT AUTHORIZED | The replacement signs begin and recover, the reference is valid and the original member proof passes | Atomically remove the reference and write the existing recovery note | RECOVERING |
 | REPLACEMENT AUTHORIZED | Recovery note write fails before commit | Reference and note state stay as before the attempted write | REPLACEMENT AUTHORIZED; retry with a fresh signed request |
 | REPLACEMENT AUTHORIZED | Expired, spent, different membership or key, or the sponsoring device was removed | No admission or role change | MEMBER; a still-registered device can authorize another reference |
@@ -233,3 +234,36 @@ Guards and what each protects, each with its exit: `storage_error` (the state fo
 | BOUND(a) | sign-in as another account | `leave` (0.31.13: the library's KeyholeClient leave, `LeaveAsync` on desktop, signs `keys/leave` with the old key and sends it in the background, 10 s at most, no `time_off` retry; a failure never holds the switch back), the key is deleted, a new key is made | BOUND(b) |
 | any | `deleteKey` | the key goes (nothing kept is no error) | NONE |
 Guards and what each protects, each with its exit: `parent_unsupported` (a key store that cannot be a parent makes no unbound key; protects a Linux or browser key from becoming a parent; exit: it is never asked, the child path is open); `account_changed` (a bound key is never silently rebound to another account; protects the entry of the first account; exit: `switchTo` leaves first); `key_store_unavailable` (the key file or Keystore cannot be read or written; protects the old keyhole from being orphaned by a new key; exit: `deleteKey`, then start again). A stop between the three writes of the Swift bind is safe: before the pointer is written the key is still read as unbound and the next `use` binds it again; after it, the key is bound and `deleteKey` also removes a leftover old item.
+
+## Contract 1.77
+
+### A device-add reference (`replacement:<hash>`, self-only or key-bound)
+
+| State | Event | Guard | Action | Next state |
+|---|---|---|---|---|
+| NONE | `recover/authorize` `{ team }` or `{ team, key }` | caller is a current child of its entry; a present `key` is a valid unused public key | store `{ team, entry, sponsor, key?, exp: now+10m }` | ACTIVE |
+| ACTIVE | `recover/begin` or `recover` | live, this team, key unbound or equal, under 30 requests | count once (`rateq`); then sponsor still a child and the name hash is the member's | ACTIVE |
+| ACTIVE | `recover` with a good proof | the same | one write: delete the reference and write the recovery note | SPENT |
+| ACTIVE | wrong proof, or the write fails | | nothing spent (retry with a fresh signed request) | ACTIVE |
+| ACTIVE | 30 requests taken | | 429 `too_many_attempts` | RATE LIMITED (exit: a new link) |
+| ACTIVE | 10 minutes, sponsor gone, member removed or left, team deleted | | `replacement_invalid`; record swept or deleted | GONE (exit: a new link from a surviving device, or an invite) |
+| ACTIVE | the browser comes back from the provider with Back | | drop the pending key and the flow record | ACTIVE |
+| SPENT | any further use; the answer was lost or `keys/accept` failed | | `replacement_invalid`; the unaccepted note is swept in 30 days | SPENT (exit: a new link) |
+| any | server restart | | record and counter are in the TeamStore | unchanged |
+
+### `teams.grantUntil(team, until)`
+
+| Kept date | Guard | Action | Next |
+|---|---|---|---|
+| none or earlier than `until` | team exists, `now < until <= now+400d` | write `{ until, source: "migration" }`, event `until-written` | `until` |
+| `until` or later | the same | nothing | unchanged |
+| any | a guard fails (`bad_request`, `not_member`, `until_invalid`) | nothing | unchanged |
+
+### A cached data key (`keyCacheSeconds > 0`)
+
+| State | Event | Action | Next state |
+|---|---|---|---|
+| EMPTY | a use unwraps, nothing overtook it | keep the keys with their time and an unreffed timer | CACHED |
+| CACHED | a use in time, same version and items, no rotation owed | the call gets its own copy | CACHED |
+| CACHED | the timer fires (Node; a finished request's timer on workerd does not) | zero, drop | EMPTY |
+| CACHED | drop (rotate, retire, delete, removal) or a use after its time | clear the timer, zero, drop | EMPTY |

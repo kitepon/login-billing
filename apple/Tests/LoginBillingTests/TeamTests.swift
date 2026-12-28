@@ -161,6 +161,16 @@ func add(of s: Stub.Seen) throws -> Add { try JSONDecoder().decode(Add.self, fro
         }
     }
 
+    @Test func selfDeviceLinksParseAsOkOrRefusedAndNeverGoToJoin() throws {
+        for c in TV.obj("links")["lbs1"] as! [[String: Any]] {
+            let text = c["text"] as! String, ok = c["ok"] as! Bool
+            if ok { #expect(try TeamClient.parseSelfDeviceLink(text) == TeamSelfDeviceLink(team: c["team"] as! String, replacement: c["replacement"] as! String)) }
+            else { #expect(throws: LoginBillingError(code: "qr_invalid")) { _ = try TeamClient.parseSelfDeviceLink(text) } }
+            #expect(isSelfDeviceQR(text) == ok, "\(text)")
+            if ok { #expect(isLibraryQR(text) && scannerAccepts(text) && !isTeamQR(text), "\(text)") }
+        }
+    }
+
     @Test func everyTokenNonceIsRebuilt() {
         for c in TV.root["tokenNonces"] as! [[String: Any]] {
             #expect(TeamTexts.tokenNonce(op: c["op"] as! String, q: c["q"] as! String, key: c["D"] as! String) == c["nonce"] as? String)
