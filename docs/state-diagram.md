@@ -208,6 +208,20 @@ PENDING protects against using a removed member's key; exit: the next of those c
 
 Guards and what each protects, each with its exit: `team_entry` (a team entry takes no other parent and no outside key through keys/accept or keys/admit; no keys route moves one of its keys out, and `keys/leave` by its parent R changes nothing; exit: `team/join`, `team/leave`, `team/remove`, `team/rekey`, `team/recover`); `not_allowed`, `not_member` (rights; exit: ask a representative); `until_signer`, `until_invalid` (only the representative's device writes the date, never shortened; exit: the representative opens the app); `team_not_paid` (no new invitation while unpaid; exit: the representative renews); the 72 h hold measured from recovery-note creation (a stolen password cannot lock the owner out at once; exit: the hold ends, or an older device cancels). The 5-minute q renewal and the 10-minute q lifetime end by themselves.
 
+### Android team sign-in with Apple (1.78; `TeamProof.apple`, the same Auth Tab wait as `AndroidLocal`'s)
+| State | Event | Does | Next |
+|---|---|---|---|
+| IDLE | `signIn(nonce)`, an Auth Tab | a wait with its own id, `AuthTabActivity` opens the tab | WAITING |
+| IDLE | `signIn(nonce)`, no Auth Tab (seen before anything opens) | Custom Tab and the loopback return | BROWSER |
+| WAITING | the return (its `state` checked) | the token to the team call | IDLE |
+| WAITING | the person closes the tab | `signin_cancelled` | IDLE |
+| WAITING | the screen is destroyed while finishing (a `singleTask` host opened again) | `signin_cancelled` | IDLE |
+| WAITING | a newer sign-in starts | the replaced one ends `signin_cancelled`, it opens no Custom Tab; the newer one has its own wait | WAITING (the newer) |
+| WAITING | the screen is recreated by the system | nothing: the new screen finds its wait by the id | WAITING |
+| WAITING | Chrome's verification fails | `return_not_received`, `reason` = the result code | IDLE |
+| WAITING, BROWSER | 10 minutes | `return_not_received` | IDLE |
+| any | the process dies | the wait is gone; a later result is dropped, no membership changed | IDLE |
+
 ## 9. Standalone PC (contract 1.72 §13; pc/)
 The entitlement of one app on one PC through the direct channel. States are decided at each `check`; the only thing kept is the DPAPI state file.
 | State | Event | Does | Next |

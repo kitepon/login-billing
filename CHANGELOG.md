@@ -2,6 +2,13 @@
 
 Release dates are the GitHub release dates (UTC). The public contract number is in parentheses. Every release is a development release; the releases page marks which one is accepted. Checksums are in each release's notes. Older entries are summarised from the tags and their pull requests.
 
+## 0.32.1 (contract 1.78)
+Android:
+- `TeamProof.apple` opens in Chrome's Auth Tab, as `AndroidLocal` does: closing the Apple page ends the call with `signin_cancelled` at once (before, it waited 10 minutes).
+- A tab cleared with no result (a `singleTask` host opened again) is `signin_cancelled`; each sign-in has its own wait, and a newer one ends the older with `signin_cancelled`.
+- A failed Auth Tab (`return_not_received`) now carries the result code in `LoginBillingException.reason`.
+- Product duty (team sign-in): offer a cancel while the browser trip is on (docs/integration.md).
+
 ## 0.32.0 (contract 1.77)
 - A member's own second device or browser with one link: `authorizeReplacement(team)` without a key, `#lbs1:<team>.<replacement>`, `parseSelfDeviceLink`, `recover` / `startRecover` take it, `join` refuses it. Swift and Kotlin: `isSelfDeviceQR`, part of `isLibraryQR` and the scanners. **A product that routes scanned texts must send `isSelfDeviceQR` to `recover` before `isTeamQR`.**
 - Server: a device-add reference now takes 30 requests (key-bound ones too), then 429 `too_many_attempts`.

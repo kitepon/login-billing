@@ -39,7 +39,7 @@ private val APPLE_ERROR = Regex("[a-z_]{1,64}")
  * id_token, state and error to this device's [LoopbackReturn]; state = its path token + "." + its port. The person's cancel is signin_cancelled, any other
  * error signin_failed (its code as the detail when it is a plain code), no id_token signin_failed, nothing in [timeout] return_not_received. Nothing of the return is logged or kept.
  * 1.76: with [authTab] the authorize URL opens in an Auth Tab and its result URL's fragment is the return (the same state check as the POST; another state is return_not_received,
- * the person closing the tab is signin_cancelled); the loopback return keeps listening beside it, and where the Auth Tab is [AuthTabResult.Unavailable] (before it opened) the URL opens through [openBrowser] as before; [AuthTabResult.Failed] is return_not_received at once, with the code as the only thing logged.
+ * the person closing the tab is signin_cancelled); the loopback return keeps listening beside it, and where the Auth Tab is [AuthTabResult.Unavailable] (before it opened) the URL opens through [openBrowser] as before; [AuthTabResult.Failed] is return_not_received at once, with the code as the exception's reason and the only thing logged.
  */
 fun appleWebTokens(web: AppleWeb, openBrowser: (String) -> Unit, timeout: Duration = Duration.ofMillis(WEB_LOGIN_MS), log: (String) -> Unit = {}, clock: java.time.Clock = java.time.Clock.systemUTC(), authTab: AuthTabOpener? = null): AppleTokenSource = AppleTokenSource { nonce ->
     LoopbackReturn().use { ret ->
@@ -57,7 +57,7 @@ fun appleWebTokens(web: AppleWeb, openBrowser: (String) -> Unit, timeout: Durati
                     is AuthTabResult.Returned -> ended.fragment?.let { LoopbackReturn.parseQuery(it) }?.takeIf { it["state"] == state } ?: throw LoginBillingException("return_not_received")
                     AuthTabResult.Cancelled -> throw LoginBillingException("signin_cancelled")
                     AuthTabResult.Unavailable -> { openBrowser(url); null }
-                    is AuthTabResult.Failed -> { log("login-billing apple auth tab failed code=" + ended.code); throw LoginBillingException("return_not_received") }
+                    is AuthTabResult.Failed -> { log("login-billing apple auth tab failed code=" + ended.code); throw LoginBillingException("return_not_received", reason = ended.code) }
                 }
             }
             try {
