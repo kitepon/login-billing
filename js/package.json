@@ -47,7 +47,7 @@
   "devDependencies": {
     "@types/node": "24.10.1",
     "esbuild": "0.28.2",
-    "miniflare": "4.20260730.0",
+    "miniflare": "5.20261217.1",
     "typescript": "5.9.3"
   },
   "dependencies": {
