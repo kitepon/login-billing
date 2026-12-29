@@ -3,12 +3,10 @@ package dev.kitepon.loginbilling
 import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import androidx.activity.result.ActivityResultCaller
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.browser.customtabs.CustomTabsIntent
 import com.android.billingclient.api.AcknowledgePurchaseParams
 import com.android.billingclient.api.BillingClient
 import com.android.billingclient.api.BillingClientStateListener
@@ -22,7 +20,6 @@ import com.android.billingclient.api.QueryPurchasesParams
 import com.android.billingclient.api.acknowledgePurchase
 import com.android.billingclient.api.queryProductDetails
 import com.android.billingclient.api.queryPurchasesAsync
-import dev.kitepon.loginbilling.core.AuthTabOpener
 import dev.kitepon.loginbilling.core.GoogleTokenSource
 import dev.kitepon.loginbilling.core.HttpJwksFetcher
 import dev.kitepon.loginbilling.core.JwksFetcher
@@ -40,7 +37,6 @@ import dev.kitepon.loginbilling.core.LocalRequest
 import dev.kitepon.loginbilling.core.LoginBillingException
 import dev.kitepon.loginbilling.core.PassStore
 import dev.kitepon.loginbilling.core.PhoneReply
-import dev.kitepon.loginbilling.core.appleWebTokens
 import dev.kitepon.loginbilling.core.isBrowserQR
 import dev.kitepon.loginbilling.core.isCodeQR
 import dev.kitepon.loginbilling.core.parseQr
@@ -132,8 +128,7 @@ class AndroidLocal(
         GoogleSignIn.idToken(activity.get() ?: throw LoginBillingException("signin_failed"), serverClientId, nonce)
     }
     private val appleTokens = config.appleWeb?.let { web ->
-        appleWebTokens(web, openBrowser = { url -> CustomTabsIntent.Builder().build().launchUrl(activity.get() ?: throw LoginBillingException("signin_failed"), Uri.parse(url)) }, log = log,
-            authTab = AuthTabOpener { url, host, path -> openAuthTab(activity.get() ?: throw LoginBillingException("signin_failed"), url, host, path) })
+        androidAppleTokens(web, { activity.get() ?: throw LoginBillingException("signin_failed") }, log)
     }
     private val form = LocalForm(config, tokens, appleTokens, store ?: KeystorePassStore(context, storageName = storageName), jwks, keyholes = keyholes, log = log)
     private val permission = LocalNetworkPermission()
