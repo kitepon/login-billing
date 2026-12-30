@@ -77,7 +77,7 @@ public struct LocalPaid: Sendable, Equatable {
 
 /// What answer did on the phone.
 /// 1.60: `returnLink` answers a join code the LAN did not end in taken: the product shows the link as a button that opens the wanting app and a copy button, and the wanting device gives it to `take`.
-/// `cause` (1.61): why the LAN did not end in taken, a code of `LocalWords` (local_network_denied, not_answering, unreachable_same_wifi); show its text beside the button.
+/// `cause` (1.61): why the LAN did not end in taken, a code of `LocalWords` (local_network_denied, not_answering, unreachable_same_wifi); log it and leave its text out: the link works, while the text asks for a new QR.
 public enum LocalAnswer: Sendable, Equatable { case sent, noPurchase, declined, returnLink(String, cause: String?) }
 
 /// 1.61: the texts of the three codes a phone gives when it cannot reach the wanting device (vectors/words.json, word for word); a product shows them as they are.
