@@ -663,7 +663,7 @@ sealed class LocalAnswered {
     object Taken : LocalAnswered() { override fun toString() = "Taken" }
     object NoPurchase : LocalAnswered() { override fun toString() = "NoPurchase" }
     object Declined : LocalAnswered() { override fun toString() = "Declined" }
-    /** [cause] (1.61): why the LAN did not end in taken, as a code of [LocalWords] (local_network_denied, not_answering, unreachable_same_wifi); show its text beside the button. */
+    /** [cause] (1.61): why the LAN did not end in taken, as a code of [LocalWords] (local_network_denied, not_answering, unreachable_same_wifi); log it and leave its text out: the link works, while the text asks for a new QR. */
     class ReturnLink(val link: String, val cause: String? = null) : LocalAnswered() { override fun toString() = "ReturnLink" }
 }
 

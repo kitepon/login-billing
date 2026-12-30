@@ -45,7 +45,7 @@ public static class LocalWords
 public enum LocalAnswered { Taken, NoPurchase, Declined, ReturnLink }
 
 /// <summary>
-/// The answer of <c>AnswerAsync</c>: <see cref="Answered"/>, and for <see cref="LocalAnswered.ReturnLink"/> the return link (1.60) the product shows as a button that opens the wanting app and as a copy button, with <see cref="Cause"/> (1.61): why the LAN did not end in taken, a code of <see cref="LocalWords"/> whose text goes beside the button (null when none).
+/// The answer of <c>AnswerAsync</c>: <see cref="Answered"/>, and for <see cref="LocalAnswered.ReturnLink"/> the return link (1.60) the product shows as a button that opens the wanting app and as a copy button, with <see cref="Cause"/> (1.61): why the LAN did not end in taken, a code of <see cref="LocalWords"/> (null when none): log it and leave its text out, since the link works while the text asks for a new QR.
 /// It converts to <see cref="LocalAnswered"/> and compares with it, so code written for the enum keeps working.
 /// </summary>
 public readonly record struct LocalAnswerResult(LocalAnswered Answered, string? ReturnLink = null, string? Cause = null)
