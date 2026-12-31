@@ -46,6 +46,10 @@ Signed text (type `until`, in the docs/keyholes.md form): `"lbk1\nuntil\n" + app
 
 `TeamStore extends KeyholeStore`: `record(key)`, `records(prefix)` (all `[key, value]` whose key starts with prefix) and `write(ops)` with `ops = { set, delete, put?: [key, value][], remove?: key[] }`: one atomic, serialized write of keyholes and records together (deletes first, then sets and puts), `useOnce` as keyholes. The rate counters and single-use records are written through the existing store operations.
 
+**PostgreSQL index:** the library asks `records(prefix)` for every key that starts with the prefix, in any order. Give the key column an index that serves a prefix match (for example a btree index with `text_pattern_ops`) and query `starts_with(key, $1)` so that PostgreSQL plans with the actual value, as `pg`'s unnamed queries do. A named prepared statement can fall back to a generic plan that scans the table.
+
+**`sweep()` and your own queue:** do not wrap `sweep()` in a queue or lock of your product. It takes the library's queue itself, one turn per team and one for the old records, so requests go on between the turns; a wrapper holds them for the whole run.
+
 ## Routes (POST, JSON, every call a signed request except team/qr; under the product's prefix; answers carry `cache-control: no-store`)
 Common checks, in order: the signed request (docs/keyholes.md: `key_invalid`, `time_off`, `key_replayed`), then the route's own. A key in no entry may call `team/create`, `team/join`, `team/claim`, `team/recover/begin`, `team/recover` only (and the unsigned `team/qr`); the others answer 401 `not_signed_in`. `team` in a body is the team id.
 

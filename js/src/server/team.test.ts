@@ -828,6 +828,33 @@ test("counters live at most 24 hours after the last attempt, and a lock still ru
   void bob;
 });
 
+test("a counter written while sweep() drops the old ones is not lost", async () => {
+  for (const route of ["recover", "qr"] as const) {
+    const s = setup();
+    const { inv } = await team3(s);
+    const prepare = async () => {
+      if (route === "qr") return () => qrOf(s, inv);
+      const q = (await qrOf(s, inv)).body.q;
+      return () => s.call(fresh(), "team/recover", { team: inv.team, q, nameHash: sha("bob"), kauth: rid(32) });
+    };
+    const prefix = route === "qr" ? "rateinv:" : "rate:";
+    await (await prepare())();
+    s.clock.t += 25 * 3_600_000; // the counter is now old
+    const attempt = await prepare();
+    const records = s.store.records.bind(s.store);
+    let during: ReturnType<typeof attempt> | undefined;
+    s.store.records = ((p: string) => {
+      const found = records(p);
+      if (p !== "rate" || during) return found;
+      during = attempt(); // arrives between sweep's read and its removal
+      return new Promise((done) => setTimeout(() => done(found), 100));
+    }) as typeof s.store.records;
+    await s.teams.sweep();
+    assert.equal((await during!).status, route === "qr" ? 200 : 403);
+    assert.equal(records(prefix).length, 1, route);
+  }
+});
+
 test("nothing is logged: a whole life of a team writes nothing to the console", async () => {
   const seen: string[] = [];
   const names = ["log", "info", "warn", "error", "debug", "trace"] as const;
