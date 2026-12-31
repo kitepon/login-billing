@@ -1719,3 +1719,30 @@ test("an idle cached key is zeroed at its time without another call", async () =
   await new Promise((r) => setTimeout(r, 1100));
   assert.ok(held[0]!.every((b) => b === 0));
 });
+
+// ---- contract 1.79: handle() with no queue of the product's own around it
+
+test("1.79: a recovery admits its key once when accept, leave and a second accept are sent together", async () => {
+  const s = setup();
+  const { bob, inv } = await team3(s);
+  const { d, rec } = await recoverPlan(s, inv, bob);
+  assert.equal(rec.status, 200, JSON.stringify(rec.body));
+  const [first, left, second] = await Promise.all([
+    s.call(d, "keys/accept", { add: addOf(bob.R, d.pub, s.clock.t) }),
+    s.call(d, "keys/leave", {}),
+    s.call(d, "keys/accept", { add: addOf(bob.R, d.pub, s.clock.t - 1) }),
+  ]);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(left.status, 200, JSON.stringify(left.body));
+  assert.equal(second.body.error, "team_entry");
+  assert.equal(await s.store.keyhole(d.pub), undefined);
+});
+
+test("1.79: a team/key between a removal and its rotation makes one new version, not two", async () => {
+  const s = setup();
+  const { rep, bob } = await team3(s);
+  const [removed, key] = await Promise.all([s.call(rep.d, "team/remove", { member: bob.entry }), s.call(rep.d, "team/key", {})]);
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.equal(key.status, 200, JSON.stringify(key.body));
+  assert.equal((await s.teams.keyVersions(rep.team)).current, 2);
+});

@@ -26,9 +26,15 @@ final class ListStore: PassStore, @unchecked Sendable {
     private let lock = NSLock()
     private var items: [String: Data] = [:]
     var keys: [String] { lock.withLock { items.keys.sorted() } }
+    /// An account whose deletion fails, as a Keychain error does.
+    var stuck: String? { get { lock.withLock { _stuck } } set { lock.withLock { _stuck = newValue } } }
+    private var _stuck: String?
     func read(_ account: String) throws -> Data? { lock.withLock { items[account] } }
     func write(_ account: String, _ data: Data) throws { lock.withLock { items[account] = data } }
-    func delete(_ account: String) throws { lock.withLock { items[account] = nil } }
+    func delete(_ account: String) throws {
+        if account == stuck { throw LoginBillingError(code: "keychain") }
+        lock.withLock { items[account] = nil }
+    }
 }
 
 struct Env {
@@ -465,6 +471,40 @@ func add(of s: Stub.Seen) throws -> Add { try JSONDecoder().decode(Add.self, fro
         #expect(seen.map { $0.path } == ["team/invite", "team/invite/revoke", "team/invite/list", "team/role", "team/remove", "team/me"])
         #expect(seen.map { $0.rawBody } == ["{}", #"{"id":"I"}"#, "{}", #"{"member":"M","role":"administrator"}"#, #"{"member":"M"}"#, "{}"])
         for s in seen { #expect(try checked(env, s).k == Keyholes.publicKey(of: d)) }
+    }
+
+    @Test func forgetAsksNothingDropsTheKeyRefAndPendingSlotAndRecoveryWorksAfter() async throws {
+        let env = try makeEnv(TeamRecoveryTests.server())
+        try enrolled(env)
+        try enrolled(env, team: "OTHER", entry: "E2")
+        try env.store.write("team:pending", Data([1]))
+        try env.client.forget(TV.team)
+        try env.client.forget(TV.team)
+        #expect(env.stub.seen.isEmpty && env.store.keys == ["team:" + hexLabel("OTHER", "E2"), "teamref:OTHER"])
+        _ = try await env.client.recover(TV.joinLink, name: "Alice", proof: .password(TV.password))
+        #expect(env.store.keys.contains("teamref:" + TV.team))
+    }
+
+    @Test func aForgetThatCannotDeleteThrowsAndASecondOneFinishes() async throws {
+        let env = try makeEnv { _ in .init(body: "{}") }
+        try enrolled(env)
+        env.store.stuck = "team:" + hexLabel(TV.team, "ENTRY")
+        #expect(throws: LoginBillingError(code: "keychain")) { try env.client.forget(TV.team) }
+        env.store.stuck = nil
+        try env.client.forget(TV.team)
+        #expect(env.store.keys.isEmpty)
+    }
+
+    @Test func aDataKeysAnswerOvertakenByForgetIsNotKept() async throws {
+        let holder = Locked<TeamClient?>(nil)
+        let env = try makeEnv { _ in
+            try holder.value?.forget(TV.team)
+            return .init(body: js(["keys": [["n": 1, "key": Binding.b64u(Data(repeating: 7, count: 32))]]]))
+        }
+        holder.value = env.client
+        try enrolled(env)
+        #expect(try await env.client.dataKeys(TV.team) == [])
+        #expect(env.secrets.value.allSatisfy { $0.isZero })
     }
 
     @Test func leaveReportsWhetherTheTeamWentAndDropsTheKeyAfterTheAnswer() async throws {

@@ -1,4 +1,4 @@
-# State diagram (library 0.31.14, contract 1.76)
+# State diagram (library 0.33.0, contract 1.79)
 
 Purpose (the Owner, 2026-11-24): zero risk of a customer's personal data leaking. 「持っていないものは漏れない」「サーバーで情報は持たない」「顧客に関する情報をサーバーで持たない」 For login and billing, no server keeps, passes or records anything about a customer. Check every change against it.
 
@@ -221,6 +221,30 @@ Guards and what each protects, each with its exit: `team_entry` (a team entry ta
 | WAITING | Chrome's verification fails | `return_not_received`, `reason` = the result code | IDLE |
 | WAITING, BROWSER | 10 minutes | `return_not_received` | IDLE |
 | any | the process dies | the wait is gone; a later result is dropped, no membership changed | IDLE |
+
+### 8a. The keys of one team on one device (contract 1.79)
+```mermaid
+stateDiagram-v2
+  [*] --> None
+  None --> One: entry succeeds
+  One --> One: entry succeeds (old key deleted)
+  Several --> One: entry succeeds
+  One --> None: forget, or leave / deleteTeam accepted
+  Several --> None: forget, or leave / deleteTeam accepted
+  One --> One: a deletion throws (call again)
+  Several --> Several: a deletion throws (forget again)
+  One --> One: leave / deleteTeam refused, restart
+```
+| Keys of the team on the device | Event | Next state | On failure |
+|---|---|---|---|
+| none, one or several (several: Web only, left by 0.32.1 and earlier) | `forget` (no server call) | none; pending slot emptied (Web: only when it is this team's; Swift: always, its slot names no team); data keys zeroed; a `dataKeys` answer on its way is dropped | throws; data keys zeroed all the same; Web tries every deletion and throws the first error; calling again finishes |
+| one or several | `leave` / `deleteTeam` accepted by the server | none; data keys zeroed; `leave` ends only the membership of the key that signed | throws after the server's acceptance; data keys zeroed; `forget` finishes. Web deletes the signing key last, only after all others went, so a repeated `leave` is `not_signed_in` and ends no other membership |
+| one or several | `leave` / `deleteTeam` refused or unanswered | unchanged | - |
+| none, one or several | an entry (create, join, claim, recover) succeeds, the redirect path included | the new key only: stored first, then every other key of the team deleted | new key not stored: the call fails, older keys stay. Older key or pending slot not deleted: the entry still succeeds. Web: the next `forget` deletes it. Swift: it stays in the Keychain, unused |
+| none, one or several | an entry begun before `forget` (or `leave`) of that team succeeds after it | the new key only: the later act stands | - |
+| several | app restart | unchanged; calls use the key `find(team)` answers | - |
+
+Server (1.79): `keys/accept` of a recovery marks its note accepted in the same turn of the queue that admits the key; a rotation owed after `team/remove` / `team/leave` or found by `sweep()` is skipped when another call has made it.
 
 ## 9. Standalone PC (contract 1.72 §13; pc/)
 The entitlement of one app on one PC through the direct channel. States are decided at each `check`; the only thing kept is the DPAPI state file.

@@ -264,8 +264,11 @@ final class TeamKeys: @unchecked Sendable {
         do { try store.write(ref(team), JSONEncoder().encode(Membership(entry: entry, nameHash: nameHash))) }
         catch { try? store.delete(item(team, entry)); throw error }
         if let old, old.entry != entry { try? store.delete(item(team, old.entry)) }
-        try discardPending(key)
+        try? discardPending(key) // the entry stands (1.79); the slot is written over by the next one
     }
+
+    /// The pending slot, whatever team it was made for: it does not name one.
+    func emptyPending() throws { try store.delete(Self.pending) }
 
     func membership(_ team: String) throws -> Membership? {
         try store.read(ref(team)).flatMap { try? JSONDecoder().decode(Membership.self, from: $0) }
@@ -484,9 +487,18 @@ public final class TeamClient: @unchecked Sendable {
         try await finish(team, try await signed(team, "team/delete", Empty()) as Deleted)
     }
 
+    /// Drops this device's key of `team` and zeroes the team's data keys, with no call to the server: the membership stays there, and leave is the call that leaves (contract 1.79).
+    /// Also empties the pending slot. Holding no key is no error. A Keychain failure throws `keychain` with the data keys zeroed all the same; calling again finishes.
+    public func forget(_ team: String) throws {
+        defer { wipe(team) }
+        let forgotten = Result { try keys.forget(team) }
+        try keys.emptyPending()
+        try forgotten.get()
+    }
+
     private func finish(_ team: String, _ answer: Deleted) throws -> Bool {
+        defer { wipe(team) }
         try keys.forget(team)
-        wipe(team)
         return answer.deleted == true
     }
 

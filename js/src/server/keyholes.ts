@@ -79,8 +79,8 @@ export interface Keyholes {
   signed(request: KeyholeRequest): Promise<{ key: string; hole: Keyhole | undefined; nonce: string }>;
 }
 
-/** A policy may decline or handle an operation after verification, while the current keyhole is still serialized. */
-export type KeyholePolicy = (route: string, who: { key: string; hole: Keyhole | undefined }, body: Record<string, unknown>) => Promise<Response | undefined>;
+/** A policy may decline or handle an operation after verification, while the current keyhole is still serialized. A function it answers runs after an accept or admit that succeeded, in the same turn of the queue. */
+export type KeyholePolicy = (route: string, who: { key: string; hole: Keyhole | undefined }, body: Record<string, unknown>) => Promise<Response | (() => Promise<void>) | undefined>;
 
 const STATUS = {
   bad_request: 400,
@@ -364,13 +364,14 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
       const route = req.method.toUpperCase() === "POST" ? ROUTE.exec(req.path.split("?")[0]!)?.[1] : undefined;
       if (!route) return fail("not_found");
       const events: KeyholeEvent[] = [];
+      let lost: { error: unknown } | undefined;
       const answer = await serializeKeyholes(store, async () => {
         const { key, hole } = await check(req);
         const needsHole = route === "others" || route === "leave" || route === "recovery" || route === "recover" || route === "me";
         if (needsHole && !hole) return fail("not_signed_in");
         const body = parseBody(req);
         const decision = await policy?.(route, { key, hole }, body);
-        if (decision) return decision;
+        if (decision instanceof Response) return decision;
         if (needsHole && hole) {
           const who = { key, ...hole };
           if (route === "others") return others(who, events);
@@ -381,9 +382,13 @@ export function createKeyholes(config: KeyholesConfig): Keyholes {
         }
         if (route === "start") return start(key, hole, body, events);
         if (route === "admit") return admit(key, body, events);
-        return accept(key, body, events);
+        const accepted = await accept(key, body, events);
+        // the key is in: its event goes out even when this fails
+        await decision?.().catch((error: unknown) => { lost = { error }; });
+        return accepted;
       });
       await emit(events);
+      if (lost) throw lost.error;
       return answer instanceof Response ? answer : json(200, answer);
     } catch (e) {
       if (e instanceof KeyholeError) return json(e.status, e.body());

@@ -33,7 +33,7 @@ export function fakeIndexedDb(): Map<string, Map<string, unknown>> {
       const r: J = {};
       queueMicrotask(() => {
         const fresh = !dbs.has(name), s = dbs.get(name) ?? dbs.set(name, new Map()).get(name)!;
-        r.result = { createObjectStore() {}, close() {}, transaction() { const tx: J = {}; tx.objectStore = () => ({ get: (k: string) => request(tx, () => s.get(k)), put: (v: unknown, k: string) => request(tx, () => { s.set(k, v); }), delete: (k: string) => request(tx, () => { s.delete(k); }), getAll: () => request(tx, () => [...s.values()]) }); return tx; } };
+        r.result = { createObjectStore() {}, close() {}, transaction() { const tx: J = {}; tx.objectStore = () => ({ get: (k: string) => request(tx, () => s.get(k)), put: (v: unknown, k: string) => request(tx, () => { s.set(k, v); }), delete: (k: string) => request(tx, () => { s.delete(k); }), getAll: () => request(tx, () => [...s].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, v]) => v)), getAllKeys: () => request(tx, () => [...s.keys()].sort()) }); return tx; } };
         if (fresh) r.onupgradeneeded?.();
         r.onsuccess?.();
       });

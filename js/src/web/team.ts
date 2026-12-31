@@ -195,6 +195,8 @@ export interface TeamKeyStore {
   get(label: string): Promise<StoredTeamKey | undefined>;
   put(label: string, key: StoredTeamKey): Promise<void>;
   delete(label: string): Promise<void>;
+  /** The labels the team's adopted keys are really stored under, never the pending one; read in one transaction (contract 1.79). */
+  labels(team: string): Promise<string[]>;
   /** The adopted (not pending) key of a team. */
   find(team: string): Promise<StoredTeamKey | undefined>;
 }
@@ -208,6 +210,7 @@ export class MemoryTeamKeyStore implements TeamKeyStore {
   async get(label: string) { return this.kept.get(label); }
   async put(label: string, key: StoredTeamKey) { this.kept.set(label, key); }
   async delete(label: string) { this.kept.delete(label); }
+  async labels(team: string) { return [...this.kept].filter(([k, v]) => k !== PENDING && adopted(v, team)).map(([k]) => k); }
   async find(team: string) { return [...this.kept.values()].find((v) => adopted(v, team)); }
 }
 
@@ -219,6 +222,12 @@ export class IndexedDbTeamKeyStore implements TeamKeyStore {
   async get(label: string) { return adopted(await runIdb<StoredTeamKey | undefined>(this.name, "readonly", (s) => s.get(label))); }
   async put(label: string, key: StoredTeamKey) { await runIdb(this.name, "readwrite", (s) => s.put(key, label)); }
   async delete(label: string) { await runIdb(this.name, "readwrite", (s) => s.delete(label)); }
+  async labels(team: string) {
+    let keys: IDBRequest<IDBValidKey[]> | undefined;
+    const values = await runIdb<StoredTeamKey[]>(this.name, "readonly", (s) => { keys = s.getAllKeys(); return s.getAll(); });
+    // both requests are of one transaction and in key order, so the two lists line up
+    return (keys!.result as string[]).filter((k, i) => k !== PENDING && adopted(values[i], team));
+  }
   async find(team: string) { return (await runIdb<StoredTeamKey[]>(this.name, "readonly", (s) => s.getAll())).find((v) => adopted(v, team)); }
 }
 
@@ -257,6 +266,12 @@ async function fromToken(provider: Provider, token: string, appId: string, v: st
 }
 type Proved = Awaited<ReturnType<typeof prove>>;
 type Adopt = (entry: string) => Promise<void>;
+
+/** Tries every deletion, then throws the first error. */
+async function every(work: Promise<void>[]): Promise<void> {
+  const failed = (await Promise.allSettled(work)).find((r) => r.status === "rejected");
+  if (failed) throw failed.reason;
+}
 
 export class TeamDevice {
   private readonly doFetch: typeof fetch;
@@ -304,14 +319,22 @@ export class TeamDevice {
     return this.post(this.options.teamUrl + route, (await this.member(team)).pair, body);
   }
 
+  /** One key per team (contract 1.79): the new key is stored first, then the team's older keys go. A failure there leaves the entry standing, and forget deletes what is left. */
+  private async adopt(pair: CryptoKeyPair, team: string, entry: string, nameHash: string): Promise<void> {
+    const label = await deviceLabel(this.appId, team, entry);
+    await this.store.put(label, { pair, team, entry, nameHash });
+    try { await every((await this.store.labels(team)).filter((l) => l !== label).map((l) => this.store.delete(l))); } catch { /* the next forget */ }
+  }
+
   /** A new D is held in the pending slot while the call runs, adopted under its label from the answer, and gone again when anything fails. */
   private async withPending<T>(team: string, nameHash: string, f: (pair: CryptoKeyPair, key: string, adopt: (entry: string) => Promise<void>) => Promise<T>): Promise<T> {
     const pair = await crypto.subtle.generateKey(EC, false, ["sign", "verify"]);
     await this.store.put(PENDING, { pair, team, entry: "", nameHash });
     try {
-      return await f(pair, await rawPub(pair.publicKey), async (entry) => this.store.put(await deviceLabel(this.appId, team, entry), { pair, team, entry, nameHash }));
+      return await f(pair, await rawPub(pair.publicKey), (entry) => this.adopt(pair, team, entry, nameHash));
     } finally {
-      await this.store.delete(PENDING);
+      // neither a finished entry nor the failure that ended one is replaced by this
+      await this.store.delete(PENDING).catch(() => undefined);
     }
   }
 
@@ -529,7 +552,7 @@ export class TeamDevice {
       }
       if (!pending || pending.team !== f.team || await rawPub(pending.pair.publicKey) !== f.key) throw new BrowserError("no_key");
       const e = f as Extract<Flow, { nameHash: string }>;
-      const adopt: Adopt = async (entry) => this.store.put(await deviceLabel(this.appId, e.team, entry), { pair: pending.pair, team: e.team, entry, nameHash: e.nameHash });
+      const adopt: Adopt = (entry) => this.adopt(pending.pair, e.team, entry, e.nameHash);
       const p = await fromToken(rec.provider, token, this.appId, e.v);
       if (e.op === "recover") {
         const { entry } = await this.submitRecover(pending.pair, e.key, adopt, e.team, { team: e.team, [e.field]: e.reference, nameHash: e.nameHash }, e.removeOthers, p);
@@ -537,7 +560,7 @@ export class TeamDevice {
       }
       return { op: e.op, ...(await this.submitEnter(pending.pair, e.key, adopt, e.op, e.team, e.q, e.nameHash, e.n, e.v, p)) };
     } finally {
-      if (f.op !== "cancel" && f.op !== "rekey") await this.store.delete(PENDING);
+      if (f.op !== "cancel" && f.op !== "rekey") await this.store.delete(PENDING).catch(() => undefined);
     }
   }
 
@@ -554,19 +577,23 @@ export class TeamDevice {
   /** team/delete (the representative): the whole team; this device then drops its key and the team's data keys. */
   deleteTeam(team: string): Promise<boolean> { return this.gone(team, "delete"); }
 
-  /** Drops this device's key of [team] (and the pending one if it is that team's) and the team's data keys, with no call to the server: the membership stays, leave is the call that leaves. A no-op when this device holds none. */
+  /** Drops this device's keys of [team] (and the pending one if it is that team's) and the team's data keys, with no call to the server: the membership stays, leave is the call that leaves. A no-op when this device holds none. */
   async forget(team: string): Promise<void> {
-    const m = await this.store.find(team);
-    if (m) await this.store.delete(await deviceLabel(this.appId, team, m.entry));
-    if ((await this.store.get(PENDING))?.team === team) await this.store.delete(PENDING);
-    this.wipe(team);
+    try {
+      const pending = async () => { if ((await this.store.get(PENDING))?.team === team) await this.store.delete(PENDING); };
+      await every([...(await this.store.labels(team)).map((l) => this.store.delete(l)), pending()]);
+    } finally { this.wipe(team); }
   }
 
   private async gone(team: string, route: "leave" | "delete"): Promise<boolean> {
     const m = await this.member(team);
     const a = await this.post(this.options.teamUrl + route, m.pair, {});
-    await this.store.delete(await deviceLabel(this.appId, team, m.entry));
-    this.wipe(team);
+    try {
+      // the key that signed goes last and only after all others went: a repeated leave is then refused and never ends another membership
+      const signed = await deviceLabel(this.appId, team, m.entry);
+      await every((await this.store.labels(team)).filter((l) => l !== signed).map((l) => this.store.delete(l)));
+      await this.store.delete(signed);
+    } finally { this.wipe(team); }
     return a.deleted === true;
   }
 
