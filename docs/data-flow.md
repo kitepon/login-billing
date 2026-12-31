@@ -83,6 +83,17 @@ The product's C# calls `LocalForm` and `Keyholes` (Task) -> `DotnetLocalForm` / 
 7. Ending: `team/delete`, the last member's `team/leave` and `sweep()` past `rules.inactiveDays` (days since the later of the last signed team request, day precision in `lastActive`, and the writable-until date, 0.28.1) remove everything the server keeps of the team in one write; counters are gone within 24 hours of the last attempt (`sweep()` reads and removes the old records in one turn of the queue; `team/qr`, which writes a counter, takes the same queue).
 8. Migration (0.27.2, 12.9): on the switch day the product's converter calls `teams.migrate` (nameHashes and roles from today's nicknames; the date is the switch day + 30 days, source `migration`): the server keeps the team and unclaimed members (name hash and role, no keys, no secret). A person logs in as before; the product checks that login, asks `teams.claimTicket` and hands the ticket to the app, which calls `team/claim` like a join with the ticket in place of the QR's q: the pre-registered member gets its entry and wrapped secret, and the product deletes the old login (e-mail) at that moment.
 8b. One key per team on a device (1.79): an entry writes the new D to the team store and then deletes the team's other keys; `forget`, `leave` and `deleteTeam` delete every key `TeamKeyStore.labels(team)` names (Swift `forget`: the key, its `teamref:` item and the pending slot) and zero the data keys. Nothing new reaches the server.
+```mermaid
+graph LR
+  A[answer of an entry: entry id] --> B[put D under its label]
+  B --> C[(device key store)]
+  B --> D[delete the team's other labels]
+  D --> C
+  X[forget / accepted leave or delete] --> C
+  X --> Z[zero data keys in memory]
+  R[keys/accept of a recovery] --> Q[server queue turn: admit key, mark note accepted]
+  Q --> T[(TeamStore)]
+```
 9. The master key stays behind the window (brokerWindow to Rai's auth module, or the standalone keyWindow); wrapped items store their key name; `rewrapAll` moves them to a new key (teams' and data sets' alike).
 
 ## Standalone PC one-time purchase (1.72 §13; pc/)

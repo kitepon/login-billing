@@ -160,6 +160,21 @@ The browser, Swift and JVM team clients expose `authorizeReplacement(team, key?)
 | .NET Android, desktop | no `TeamClient` (Patterns 1 to 3 only) | - |
 | every part | the cases of `vectors/team/cases.json`: name normalization, PBKDF2 to M/Kenc/Kauth, the R blob, R's scalar to its public key, the add signed by R, the until text, lbd1, the window blob, lbt1/lbi1/lbs1 links, token nonces | - |
 
+### One team key per device (contract 1.79)
+```mermaid
+graph LR
+  P[product app] -->|join / create / claim / recover| E[Web TeamDevice.adopt / Swift TeamKeys.adopt]
+  P -->|forget| F[Web TeamDevice.forget / Swift TeamClient.forget]
+  P -->|leave / deleteTeam| G[Web gone / Swift finish]
+  E -->|put new, delete the team's others| K[(TeamKeyStore.labels / Keychain teamref)]
+  F -->|delete every key, pending slot| K
+  G -->|signed request| S[teams.handle]
+  G -->|delete keys| K
+  F --> W[wipe data keys]
+  G --> W
+  S --> Q[one queue per store: accept mark, claimTicket, invite/list, rotateIfDue]
+```
+
 Product-to-product connections: none (a product mounts `teams.handle` beside its own routes and supplies the TeamStore and the window; the window's far side, Rai's auth module, is the product's deploy layer).
 
 ## Standalone PC one-time purchase (contract 1.72 §13; pc/)

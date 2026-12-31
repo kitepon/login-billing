@@ -223,6 +223,18 @@ Guards and what each protects, each with its exit: `team_entry` (a team entry ta
 | any | the process dies | the wait is gone; a later result is dropped, no membership changed | IDLE |
 
 ### 8a. The keys of one team on one device (contract 1.79)
+```mermaid
+stateDiagram-v2
+  [*] --> None
+  None --> One: entry succeeds
+  One --> One: entry succeeds (old key deleted)
+  Several --> One: entry succeeds
+  One --> None: forget, or leave / deleteTeam accepted
+  Several --> None: forget, or leave / deleteTeam accepted
+  One --> One: a deletion throws (call again)
+  Several --> Several: a deletion throws (forget again)
+  One --> One: leave / deleteTeam refused, restart
+```
 | Keys of the team on the device | Event | Next state | On failure |
 |---|---|---|---|
 | none, one or several (several: Web only, left by 0.32.1 and earlier) | `forget` (no server call) | none; pending slot emptied (Web: only when it is this team's; Swift: always, its slot names no team); data keys zeroed; a `dataKeys` answer on its way is dropped | throws; data keys zeroed all the same; Web tries every deletion and throws the first error; calling again finishes |
