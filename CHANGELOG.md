@@ -3,6 +3,7 @@
 Release dates are the GitHub release dates (UTC). The public contract number is in parentheses. Every release is a development release; the releases page marks which one is accepted. Checksums are in each release's notes. Older entries are summarised from the tags and their pull requests.
 
 ## Unreleased
+- Server: a rate counter written while `sweep()` was dropping the old ones could be lost; that step now runs in one turn of the library's queue, and `team/qr` takes the same queue. A product no longer needs its own lock around `sweep()` (docs/integration.md). PostgreSQL index guidance for `records` (docs/team.md).
 - Guidance only (no API or text change): with a return link, a product leaves the `cause` text out and logs the code; without one it shows the text as it is (docs/integration.md). The doc comments and the .NET Android sample say the same.
 
 ## 0.32.1 (contract 1.78)

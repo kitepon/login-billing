@@ -726,14 +726,16 @@ export function createTeams(config: TeamsConfig): Teams {
       if (due && await rotateIfPresent(team)) rotated++;
     }
     const stale = (last: number) => now() - last >= DAY; // counters live at most 24 h after the last attempt
-    const old = [
-      ...(await list<QRec>("q:")).filter(([, q]) => q.exp <= now()).map(([k]) => k),
-      ...await replacementIds((r) => r.exp <= now()),
-      ...(await list<TicketRec>("ticket:")).filter(([, x]) => x.exp <= now()).map(([k]) => k),
-      ...(await list<NoteRec>("note:")).filter(([, n]) => n.at + NOTE_MS <= now()).map(([k]) => k),
-      ...(await list<RateRec>("rate")).filter(([, r]) => stale(r.last ?? 0) && (r.lockUntil ?? 0) <= now()).map(([k]) => k),
-    ];
-    if (old.length) { await store.write({ set: [], delete: [], remove: old }); dropped = old.length; }
+    await membership(async () => { // one turn: a counter rewritten between the read and the removal would be lost
+      const old = [
+        ...(await list<QRec>("q:")).filter(([, q]) => q.exp <= now()).map(([k]) => k),
+        ...await replacementIds((r) => r.exp <= now()),
+        ...(await list<TicketRec>("ticket:")).filter(([, x]) => x.exp <= now()).map(([k]) => k),
+        ...(await list<NoteRec>("note:")).filter(([, n]) => n.at + NOTE_MS <= now()).map(([k]) => k),
+        ...(await list<RateRec>("rate")).filter(([, r]) => stale(r.last ?? 0) && (r.lockUntil ?? 0) <= now()).map(([k]) => k),
+      ];
+      if (old.length) { await store.write({ set: [], delete: [], remove: old }); dropped = old.length; }
+    });
     return { rotated, executed, dropped, deleted };
   }
 
@@ -801,7 +803,7 @@ export function createTeams(config: TeamsConfig): Teams {
       switch (r) {
         case "create": return json(200, await membership((events) => create(req, body, events)));
         case "claim": return json(200, await membership((events) => claim(req, body, events)));
-        case "qr": return json(200, await qr(body));
+        case "qr": return json(200, await membership(() => qr(body)));
         case "join": return json(200, await membership((events) => join(req, body, events)));
         case "recover/authorize": return json(200, await membership((events) => authorizeReplacement(req, body, events)));
         case "recover/begin": return json(200, await membership((events) => recoverBegin(req, body, events)));
