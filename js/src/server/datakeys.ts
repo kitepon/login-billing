@@ -81,9 +81,10 @@ export function dataKeys(o: DataKeyConfig) {
   }
 
   /** A due rotation, decided again under the lock: many callers that saw it due rotate once. */
-  async function rotateIfDue(id: string): Promise<void> {
+  async function rotateIfDue(id: string): Promise<boolean> {
     const n = await o.locked(id, async () => (due((await o.read(id)) ?? o.missing()) ? rotateHeld(id) : undefined));
     if (n !== undefined) await o.onRotated?.(id, n);
+    return n !== undefined;
   }
 
   async function withDataKey<T>(id: string, fn: (k: DataKeys) => T | Promise<T>): Promise<T> {
@@ -164,5 +165,5 @@ export function dataKeys(o: DataKeyConfig) {
     });
   }
 
-  return { newItem, due, rotate, withDataKey, withDataKeyHeld, seal, open, reseal, retire, rewrap, drop, keyVersions };
+  return { newItem, due, rotate, rotateIfDue, withDataKey, withDataKeyHeld, seal, open, reseal, retire, rewrap, drop, keyVersions };
 }

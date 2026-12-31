@@ -140,7 +140,7 @@ export function createTeams(config: TeamsConfig): Teams {
     missing: () => refuse("not_member"),
     onRotated: (team, n) => emit({ type: "key-rotated", team, n }),
   });
-  const { withDataKey, seal, open, reseal, rotate, retire, keyVersions } = dkc;
+  const { withDataKey, seal, open, reseal, rotate, rotateIfDue, retire, keyVersions } = dkc;
 
   // ---- window: every wrapped item keeps its key name beside the blob
   async function wrapped(data: Uint8Array, aad: string): Promise<{ keyName: string; blob: string }> {
@@ -540,8 +540,8 @@ export function createTeams(config: TeamsConfig): Teams {
     return {};
   }
 
-  async function listInvites(req: KeyholeRequest) {
-    const c = await ctxOf(req);
+  async function listInvites(req: KeyholeRequest, events: TeamEvent[]) {
+    const c = await ctxOf(req, events);
     if (!mayInvite(c.member)) return refuse("not_allowed");
     const all = (await list<InviteRec>("invite:")).filter(([, i]) => i.team === c.team.team && (c.member.role === "representative" || i.member === c.entry));
     return { invites: all.map(([k, i]) => ({ id: k.slice("invite:".length), member: i.member, created: i.created })) };
@@ -630,8 +630,9 @@ export function createTeams(config: TeamsConfig): Teams {
     return { deleted: true };
   }
 
+  /** The rotation a removal owes, unless another call has made it since; true when this one rotated. */
   async function rotateIfPresent(team: string): Promise<boolean> {
-    try { await rotate(team); return true; }
+    try { return await rotateIfDue(team); }
     catch (error) {
       if (error instanceof TeamError && error.code === "not_member" && !(await get<TeamRec>("team:" + team))) return false;
       throw error;
@@ -742,7 +743,6 @@ export function createTeams(config: TeamsConfig): Teams {
   // ---- keys/* inside team entries (docs/team.md): the rules first, then section 11 unchanged
   async function keysRoute(req: KeyholeRequest): Promise<Response> {
     const events: TeamEvent[] = [];
-    let admitting: [string, NoteRec] | undefined;
     const teamPolicy: KeyholePolicy = async (route, { key, hole }, body) => {
       // SEC-290: no keys route moves a key out of a team entry, and leave never removes the entry's parent (R)
       const inTeam = async (h: typeof hole) => !!h && !!(await get<MemberRec>("member:" + h.entry));
@@ -760,7 +760,9 @@ export function createTeams(config: TeamsConfig): Teams {
           // SEC-150: only the key a recovery of this entry named, once; R's signature alone admits nothing
           const named = (await openNotes(target.team, target.entry)).find(([, n]) => n.newKey === key && !n.accepted);
           if (!named) return json(403, { error: "team_entry" });
-          admitting = named;
+          // spent only once the admission succeeded (a retry after a refused add, clock or replay window, still works), and in the same turn of the queue (1.79)
+          const [id] = named;
+          return async () => { const cur = await get<NoteRec>(id); if (cur) await store.write({ set: [], delete: [], put: [[id, { ...cur, accepted: true }]] }); };
         }
       }
       if (!hole || !["admit", "recovery", "recover", "others"].includes(route)) return undefined;
@@ -781,11 +783,6 @@ export function createTeams(config: TeamsConfig): Teams {
       return json(200, { removed: 0, pending: true, executeAt: note.at + holdMs });
     };
     const response = await keyholes.handle(req, teamPolicy);
-    // the admission is spent only once it succeeded, so a retry after a refused add (clock, replay window) still works
-    if (admitting && response.ok) {
-      const [id] = admitting;
-      await membership(async () => { const cur = await get<NoteRec>(id); if (cur) await store.write({ set: [], delete: [], put: [[id, { ...cur, accepted: true }]] }); });
-    }
     await emit(...events);
     return response;
   }
@@ -812,7 +809,7 @@ export function createTeams(config: TeamsConfig): Teams {
         case "rekey": return json(200, await membership((events) => rekeyWith(req, body, false, events)));
         case "invite": return json(200, await membership((events) => invite(req, events)));
         case "invite/revoke": return json(200, await membership((events) => revoke(req, body, events)));
-        case "invite/list": return json(200, await listInvites(req));
+        case "invite/list": return json(200, await membership((events) => listInvites(req, events)));
         case "role": return json(200, await membership((events) => role(req, body, events)));
         case "remove": {
           const team = await membership((events) => remove(req, body, events));
@@ -852,5 +849,5 @@ export function createTeams(config: TeamsConfig): Teams {
     return sha("lbt1/name|" + appId + "|" + team + "|" + n);
   };
 
-  return { handle, verify, withDataKey, keyVersions, grantUntil: (team, until) => membership((events) => grantUntil(team, until, events)), seal, open, reseal, rotate, retire, rewrapAll, sweep, nameHash, migrate: (o) => membership((events) => migrate(o, events)), claimTicket };
+  return { handle, verify, withDataKey, keyVersions, grantUntil: (team, until) => membership((events) => grantUntil(team, until, events)), seal, open, reseal, rotate, retire, rewrapAll, sweep, nameHash, migrate: (o) => membership((events) => migrate(o, events)), claimTicket: (team, name) => membership(() => claimTicket(team, name)) };
 }

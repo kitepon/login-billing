@@ -727,3 +727,61 @@ test("self-only link (1.77): authorizeReplacement without a key sends the team o
   await c.dev.recover(own, "alice", google("sub-a"));
   assert.deepEqual(Object.keys(a.srv.log.at(-2)!.body), ["team", "replacement", "nameHash", "token"]);
 });
+
+// ---- contract 1.79: one key per team on a device
+
+/** A device that holds two members' keys of one team, as 0.32.1 and earlier left it, and one key of another team. */
+async function twoKeys(store = new SpyStore()) {
+  const a = device(server(), store);
+  const { team } = await a.dev.create("alice", PW);
+  const other = await a.dev.create("carol", PW);
+  const bob = device(a.srv);
+  await bob.dev.join(openIn(a.srv, team), "bob", PW);
+  const [label, key] = [...bob.store.kept][0]!;
+  await a.store.put(label, key);
+  assert.equal((await store.labels(team)).length, 2);
+  return { ...a, team, other: other.team, bobKey: label };
+}
+
+test("1.79: forget, leave and deleteTeam delete every key of the team and keep the other teams'", async () => {
+  for (const end of ["forget", "leave", "deleteTeam"] as const) {
+    const a = await twoKeys();
+    await a.dev[end](a.team);
+    assert.deepEqual(await a.store.labels(a.team), [], end);
+    assert.equal((await a.store.labels(a.other)).length, 1, end);
+  }
+});
+
+test("1.79: a new entry into a team replaces the older key, a re-recovery keeps the new one, and a failed removal does not fail the entry", async () => {
+  const a = device();
+  const { team } = await a.dev.create("alice", PW);
+  await a.dev.join(openIn(a.srv, team), "bob", PW);
+  assert.equal((await a.store.labels(team)).length, 1);
+  await a.dev.recover(openIn(a.srv, team), "bob", PW);
+  const kept = await a.store.labels(team);
+  assert.equal(kept.length, 1);
+  assert.equal((await a.dev.me(team)).entry, (await a.store.find(team))!.entry);
+  a.store.delete = async () => { throw new Error("store"); };
+  await a.dev.join(openIn(a.srv, team), "dave", PW);
+  assert.equal((await a.store.labels(team)).length, 2);
+});
+
+test("1.79: a failed deletion throws with the data keys zeroed and calling again finishes; a repeated leave never ends the other membership", async () => {
+  for (const end of ["forget", "leave"] as const) {
+    const a = await twoKeys();
+    await a.dev.dataKeys(a.team);
+    const real = a.store.delete.bind(a.store);
+    a.store.delete = async (label) => { if (label === a.bobKey) throw new Error("store"); await real(label); };
+    await assert.rejects(a.dev[end](a.team), /store/);
+    assert.equal(await err(a.dev.seal(a.team, "c", new Uint8Array(1))), "no_data_key");
+    if (end === "leave") {
+      const members = a.srv.members.size;
+      // the signing key stays until the others went, so the server refuses the repeat
+      assert.equal(await err(a.dev.leave(a.team)), "not_signed_in");
+      assert.equal(a.srv.members.size, members);
+    }
+    a.store.delete = real;
+    await a.dev.forget(a.team);
+    assert.deepEqual(await a.store.labels(a.team), []);
+  }
+});
