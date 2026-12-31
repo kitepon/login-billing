@@ -2,7 +2,11 @@
 
 Release dates are the GitHub release dates (UTC). The public contract number is in parentheses. Every release is a development release; the releases page marks which one is accepted. Checksums are in each release's notes. Older entries are summarised from the tags and their pull requests.
 
-## Unreleased
+## 0.33.0 (contract 1.79)
+- Web: a device holds one key per team, as Swift and Kotlin do. A successful entry deletes the team's older key; `forget`, `leave` and `deleteTeam` delete every key of the team, including two left by an earlier version. `TeamKeyStore` gains `labels(team)`: **a store of your own must add it.**
+- Swift: `TeamClient.forget(_ team: String) throws`, local sign-out of one team with no server call. **Call it before the team leaves your app's list.**
+- Web and Swift: data keys are zeroed even when deleting a key fails.
+- Server: a recovery's one admission is marked used in the same queue turn; `claimTicket` and `team/invite/list` run in one turn; a removal's rotation is not made twice. `handle()` and `sweep()` no longer need a product's own queue around them (docs/integration.md).
 - Server: a rate counter written while `sweep()` was dropping the old ones could be lost; that step now runs in one turn of the library's queue, and `team/qr` takes the same queue. A product no longer needs its own lock around `sweep()` (docs/integration.md). PostgreSQL index guidance for `records` (docs/team.md).
 - Guidance only (no API or text change): with a return link, a product leaves the `cause` text out and logs the code; without one it shows the text as it is (docs/integration.md). The doc comments and the .NET Android sample say the same.
 
