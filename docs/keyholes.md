@@ -229,7 +229,7 @@ The result is Taken (admitted) or Declined (step 5). The phone keeps nothing. Th
 - A role can change inside an entry with no event (an add of a key already there): the product reads the role from `verify` at every check, never from what it kept.
 
 ## The product's edge (1.48)
-Before it calls `handle` or `verify`, the product caps the request body (a few KiB is enough: the largest body the routes take, an add, is about 0.5 KiB) and limits calls from one source at its own edge (a stranger can start one entry per key it makes). The library does not refuse a body for its size.
+Before it calls `handle` or `verify`, the product caps the request body (a few KiB is enough: the largest body the routes take, an add, is about 0.5 KiB) and limits calls from one source at its own edge, on `keys/start` and `keys/accept` alike (a stranger can start one entry per key it makes, and can then add any number of keys to an entry it started: the library sets no limit on keys per entry). The library does not refuse a body for its size.
 
 ## The store (the product gives it; `MemoryKeyholeStore` for tests only)
 - `keyhole(key) -> { entry, role } | undefined`
