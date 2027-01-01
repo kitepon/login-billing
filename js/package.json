@@ -50,6 +50,9 @@
     "miniflare": "5.20261217.1",
     "typescript": "5.9.3"
   },
+  "overrides": {
+    "ws": "8.23.4"
+  },
   "dependencies": {
     "qrcode-generator": "2.0.4"
   }
